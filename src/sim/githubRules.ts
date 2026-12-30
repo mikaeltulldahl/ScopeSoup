@@ -212,14 +212,14 @@ function unread(o: Observation, memo: Memo): Request[] {
   return waiting.filter((r) => !o.requests.includes(r));
 }
 
-function onGithub(rule: Rule): Rule {
-  const reading = READINGS[rule.id];
+function onGithub(rule: Rule, readings: Record<string, Reading> = READINGS, logged: (o: Observation) => Observation = withLogs): Rule {
+  const reading = readings[rule.id];
   return {
     ...rule,
     check: (o, prev, memo) => {
       const own = ((memo.reading ??= {}) as Memo);
-      const seen = withLogs(o);
-      return rule.check(reading ? reading.as(seen, own) : seen, prev && withLogs(prev), memo);
+      const seen = logged(o);
+      return rule.check(reading ? reading.as(seen, own) : seen, prev && logged(prev), memo);
     },
   };
 }
@@ -422,4 +422,39 @@ const P: Rule[] = [
 
 void MEMBER;
 
-export const GITHUB_RULES: Rule[] = [...RULES.filter((rule) => !(rule.id in LEFT_OUT)).map(onGithub), ...P];
+export const GITHUB_RULES: Rule[] = [...RULES.filter((rule) => !(rule.id in LEFT_OUT)).map((rule) => onGithub(rule)), ...P];
+
+/** What cannot hold with writes off (#551), on any host: the board writes no link on the host, so it keeps one in this machine's store. */
+const OFF_LEFT_OUT = ["K3", "K4"];
+/** With writes off a change that merged is told in the log; a person closes the issue. */
+const mergedCounts: Reading = {
+  why: "Scope Soup closes no issue with writes off: the merge in its log is the end of its work",
+  as: (o) => ({ ...o, items: o.items.map((i) => ((merged) => (merged && !merged.reopened ? { ...i, item: { ...i.item, state: "done" as const } } : i))(i.item.merged ?? i.host?.merged)) }),
+};
+/** A line written while GitHub cannot be read is in this machine's records at once, and in its copy of the issue at the next read. */
+const asWritten: Reading = {
+  why: "the record is on this machine, but an Item is read back with its issue, so what a line opened or answered, or a close there, shows once GitHub answers",
+  as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })).map(({ item: { openQuestions: _open, ...item }, ...i }) => ({ ...i, item: { ...item, ...(i.host?.openQuestions ? { openQuestions: i.host.openQuestions } : {}) } })) }),
+};
+/** As `asWritten`; and an Item a person holds, read back after the store was lost, gets its job again once they let it go: its question waits in the log. */
+const askedAsWritten: Reading = {
+  why: `${asWritten.why}; and an Item a person holds is not rebuilt from its log before they let it go, nor one reopened on GitHub before the next tick`,
+  as: (o, memo) => asWritten.as({ ...o, items: o.items.filter((i) => i.job || (isTick(o) && (!i.item.holder || i.item.holder.actor.bot))) }, memo),
+};
+/** GitHub may answer a read from before a person's own change: the lane is then the older one until the next read. */
+const laneAsRead: Reading = {
+  why: `${READINGS.J2!.why}; or a read answered from before that person took the label off`,
+  as: (o, memo) => READINGS.J2!.as({ ...o, items: o.items.filter((i) => !i.host || (i.host.backlog === true) === (i.item.backlog === true)) }, memo),
+};
+/** Singleplayer shares no claim and pushes no work branch: work that is only here is where it belongs. */
+const nothingShared: Reading = { why: "the clause on work only here is about claims that are shared", as: ({ machine: _machine, ...o }) => o };
+const { B12: _twice, ...rest } = READINGS;
+const OFF_READINGS: Record<string, Reading> = { ...rest, A3: askedAsWritten, C2: mergedCounts, H6: nothingShared, J2: laneAsRead, P6: asWritten };
+
+const plain = (o: Observation): Observation => o;
+/** The rules of a world with writes off: an issue's Item has its record as its log already, so nothing is added to it. */
+export const WRITES_OFF_RULES = {
+  // People move and file Items on the host itself, whose sync names nobody (F2).
+  metaBranch: RULES.filter((rule) => !OFF_LEFT_OUT.includes(rule.id)).map((rule) => (rule.id === "F2" || rule.id === "H6" ? onGithub(rule, { ...READINGS, H6: nothingShared }, plain) : rule)),
+  github: [...RULES.filter((rule) => !(rule.id in LEFT_OUT) && !OFF_LEFT_OUT.includes(rule.id)).map((rule) => onGithub(rule, OFF_READINGS, plain)), ...P.map((rule) => onGithub(rule, OFF_READINGS, plain))],
+};
