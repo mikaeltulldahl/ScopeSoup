@@ -10,6 +10,9 @@ import { createMetaBranchHost } from "../hosts/metaBranch/adapter.ts";
 import { gitIn } from "../hosts/metaBranch/git.ts";
 import type { TestClone, TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { Reach } from "../hosts/reach.ts";
+import { createReach } from "../hosts/reach.ts";
+import { silentRemote } from "../hosts/silentRemote.ts";
 import { WriteLater } from "../ports/host.ts";
 import { createHostActions } from "./hostActions.ts";
 import type { Actions } from "./ports.ts";
@@ -35,14 +38,14 @@ function origin(): TestRepo {
   return repo;
 }
 
-function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>): Laptop {
+function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, reach?: Reach): Laptop {
   const clone = cloneTestRepo(remote);
   cleanups.push(() => clone.cleanup());
   const clock = { ms: Date.parse(start) };
   // Fetching is done on every read, so that a laptop sees what the other one wrote.
   const host = createMetaBranchHost({
     repoDir: clone.dir, ref: REF, allowWrites: true, person: { name: machine, email: `${machine}@example.invalid` }, machine, idPrefix: prefix,
-    now: () => new Date((clock.ms += tickMs)).toISOString(), fetchIntervalMs: 0,
+    now: () => new Date((clock.ms += tickMs)).toISOString(), fetchIntervalMs: 0, ...(reach ? { reach } : {}),
     ...(beforePush ? { network: async (args, input, env) => (args.includes("push") && (await beforePush()), gitIn(clone.dir)(args, input, env)) } : {}),
   });
   cleanups.push(() => void host.stop?.());
@@ -136,6 +139,33 @@ test("a claim that cannot be shared is not won, and a renewal that cannot is not
   a.clone.git(["remote", "set-url", "origin", `${remote.dir}-gone`]);
   a.clock.ms += 40 * 60_000;
   await assert.rejects(a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), waits);
+});
+
+test("while the remote hangs, the first try of a renewal waits for it and those after it, first claims too, fail at once until the pause is over (#589)", async () => {
+  const remote = origin();
+  const silent = await silentRemote();
+  cleanups.push(silent.close);
+  let ms = 0;
+  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, createReach({ now: () => ms, checkMs: 100, answerMs: 2000, pauseMs: 120_000 }));
+  for (const title of ["First", "Second"]) await (a.host.write?.createWork?.({ title, state: "todo", lane: "todo" }) as Promise<unknown>);
+  assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
+  const tip = a.clone.git(["rev-parse", REF]);
+  a.clone.git(["remote", "set-url", "origin", silent.url]);
+  a.clock.ms += 61 * 60_000;
+  const tries = async (): Promise<number> => {
+    const before = silent.asked();
+    for (const id of ["A-1", "A-2"]) await assert.rejects(a.actions.claim(ref(id), untilFrom(a, 120), at(a)), (error: Error) => error instanceof WriteLater && /origin did not answer/.test(error.message));
+    return silent.asked() - before;
+  };
+  assert.equal(await tries(), 2, "a fetch and the question beside it");
+  ms = 119_999;
+  assert.equal(await tries(), 0);
+  ms = 120_000;
+  assert.equal(await tries(), 1, "only the question");
+  assert.equal(a.clone.git(["rev-parse", REF]), tip, "nothing waits for a later push");
+  a.clone.git(["remote", "set-url", "origin", remote.dir]);
+  ms = 240_000;
+  for (const id of ["A-1", "A-2"]) assert.deepEqual(await a.actions.claim(ref(id), untilFrom(a, 120), at(a)), { won: true });
 });
 
 test("a claim whose every push lost to the machine that has the Item names it, and does not take the Item when it could go later (#565)", async () => {

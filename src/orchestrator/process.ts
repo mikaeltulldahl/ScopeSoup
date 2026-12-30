@@ -6,6 +6,10 @@ import { uptime } from "node:os";
 import { endGroup, isWindows, ownProcessGroup } from "../hosts/platform.ts";
 import { endWindowsTree, trackSpawn, trackedWindow, windowAround } from "../hosts/processTree.ts";
 import { retryGitOnce } from "../hosts/gitRetry.ts";
+import type { StoppableGit } from "../hosts/metaBranch/git.ts";
+import { gitIn } from "../hosts/metaBranch/git.ts";
+import type { Reach } from "../hosts/reach.ts";
+import { remoteAsked } from "../hosts/reach.ts";
 import { isSpawnRefused, retrySpawn, retrySpawnSync } from "../hosts/spawnRetry.ts";
 import { resolveExecutable } from "./executable.ts";
 
@@ -149,3 +153,25 @@ const realGitOnce = (args: string[], cwd: string, input?: string, env?: Record<s
     if (!isSpawnRefused(error)) throw error;
     return { code: 1, stdout: "", stderr: (error as Error).message, failure: "" };
   });
+
+/**
+ * `realGit`, whose fetch, push and ls-remote never wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or are not
+ * run, with code 1 as when the remote refuses. `stop` ends those still running (on shutdown).
+ */
+export function reachingGit(reach: Reach): Git & { stop(): Promise<void> } {
+  const running = new Set<StoppableGit>();
+  const git: Git = async (args, cwd, input, env) => {
+    if (remoteAsked(args) === null) return realGit(args, cwd, input, env);
+    const asks = gitIn(cwd, { timeoutMs: 0, reach, env: process.env });
+    running.add(asks);
+    try {
+      const { code, stdout, stderr } = await asks(args, input, env);
+      return { code, stdout: stdout.toString("utf8"), stderr: stderr || (code === 0 ? "" : `git ${args.join(" ")} exited with code ${code}`) };
+    } catch (error) {
+      return { code: 1, stdout: "", stderr: (error as Error).message };
+    } finally {
+      running.delete(asks);
+    }
+  };
+  return Object.assign(git, { stop: async () => void (await Promise.all([...running].map((each) => each.stop()))) });
+}

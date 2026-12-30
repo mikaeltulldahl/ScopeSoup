@@ -13,6 +13,8 @@ import { endGroup, isWindows, ownProcessGroup, pathKey } from "../platform.ts";
 import { endWindowsTree } from "../processTree.ts";
 import type { CreationWindow, ProcessEntry } from "../processTree.ts";
 import { gitCommand as commandOf, retryGitOnce } from "../gitRetry.ts";
+import type { Hold, Reach } from "../reach.ts";
+import { remoteAsked } from "../reach.ts";
 import { isSpawnRefused, retrySpawn } from "../spawnRetry.ts";
 import type { ItemFiles } from "./map.ts";
 
@@ -57,7 +59,12 @@ export function gitEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.
 
 export interface GitInOptions {
   executable?: string;
+  /** Default `GIT_TIMEOUT_MS`; 0: no limit. */
   timeoutMs?: number;
+  /** A command that asks a remote is ended when the remote does not answer, and not run while it is known not to (`src/hosts/reach.ts`). */
+  reach?: Reach;
+  /** The environment of the commands. Default `gitEnvironment()`. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** A RunGit that can be stopped: every git it is running is ended, and later calls fail. */
@@ -228,8 +235,24 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
   let stopped = false;
   // A start Windows refuses (EPERM, nothing ran) is tried again a few times. A git that started is
   // run again only once, when it was ended from outside and is safe to repeat (src/hosts/gitRetry.ts).
-  const run: RunGit = (args, input, extra) => retryGitOnce(args, () => retrySpawn(`git ${commandOf(args)}`, () => runOnce(args, input, extra)));
-  const runOnce: RunGit = (args, input, extra) =>
+  const { reach } = options;
+  const run: RunGit = (args, input, extra) => {
+    const go = (hold?: Hold): Promise<GitOutput> => retryGitOnce(args, () => retrySpawn(`git ${commandOf(args)}`, () => runOnce(args, input, extra, hold)));
+    const remote = reach ? remoteAsked(args) : null;
+    return reach && remote !== null ? reach.guard(remote, () => answers(remote, reach.answerMs, extra), go) : go();
+  };
+  // Never with a prompt, which nobody might answer: a remote that wants a password has answered.
+  const prober = reach && gitIn(repoDir, { executable, timeoutMs: reach.answerMs });
+  /** Whether the remote answers at all: also with a refusal, but not when git gave up on the connection itself (a connect that timed out). */
+  const answers = async (remote: string, withinMs: number, extra?: Record<string, string>): Promise<boolean> => {
+    const before = Date.now();
+    try {
+      return (await prober!(["ls-remote", remote, "HEAD"], undefined, extra)).code === 0 || Date.now() - before < withinMs / 3;
+    } catch {
+      return false;
+    }
+  };
+  const runOnce = (args: string[], input?: string | Buffer, extra?: Record<string, string>, hold?: Hold): Promise<GitOutput> =>
     new Promise((resolvePromise, reject) => {
       if (stopped) return reject(new Error(`git ${commandOf(args)} not started: Scope Soup is stopping`));
       const before = Date.now();
@@ -238,7 +261,7 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
         shell: false,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...gitEnvironment(), ...extra },
+        env: { ...(options.env ?? gitEnvironment()), ...extra },
         // POSIX: its own process group, so a timeout ends the whole group.
         detached: ownProcessGroup(),
       });
@@ -275,7 +298,8 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
         finish(() => reject(new Error(`git ${commandOf(args)} ${why}; it and what it started were ended${left}`)));
       };
       running.add(end);
-      const timer = setTimeout(() => void end(), timeoutMs);
+      if (hold) hold.end = end;
+      const timer = timeoutMs > 0 ? setTimeout(() => void end(), timeoutMs) : undefined;
       child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
       // With its pid on it, an error of a git that did start is never taken for a refused start.
@@ -300,7 +324,7 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
   return Object.assign(run, {
     async stop() {
       stopped = true;
-      await Promise.all([...running].map((end) => end("was stopped: Scope Soup is stopping")));
+      await Promise.all([...[...running].map((end) => end("was stopped: Scope Soup is stopping")), prober?.stop()]);
     },
   });
 }
