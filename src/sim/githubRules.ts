@@ -62,8 +62,11 @@ const tickTime = (why: string): Reading => ({
     const began = (memo.at as string | undefined) ?? o.at;
     memo.at = o.at;
     const timer = (i: ItemObs): string | undefined => /"notBefore":"([^"]+)"/.exec(JSON.stringify(i.job?.at ?? null))?.[1];
-    if (isTick(o) && o.github?.limited) return { ...o, items: [] };
-    return isTick(o) ? { ...o, items: o.items.filter((i) => { const t = timer(i); return !t || Date.parse(t) <= Date.parse(began); }) } : o;
+    if (isTick(o) && o.github?.limited) return { ...o, items: [], ...(o.tick ? { tick: { ...o.tick, idle: "" } } : {}) };
+    return isTick(o) ? { ...o, items: o.items.map((i) => {
+      const t = timer(i);
+      return t && Date.parse(t) > Date.parse(began) && i.w.kind === "start" && i.w.cause === "slot" ? { ...i, w: { ...i.w, cause: "timer" } } : i;
+    }) } : o;
   },
 });
 

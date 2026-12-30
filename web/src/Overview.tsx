@@ -223,11 +223,10 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
       <section class="panel empty-board">
         <h2>No {theme.words.itemMany} yet</h2>
         {board.canWrite ? (
-          <p>Create {theme.words.itemOne === "item" ? "an item" : `a ${theme.words.itemOne}`} to start, or start a plan-mode session in Claude Code in the project: it files the {theme.words.itemMany} (see the project's CLAUDE.md).</p>
+          <p>Create {theme.words.itemOne === "item" ? "an item" : `a ${theme.words.itemOne}`} to start. With the Scope Soup section in the project's CLAUDE.md, a Claude Code session there can file {theme.words.itemMany} too.</p>
         ) : (
           <p>
-            This board cannot create {theme.words.itemMany} here: the project's host is read-only. Open an issue on GitHub to start; it shows up here after the next sync. A plan-mode session in Claude Code in the
-            project can file the {theme.words.itemMany} too (see the project's CLAUDE.md).
+            This board cannot create {theme.words.itemMany} here: the project's host is read-only. Open an issue on GitHub to start; it shows up here after the next sync.
           </p>
         )}
       </section>

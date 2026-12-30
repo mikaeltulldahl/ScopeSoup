@@ -307,6 +307,9 @@ const LOCAL_ATTEMPTS = 5;
 /** How old a lock file of Scope Soup's refs must be to count as left behind: longer than any git call may run. */
 const STALE_LOCK_MS = 10 * 60_000;
 
+/** Said of a round that gave up; not when the write was taken back. */
+const STAY = " The commits stay here and go with the next push.";
+
 /** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. */
 const MOVED_WINDOW_MS = 60 * 60_000;
 
@@ -355,6 +358,8 @@ export function createWriter(config: WriterConfig): Writer {
   const trailer = `ScopeSoup-Machine: ${machine}`;
   const recheckMs = config.recheckMs ?? 10_000;
   let last: SharingReport | null = null;
+  // The commit of the write being shared, as it is on the local ref now: putting it on top of a fetched one makes it another commit. Null: it is not there.
+  let written: string | null = null;
 
   // One write or sharing round at a time in this process. Other processes are kept apart by update-ref's old value.
   let queue: Promise<unknown> = Promise.resolve();
@@ -491,7 +496,7 @@ export function createWriter(config: WriterConfig): Writer {
   }
 
   /** One write: read the ref, plan, commit, move the ref from where it was read. Done again when another writer was first. */
-  async function commitWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ id: string; commit: string | null; parent: string | null; changed: boolean; tree: Map<string, TreeEntry> }> {
+  async function commitWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ id: string; commit: string | null; changed: boolean; tree: Map<string, TreeEntry> }> {
     for (let attempt = 1; attempt <= LOCAL_ATTEMPTS; attempt++) {
       let parent: string | null;
       let tree: Map<string, TreeEntry>;
@@ -532,7 +537,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       const id = planned.id;
       if (planned.changes.size === 0) {
-        if (!fromCache) return { id, commit: parent, parent, changed: false, tree };
+        if (!fromCache) return { id, commit: parent, changed: false, tree };
         tipCache = null;
         continue;
       }
@@ -564,7 +569,7 @@ export function createWriter(config: WriterConfig): Writer {
       });
       if (await moveMeta(commit, parent)) {
         tipCache = { commit, tree: made.tree };
-        return { id, commit, parent, changed: true, tree: made.tree };
+        return { id, commit, changed: true, tree: made.tree };
       }
       tipCache = null;
     }
@@ -611,6 +616,12 @@ export function createWriter(config: WriterConfig): Writer {
     mkdirSync(dirname(file), { recursive: true });
     const at = now();
     writeFileSync(file, `${JSON.stringify([...readMoved(file), ...moves.map((move) => ({ ...move, at, ref }))], null, 1)}\n`);
+  }
+
+  /** The new item was taken back: `from` is only the other machine's now, and writes to it are not this machine's mistake. */
+  async function forgetMoved(move: { from: string; to: string }): Promise<void> {
+    const file = await movedFile();
+    writeFileSync(file, `${JSON.stringify(readMoved(file).filter((entry) => !(entry?.ref === ref && entry.from === move.from && entry.to === move.to)), null, 1)}\n`);
   }
 
   /**
@@ -765,9 +776,9 @@ export function createWriter(config: WriterConfig): Writer {
    * with the same id) is created under the next free id instead: its files move, and the `id:`,
    * `parent:` and `blockedBy:` header lines of this machine's own new items follow the move. Log
    * lines move as they are, byte for byte. Only an item whose create is among these commits may
-   * move: an item that existed at `shared` never does.
+   * move: an item that existed at `shared` never does. `last`: what the newest of them became, null when it changed nothing there.
    */
-  async function replay(onto: string, shared: string | null, own: { id: string; info: CommitInfo }[], local: string): Promise<{ tip: string; replayed: number; conflicts: string[]; renamed: { from: string; to: string }[] }> {
+  async function replay(onto: string, shared: string | null, own: { id: string; info: CommitInfo }[], local: string): Promise<{ tip: string; last: string | null; replayed: number; conflicts: string[]; renamed: { from: string; to: string }[] }> {
     const trees = new Map<string, Map<string, TreeEntry>>();
     const treeOf = async (commit: string | null): Promise<Map<string, TreeEntry>> => {
       if (commit === null) return new Map();
@@ -823,6 +834,7 @@ export function createWriter(config: WriterConfig): Writer {
       if (refused) throw new RefusedHistory(`The remote's ${ref} cannot take this machine's ${plural(own.length, "unshared commit")}; they stay here and are not pushed. ${refused}`);
     }
     let tip = onto;
+    let last: string | null = null;
     const conflicts: string[] = [];
     let replayed = 0;
     for (const { id: commit, info } of own) {
@@ -850,8 +862,9 @@ export function createWriter(config: WriterConfig): Writer {
       const texts = await readTexts(git, needed);
       const merged = mergeTrees(base, ours, theirs, (sha) => texts.get(sha) ?? "");
       if (merged.problems.length > 0) throw new RefusedHistory(`This machine's commit ${commit.slice(0, 12)} cannot be put on top of the remote's: ${merged.problems.join("; ")}. Nothing was pushed.`);
+      last = null;
       if (merged.changes.size === 0) continue;
-      tip = await writeCommit(git, {
+      last = tip = await writeCommit(git, {
         tree: await writeTree(git, tipTree, await materialize(merged.changes)),
         parents: [tip],
         message,
@@ -866,7 +879,7 @@ export function createWriter(config: WriterConfig): Writer {
     // Never lose anything: every line this machine's own commits wrote is still there.
     const lost = await ownLinesKept(shared, local, tip, moves);
     if (lost) throw new RefusedHistory(`Putting this machine's commits on top of the remote's would lose log lines (${lost}). Nothing was changed.`);
-    return { tip, replayed, conflicts, renamed: [...moves].map(([from, to]) => ({ from, to })) };
+    return { tip, last, replayed, conflicts, renamed: [...moves].map(([from, to]) => ({ from, to })) };
   }
 
   function note(report: SharingReport, done: { replayed: number; conflicts: string[]; renamed: { from: string; to: string }[] }): void {
@@ -922,6 +935,7 @@ export function createWriter(config: WriterConfig): Writer {
     }
     const done = await replay(seen, shared, own.commits, local);
     if (!(await moveMeta(done.tip, local))) return `${ref} moved while this machine's commits were put on top of the remote's; try again.`;
+    if (written === local) written = done.last;
     await markShared(seen, shared);
     await recordMoved(done.renamed);
     note(report, done);
@@ -945,7 +959,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       if (report.pushes >= pushAttempts) {
         report.state = "pending";
-        report.problem = `The remote refused ${plural(report.refusedPushes, "push", "pushes")} because it kept moving; gave up after ${pushAttempts}. The commits stay here and go with the next push.`;
+        report.problem = `The remote refused ${plural(report.refusedPushes, "push", "pushes")} because it kept moving; gave up after ${pushAttempts}.${STAY}`;
         return;
       }
       report.pushes++;
@@ -997,17 +1011,31 @@ export function createWriter(config: WriterConfig): Writer {
     return (last = report);
   }
 
+  /**
+   * Takes the write that could not be shared off the local ref, while nothing is on top of it: also when it was put on top of other
+   * machines' commits on the way (#565), so it does not go with a later push. Should the push have landed after all, the next fetch
+   * brings the commit here again.
+   */
+  async function takeBack(): Promise<boolean> {
+    if (written === null) return false;
+    const parent = (await readCommits(git, [written])).get(written)?.parents[0];
+    if (!parent || !(await moveMeta(parent, written))) return false;
+    tipCache = null;
+    return true;
+  }
+
   async function write(plan: (state: ReadState) => Promise<Plan>, options: SharedWrite = {}): Promise<WriteResult> {
     const done = await commitWrite(plan);
     // A write that changed nothing still pushes what an earlier round left behind.
+    written = done.changed ? done.commit : null;
     const sharing = await shareNow("push");
-    // Taken back while nothing is on top of it. Should the push have landed after all, the next fetch brings the commit here again.
-    if (options.onlyShared && sharing.state === "pending" && done.changed && done.commit && done.parent && (await moveMeta(done.parent, done.commit))) {
-      tipCache = null;
+    const moved = sharing.renamed.find((rename) => rename.from === done.id);
+    if (options.onlyShared && sharing.state === "pending" && (await takeBack())) {
+      if (moved) await forgetMoved(moved);
       sharing.waiting = Math.max(0, sharing.waiting - 1);
+      sharing.problem = sharing.problem?.replace(STAY, "");
       throw new WriteLater(`the other machines could not be told, so it was not kept here either: ${sharing.problem ?? "the push did not land"}`);
     }
-    const moved = sharing.renamed.find((rename) => rename.from === done.id);
     const id = moved?.to ?? done.id;
     // The tree this write made is still the ref's when sharing did not move the ref (heads() in sharing drops the cache if it did): no read.
     let conflict: boolean;
@@ -1037,7 +1065,7 @@ export function createWriter(config: WriterConfig): Writer {
       report.notReplayed = found.foreign;
     }
     // The accepted history becomes what the remote has and what this machine has shared...
-    const done = local ? await replay(got, shared, own, local) : { tip: got, replayed: 0, conflicts: [], renamed: [] };
+    const done = local ? await replay(got, shared, own, local) : { tip: got, last: null, replayed: 0, conflicts: [], renamed: [] };
     if (!(await moveMeta(done.tip, local))) throw new Error(`${ref} moved while the fetched history was being accepted; nothing was changed but the backup.`);
     tipCache = null;
     await moveRef(git, tracking, got, seen);

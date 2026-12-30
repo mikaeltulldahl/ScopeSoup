@@ -19,7 +19,7 @@ import { ROLES } from "../store/control.ts";
 import type { Store } from "../store/store.ts";
 import { resetAfterRejection } from "./usageCheck.ts";
 import { identityEnv, scopeSoupIdentity, sessionIdentity } from "./identity.ts";
-import { BRANCH_PREFIX, PathRefused, workBranch } from "./paths.ts";
+import { BRANCH_PREFIX, commandFolder, PathRefused, samePath, workBranch } from "./paths.ts";
 import type { AgentRunner, SessionRequest, SessionResultRecord } from "./ports.ts";
 import { realGit, realProcesses } from "./process.ts";
 import type { Git, ProcessControl } from "./process.ts";
@@ -380,7 +380,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     const key = refKey(request.subject);
     const begun = stops[request.role];
     const result = await ensureSetup({
-      git, run: runSetup, timeoutMs: config.settings.checkTimeoutMinutes.value * 60_000, stop: () => stops[request.role] !== begun || deps.stopped?.(request.role) === true, now: () => iso(now()),
+      git, run: (command, folder, ...rest) => runSetup(command, commandFolder(config, folder), ...rest), timeoutMs: config.settings.checkTimeoutMinutes.value * 60_000, stop: () => stops[request.role] !== begun || deps.stopped?.(request.role) === true, now: () => iso(now()),
     }, config, cwd);
     if (result.kind === "ran") {
       store.appendEvent({ kind: "orchestrator.setup_ran", subject: key, actor: ACTOR, data: { cwd, ms: result.ms, reason: `The setup ran in ${cwd} before the ${request.role} session (${result.why}) and passed in ${Math.round(result.ms / 1000)} s.` } }, iso(now()));
@@ -444,6 +444,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     store.put({ ref: { host: SESSION_HOST, kind: "session", id }, role: request.role, subject: request.subject, status: "starting", attempt: request.attempt, startedAt: iso(now()), ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}) } satisfies Session, ACTOR, iso(now()));
     const streamPath = join(config.streamsDir, `${id}.ndjson`);
     let cwd: string;
+    /** Where the session to resume ran, as it was spelled then: the agent CLI keeps a session per folder. */
+    let ranIn: string | undefined;
     let command: Launch;
     let hasSchema: boolean;
     let schema: string | undefined;
@@ -462,9 +464,10 @@ export function createRunner(deps: RunnerDeps): Runner {
       cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, request.chat || request.held ? undefined : request.resume ? "resumed" : "fresh", noted);
       // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh
       // with the prompt: a fresh session after all, brought up to the remote's branch as one before anything else is put there (#282).
-      if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
+      if (request.resume) {
         const ran = store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.cwd !== undefined);
-        if (ran?.cwd && ran.cwd !== cwd) {
+        if (ran?.cwd && samePath(ran.cwd, cwd)) ranIn = ran.cwd;
+        else if (ran?.cwd && config.workspaces.kind === "worktree" && !request.chat) {
           const { resume: _elsewhere, ...fresh } = request;
           request = fresh;
           // What the resume was told about the checkout is said again, as to a fresh session.
@@ -521,6 +524,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       return stillborn(request, error instanceof PathRefused ? `Refused: ${message}` : error instanceof NoFreeClone ? message : `Could not prepare the session: ${message}`);
     }
 
+    // The checked folder, as the session to resume or the configuration spells it; looked at again, as it is now.
+    const folder = ranIn !== undefined && samePath(ranIn, cwd) ? ranIn : commandFolder(config, cwd);
     const startedMs = now();
     const session: Session = {
       ref: { host: SESSION_HOST, kind: "session", id },
@@ -532,7 +537,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       attempt: request.attempt,
       startedAt: iso(startedMs),
       streamPath,
-      cwd,
+      cwd: folder,
       ...(mainAtStart ? { mainAtStart } : {}),
       ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
     };
@@ -551,7 +556,7 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     let child: ChildProcess;
     try {
-      child = processes.spawn(command.command, command.args, { cwd, env, stdin: command.stdin !== undefined, advice: provider.advice });
+      child = processes.spawn(command.command, command.args, { cwd: folder, env, stdin: command.stdin !== undefined, advice: provider.advice });
     } catch (error) {
       finishedSessions.delete(id);
       return stillborn(request, `Could not start the agent: ${error instanceof Error ? error.message : String(error)}`);
@@ -705,7 +710,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       // In the pool, the clone that has the branch, or any clone to reach the remote from: no clone holding it is no error.
       const repo = branchRepo(config, branch) ?? poolRepos(config)[0] ?? null;
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-      else await deleteBranch(git, config.repoPath, branch);
+      else await deleteBranch(git, config.repoPath, branch, config.workspacesDir);
       // The work branch pushed while the Item waited for a person (#271) goes with it.
       if (repo !== null && !only?.localOnly) await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
     },
@@ -800,7 +805,7 @@ export function createRunner(deps: RunnerDeps): Runner {
             continue;
           }
           if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch);
+          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch, config.workspacesDir);
           // With a lease on the head that was judged: one another machine pushed since is not deleted.
           if (there !== undefined) await deleteRemoteBranch(git, repos[0]!, config.remote, branch, true, there);
           deleted.push(branch);

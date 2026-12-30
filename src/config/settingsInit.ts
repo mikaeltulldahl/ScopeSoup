@@ -4,10 +4,12 @@
 // person is joining a project Scope Soup already runs, and writes only their own machine's private file.
 // Exit code 0 when written, 1 when refused, 2 for a wrong command line.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { gitEnvironment } from "../hosts/metaBranch/git.ts";
 import { findConfig } from "./locate.ts";
 import { recordInManifest } from "./manifest.ts";
 import { type MetaSettings, metaSettings } from "./metaSettings.ts";
@@ -18,6 +20,24 @@ import { isMain } from "../hosts/platform.ts";
 const USAGE = "Usage: pnpm settings:init <settings.json> --as <your name> [--config <this machine's scopesoup.config.json>]";
 
 type Obj = Record<string, unknown>;
+
+/**
+ * The person's email for the commit: this machine's `meta.authorEmail` (its Items are committed with it), else git's own
+ * `user.email` as the repository's commits have it, in the person's clone and then in Scope Soup's. Undefined when none is set.
+ */
+function emailOf(privateRaw: unknown, baseDir: string, repoPath: string): string | undefined {
+  const raw = privateRaw as { meta?: { authorEmail?: unknown }; ownClone?: unknown };
+  if (typeof raw.meta?.authorEmail === "string" && raw.meta.authorEmail.trim() !== "") return raw.meta.authorEmail.trim();
+  for (const clone of [...(typeof raw.ownClone === "string" ? [resolve(baseDir, raw.ownClone)] : []), repoPath]) {
+    try {
+      const email = execFileSync("git", ["config", "user.email"], { cwd: clone, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env: gitEnvironment() }).trim();
+      if (/^[^\s<>]+@[^\s<>]+$/.test(email)) return email;
+    } catch {
+      // Not set there, or no such folder: the next one.
+    }
+  }
+  return undefined;
+}
 
 /** Writes the shared settings, or says why not. `settings` is injectable for tests. */
 export async function initSettings(sharedFile: string, privateFile: string, by: string, settings: MetaSettings = metaSettings()): Promise<{ ok: boolean; lines: string[] }> {
@@ -38,12 +58,14 @@ export async function initSettings(sharedFile: string, privateFile: string, by: 
   if (settings.read(where.repoPath).ok) {
     return { ok: false, lines: [`This project has ${SHARED_WHERE} already: you are joining a project Scope Soup runs. Nothing was written. Write only this machine's private file (${privateFile}); change a shared setting on the Settings page.`] };
   }
+  const email = emailOf(privateRaw, dirname(privateFile), where.repoPath);
   const done = await settings.save({
     repoPath: where.repoPath,
     remote: where.remote,
     multiplayer: where.multiplayer,
     machine: where.machine,
     by,
+    ...(email ? { email } : {}),
     update: (current) => {
       // Another machine may have written them since the fetch: then this is not the first person after all.
       if (Object.keys(current).length > 0) throw new SaveRefused(`This project has ${SHARED_WHERE} already: you are joining. Nothing was written.`);
