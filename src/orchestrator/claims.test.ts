@@ -161,7 +161,10 @@ test("while the remote hangs, the first try of a renewal waits for it and those 
   ms = 119_999;
   assert.equal(await tries(), 0);
   ms = 120_000;
-  assert.equal(await tries(), 1, "only the question");
+  const before = silent.asked();
+  await tries();
+  while (silent.asked() === before) await new Promise((next) => setTimeout(next, 20));
+  assert.equal(silent.asked() - before, 1, "only the question, which no claim waits for");
   assert.equal(a.clone.git(["rev-parse", REF]), tip, "nothing waits for a later push");
   a.clone.git(["remote", "set-url", "origin", remote.dir]);
   ms = 240_000;

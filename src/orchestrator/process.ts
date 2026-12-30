@@ -155,23 +155,29 @@ const realGitOnce = (args: string[], cwd: string, input?: string, env?: Record<s
   });
 
 /**
- * `realGit`, whose fetch, push and ls-remote never wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or are not
- * run, with code 1 as when the remote refuses. `stop` ends those still running (on shutdown).
+ * `realGit`, whose fetch, push, ls-remote and clone never wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or
+ * are not run, with code 1 as when the remote refuses. They have no terminal, as the meta branch's git: a key or a password comes from
+ * an agent or a credential helper. After `stop`, which ends those still running, none is run.
  */
 export function reachingGit(reach: Reach): Git & { stop(): Promise<void> } {
-  const running = new Set<StoppableGit>();
+  const asking = new Map<string, StoppableGit>();
+  let stopped = false;
   const git: Git = async (args, cwd, input, env) => {
     if (remoteAsked(args) === null) return realGit(args, cwd, input, env);
-    const asks = gitIn(cwd, { timeoutMs: 0, reach, env: process.env });
-    running.add(asks);
+    if (stopped) return { code: 1, stdout: "", stderr: "Scope Soup is stopping" };
+    const asks = asking.get(cwd) ?? gitIn(cwd, { timeoutMs: 0, reach, env: process.env });
+    asking.set(cwd, asks);
     try {
       const { code, stdout, stderr } = await asks(args, input, env);
       return { code, stdout: stdout.toString("utf8"), stderr: stderr || (code === 0 ? "" : `git ${args.join(" ")} exited with code ${code}`) };
     } catch (error) {
       return { code: 1, stdout: "", stderr: (error as Error).message };
-    } finally {
-      running.delete(asks);
     }
   };
-  return Object.assign(git, { stop: async () => void (await Promise.all([...running].map((each) => each.stop()))) });
+  return Object.assign(git, {
+    async stop() {
+      stopped = true;
+      await Promise.all([...asking.values()].map((each) => each.stop()));
+    },
+  });
 }

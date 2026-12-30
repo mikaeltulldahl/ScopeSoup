@@ -12,7 +12,7 @@ import { MAX_FILE_BYTES } from "./limits.ts";
 import { endGroup, isWindows, ownProcessGroup, pathKey } from "../platform.ts";
 import { endWindowsTree } from "../processTree.ts";
 import type { CreationWindow, ProcessEntry } from "../processTree.ts";
-import { gitCommand as commandOf, retryGitOnce } from "../gitRetry.ts";
+import { gitCommand, retryGitOnce } from "../gitRetry.ts";
 import type { Hold, Reach } from "../reach.ts";
 import { remoteAsked } from "../reach.ts";
 import { isSpawnRefused, retrySpawn } from "../spawnRetry.ts";
@@ -237,24 +237,30 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
   // run again only once, when it was ended from outside and is safe to repeat (src/hosts/gitRetry.ts).
   const { reach } = options;
   const run: RunGit = (args, input, extra) => {
-    const go = (hold?: Hold): Promise<GitOutput> => retryGitOnce(args, () => retrySpawn(`git ${commandOf(args)}`, () => runOnce(args, input, extra, hold)));
-    const remote = reach ? remoteAsked(args) : null;
-    return reach && remote !== null ? reach.guard(remote, () => answers(remote, reach.answerMs, extra), go) : go();
+    const go = (hold?: Hold): Promise<GitOutput> => retryGitOnce(args, () => retrySpawn(`git ${gitCommand(args)}`, () => runOnce(args, input, extra, hold)));
+    const name = reach ? remoteAsked(args) : null;
+    if (!reach || name === null) return go();
+    return addressOf(name).then((key) => reach.guard({ key, name: gitCommand(args) === "clone" ? "the remote" : name, command: gitCommand(args) }, () => answers(name, extra), go));
+  };
+  /** Two repositories may each have an `origin`, and a remote may get another address. Asks no remote. */
+  const addressOf = async (remote: string): Promise<string> => {
+    const got = await runOnce(["ls-remote", "--get-url", remote]);
+    return got.stdout.toString("utf8").trim() || remote;
   };
   // Never with a prompt, which nobody might answer: a remote that wants a password has answered.
   const prober = reach && gitIn(repoDir, { executable, timeoutMs: reach.answerMs });
-  /** Whether the remote answers at all: also with a refusal, but not when git gave up on the connection itself (a connect that timed out). */
-  const answers = async (remote: string, withinMs: number, extra?: Record<string, string>): Promise<boolean> => {
-    const before = Date.now();
+  /** Whether the remote answers at all: also with a refusal, but not when the connection itself timed out. */
+  const answers = async (remote: string, extra?: Record<string, string>): Promise<boolean> => {
     try {
-      return (await prober!(["ls-remote", remote, "HEAD"], undefined, extra)).code === 0 || Date.now() - before < withinMs / 3;
+      const said = await prober!(["ls-remote", remote, "HEAD"], undefined, { ...extra, LC_ALL: "C" });
+      return said.code === 0 || !/timed out|timeout/i.test(said.stderr);
     } catch {
       return false;
     }
   };
   const runOnce = (args: string[], input?: string | Buffer, extra?: Record<string, string>, hold?: Hold): Promise<GitOutput> =>
     new Promise((resolvePromise, reject) => {
-      if (stopped) return reject(new Error(`git ${commandOf(args)} not started: Scope Soup is stopping`));
+      if (stopped) return reject(new Error(`git ${gitCommand(args)} not started: Scope Soup is stopping`));
       const before = Date.now();
       const child = spawn(executable, args, {
         cwd: repoDir,
@@ -295,7 +301,7 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
         const complete = exited || child.pid === undefined ? true : await killTree(child, child.pid, window, executable);
         closePipes();
         const left = complete ? "" : "; a hook or ssh it started may not have ended, and processes may be left running";
-        finish(() => reject(new Error(`git ${commandOf(args)} ${why}; it and what it started were ended${left}`)));
+        finish(() => reject(new Error(`git ${gitCommand(args)} ${why}; it and what it started were ended${left}`)));
       };
       running.add(end);
       if (hold) hold.end = end;

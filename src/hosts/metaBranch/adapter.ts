@@ -187,7 +187,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
   const own = config.git ? null : gitIn(config.repoDir);
   const git: RunGit = config.git ?? (own as StoppableGit);
   const ownNetwork = config.network ?? config.git ? null : gitIn(config.repoDir, { timeoutMs: config.networkTimeoutMs ?? 5 * 60_000, ...(config.reach ? { reach: config.reach } : {}) });
-  const ownQuick = ownNetwork && gitIn(config.repoDir, { timeoutMs: config.fetchWithinMs ?? FETCH_WITHIN_MS });
+  const ownQuick = ownNetwork && gitIn(config.repoDir, { timeoutMs: config.fetchWithinMs ?? FETCH_WITHIN_MS, ...(config.reach ? { reach: config.reach } : {}) });
   const now = config.now ?? (() => new Date().toISOString());
   const host = config.id ?? "metaBranch";
   const capabilities = new Set<Capability>(["work", "changes"]);
