@@ -10,6 +10,8 @@ export type Role = "triage" | "implement" | "review";
 export type PersonWait = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
 export type StartCause = "backlog" | "switch" | "level" | "usage" | "pace" | "timer" | "text" | "same-files" | "claim" | "elsewhere" | "cap" | "slot";
 
+export type FirstStep = { role: Role; cause: StartCause };
+
 export type W =
   | { kind: "nothing" }
   | { kind: "not-started" }
@@ -43,6 +45,10 @@ export interface WaitInput {
   paceHolds?: boolean;
   /** As many things wait for a person as the cap on new work, or more (#223). */
   workCapped?: boolean;
+  /** The same for the cap on new triage. */
+  triageCapped?: boolean;
+  /** A change is open or merged for it: its card is not a To do card's (another's change holds it back; its own is work from before). */
+  covered?: boolean;
   now: string;
   /** Live sessions in all, and the limit. */
   liveCount: number;
@@ -221,6 +227,36 @@ export function waitsFor(input: WaitInput): W {
   // New work waits while too much waits for a person; a person's pick does not (#223).
   if (input.workCapped && newWork(job) && !pickedFor(job, "implement")) return start("cap");
   return start("slot");
+}
+
+/**
+ * Where W is `not-started` for an Item with no job that a tick takes as new: the step its job would start with, and the first cause in
+ * #211's order that keeps it from starting (#542). Undefined for any other W, and when no tick takes the Item as new (a draft, a question
+ * of its own, a change open or merged for it, a state that is not To do or a person's bare In progress mark). Every new Item starts with its
+ * triage, but for one that states its size (a `size:small` or `size:medium` label) from level 2. Rule A1 reads it for the card's words;
+ * W itself, which the other rules read, is as before. The checker's own reading, apart from the product's (`readyItems`, the tick's
+ * dispatch).
+ */
+export function firstStep(input: WaitInput, w: W): FirstStep | undefined {
+  const { item } = input;
+  if (input.job || w.kind !== "not-started" || item.backlog) return undefined;
+  const marked = item.state === "doing" && !item.holder && !item.startedOutside;
+  if ((item.state !== "todo" && !marked) || item.draft || item.needsDecision || (item.openQuestions ?? []).length > 0 || input.covered) return undefined;
+  const sized = item.labels.some((label) => ["size:small", "size:medium"].includes(label.trim().toLowerCase()));
+  const role: Role = input.level >= 2 && sized ? "implement" : "triage";
+  const cause = (): StartCause => {
+    if (input.switches[role] !== "started") return "switch";
+    if (STEP_LEVEL[role] > input.level) return "level";
+    if (input.usageReserve) return "usage";
+    if (input.paceHolds) return "pace";
+    // Any agent's claim that stands: with no job here, this machine's own left over holds it too.
+    const holder = item.holder;
+    if (holder && holder.actor.bot === true && (!holder.until || holder.until > input.now)) return "claim";
+    // New triage and new work wait while too much waits for a person (#223).
+    if (role === "triage" ? input.triageCapped : input.workCapped) return "cap";
+    return "slot";
+  };
+  return { role, cause: cause() };
 }
 
 /**

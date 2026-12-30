@@ -19,6 +19,7 @@ import { inertText } from "./hostText.ts";
 import { mapTexts } from "../model/restructure.ts";
 import { isOwnLabel } from "../model/labels.ts";
 import { loadJobs, rewriteOf } from "./jobs.ts";
+import { oweLabel } from "./owedLabels.ts";
 import type { Git } from "./process.ts";
 
 export interface HostActionsDeps {
@@ -103,6 +104,32 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     } catch (error) {
       const reason = `Could not read ${item.id} back from ${item.host} after a write: ${error instanceof Error ? error.message : String(error)} The next sync reads it.`;
       deps.store.appendEvent({ kind: "orchestrator.host_read_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+    }
+  };
+  /**
+   * Answers written to the host. When that fails the comment may be there all the same (its reply was lost, or the label's removal after it
+   * failed): the item is read again, and an answer that this read shows counts, so it is not refused. What failed is then an event, and the
+   * label is settled by a later tick (`retryOwedLabels`).
+   */
+  const answersWritten = async (item: Ref, answers: readonly { to: string | null; answer: AnswerWrite }[], send: () => Promise<{ open: number }>): Promise<{ open: number }> => {
+    try {
+      const done = await send();
+      await readAfterWrite(item);
+      return done;
+    } catch (error) {
+      // Judged by this read alone: with none, nothing says that the answer is there, and the failure stands.
+      const now = await host.work?.getWork(item).catch(() => null);
+      if (!now) throw error;
+      deps.store.put(now, "sync", new Date().toISOString());
+      const there = answers.every(({ to, answer }) => to !== null && (now.answers ?? []).some((each) => each.to === to && each.answer === answer.answer.trim() && each.proposal === answer.proposal));
+      // Someone else's answer came first: the caller says so, also when it is the same.
+      if (!there || error instanceof AlreadyAnswered) throw error;
+      const reason = `The answer on ${item.id} is on ${item.host} and counts, but the write did not end as it should: ${error instanceof Error ? error.message : String(error)}`;
+      deps.store.tx(() => {
+        oweLabel(deps.store, item);
+        deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+      });
+      return { open: now.openQuestions?.length ?? 0 };
     }
   };
   /**
@@ -385,18 +412,16 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
         async answerQuestion(item: Ref, to: string | null, answer: AnswerWrite) {
           if (!mine(item)) return null;
-          const done = await write.answerQuestion!(item, to, inertAnswer(answer));
-          await readAfterWrite(item);
-          return done;
+          const inert = inertAnswer(answer);
+          return answersWritten(item, [{ to, answer: inert }], () => write.answerQuestion!(item, to, inert));
         },
         // The answers of one Send, in one comment.
         ...(write.answerQuestions
           ? {
             async answerQuestions(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]) {
               if (!mine(item)) return null;
-              const done = await write.answerQuestions!(item, answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) })));
-              await readAfterWrite(item);
-              return done;
+              const inert = answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) }));
+              return answersWritten(item, inert, () => write.answerQuestions!(item, inert));
             },
           }
           : {}),

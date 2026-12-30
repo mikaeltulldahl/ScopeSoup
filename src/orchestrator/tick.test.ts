@@ -47,6 +47,7 @@ import { readOnlyActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
 import { sessionResultKey } from "./runner.ts";
+import { readOwedLabels } from "./owedLabels.ts";
 import { tick, WRAP_UP } from "./tick.ts";
 import { overturnIntoWork, overturnsFor, takesOverturn } from "./overturns.ts";
 import { syncHost } from "../sync/syncHost.ts";
@@ -646,6 +647,23 @@ test("a commit made while a person's review waits, and the setting no longer ask
   await w.run();
   assert.deepEqual(queue.enqueued, [], "the new commit is not handed over");
   assert.equal(stepAt(w.job("1")!), "review");
+});
+
+test("a commit made while the approved change is handed to the merge queue sends it back to review (#591)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+  w.queue = queue;
+  const given: string[] = [];
+  queue.enqueue = async (_item, _branch, _repo, _paths, approved) => {
+    given.push(approved);
+    w.runner.headSha = "6".repeat(40);
+    return { ok: false, reason: "The branch moved.", moved: "6".repeat(40) };
+  };
+  await toHandOver(w);
+  assert.deepEqual(given, [HEAD]);
+  assert.equal(w.job("1")?.queued, undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.equal(parkedOf(w.job("1")), undefined, "nobody is asked");
 });
 
 test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (#482)", async () => {
@@ -6658,6 +6676,44 @@ test("questions GitHub does not take (the label is dropped) post nothing, write 
   assert.equal(parked?.as, "escalated");
   assert.equal(parked?.questions, undefined);
   assert.match(parked?.reason ?? "", /^github could not be written: .* The questions were: Round up or down\? Which unit\?/);
+});
+
+test("a needs-decision label that stayed when an answer landed is taken off by a later tick, again until it goes, and not while a question waits (#588)", async () => {
+  for (const how of ["once", "for a while", "for good", "asked again"] as const) {
+    const { w, fake, host, deps } = await questionWorld();
+    const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+    w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [QUESTION] });
+    await tick(deps);
+    const [id] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
+    assert.deepEqual(labelsOn(fake), ["scopesoup:needs-decision"], how);
+    fake.dropsLabels = true;
+    assert.deepEqual(await real.answerQuestion!(ghRef("1"), id!, { answer: "down", by: "Ada" }), { open: 0 }, how);
+    // The board released the job with the answer, so no tick settles its questions.
+    assert.ok(releaseJob(w.store, ghRef("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"), how);
+    assert.deepEqual(labelsOn(fake), ["scopesoup:needs-decision"], how);
+    if (how === "for a while" || how === "for good") {
+      await tick(deps);
+      assert.equal(readOwedLabels(w.store).length, 1, how);
+      assert.equal(w.reasons("orchestrator.label_wait").length, 1, how);
+      const calls = fake.calls.filter((call) => call.startsWith("DELETE")).length;
+      w.clock.ms += 60_000;
+      await tick(deps);
+      assert.equal(fake.calls.filter((call) => call.startsWith("DELETE")).length, calls, `${how}: not at every tick`);
+    }
+    if (how === "for good") {
+      w.clock.ms += 25 * 3600_000;
+      await tick(deps);
+      assert.deepEqual(readOwedLabels(w.store), [], how);
+      assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /could not be removed for a day, and is left to a person/);
+      continue;
+    }
+    fake.dropsLabels = false;
+    if (how === "asked again") await real.askQuestions!(ghRef("1"), [{ question: "Split it?", options: ["Yes", "No"], parked: "needs-decision", step: "triage" }]);
+    w.clock.ms += 5 * 60_000;
+    await tick(deps);
+    assert.deepEqual(readOwedLabels(w.store), [], how);
+    assert.deepEqual(labelsOn(fake), how === "asked again" ? ["scopesoup:needs-decision"] : [], how);
+  }
 });
 
 // --- on GitHub each triage round's rewrite is a comment, and so is a proposed restructuring ---

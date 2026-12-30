@@ -1,21 +1,23 @@
-// W, what an Item waits for (#211): one value from the job's phase, the Item and what the caller knows of the world. The board and
-// the tick read it instead of working it out each on their own. Pure. The simulator's checker has its own on purpose (src/sim/waits.ts).
+// W, what an Item waits for (#211): one value from the job's phase (or that it has no job), the Item and what the caller knows of the
+// world. The board and the tick read it instead of working it out each on their own. Pure. The simulator's checker has its own on
+// purpose (src/sim/waits.ts).
 
 import type { Phase, Pick, Run, Step } from "./phase.ts";
+import type { WaitingCaps } from "./waitingCaps.ts";
 
 export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
 
 /**
  * Why a known next step has not started, in the order of #211. `backlog`: in Backlog, the implement step waits for a person's move
  * to To do; `text`: the description Scope Soup wrote is not read back yet; `elsewhere`: the revision its log names is neither here nor on
- * the remote, so its work is on another machine and not pushed yet (#344); `next`: nothing holds it, the next tick does it (an owed
- * hand-over needs no session).
+ * the remote, so its work is on another machine and not pushed yet (#344); `cap`: too much waits for a person for new triage or new
+ * work to start (#223); `next`: nothing holds it, the next tick does it (an owed hand-over needs no session).
  */
 export type StartCause = "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "claim" | "elsewhere" | "cap" | "slot" | "next";
 
 export type Wait =
   | { kind: "nothing" }
-  /** A person moved the job back (To do, Backlog): the next tick drops it, and nothing of it waits. */
+  /** A person moved the job back (To do, Backlog): the next tick drops it, and nothing of it waits. Or no job, in Backlog (#221). */
   | { kind: "not-started" }
   | { kind: "session"; role: Step }
   /** `n`: the questions still unanswered, when it asks several. */
@@ -40,6 +42,8 @@ export interface WaitFacts {
   blockers: readonly string[];
   /** `itemTextHash` of the Item as read now. */
   textHash: string;
+  /** It states its own size and asks nothing (`clearWithoutTriage`): with no job, its first step from level 2 is implement, not triage. */
+  skipsTriage?: boolean;
 }
 
 /**
@@ -54,16 +58,20 @@ export interface WaitWorld {
   level?: number;
   usageReserve?: boolean;
   paceHolds?: boolean;
-  /** An agent's claim from another machine stands on it. */
+  /** An agent's claim from another machine stands on it; with no job here, any agent's claim that stands. */
   claimedElsewhere?: boolean;
   /** Its work (the revision its log names, made by another machine) is neither here nor on the remote (#344). */
   workElsewhere?: boolean;
-  /** As many things wait for a person as the cap on new work, or more (#223). */
-  workCapped?: boolean;
+  /** How many things wait for a person, and the caps on new triage and new work (#223). */
+  waiting?: { count: number; caps: WaitingCaps };
 }
 
 export interface WaitInput {
-  phase: Phase;
+  /**
+   * Absent for an Item with no job: its job is made when its first step starts. The answer is then for an Item the tick would take as
+   * new; what else holds one with no job (a question of its own, a draft, an open change) is still the caller's to say (#542).
+   */
+  phase?: Phase;
   pick?: Pick;
   facts: WaitFacts;
   world: WaitWorld;
@@ -81,13 +89,19 @@ export function waitsFor(input: WaitInput): Wait {
   // #211: a person's hold comes first, then the job's own state.
   const held = (): Wait | null => (facts.heldByPerson ? { kind: "person", why: "holds" } : null);
   const heldOrAnswered = (): Wait | null => held() ?? (facts.answered ? { kind: "answered" } : null);
+  // No job: nothing starts in Backlog (#221); in To do its first step waits as any step does. Every new Item starts with its triage,
+  // but for one that states its own size, from level 2 (at level 1 nothing goes past triage).
+  if (!phase) {
+    const role: Step = facts.skipsTriage && (input.world.level ?? 0) >= 2 ? "implement" : "triage";
+    return held() ?? (facts.backlog ? { kind: "not-started" } : startWait(role, { is: "waiting" }, role === "implement", true, input));
+  }
   switch (phase.at) {
     case "merged":
       return { kind: "nothing" };
     case "triage":
     case "implement":
     case "review":
-      return held() ?? (phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", input));
+      return held() ?? (phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input));
     case "asked":
       return held() ?? (phase.posting ? { kind: "posting" }
         : facts.answered ? { kind: "answered" }
@@ -109,8 +123,11 @@ export function waitsFor(input: WaitInput): Wait {
   }
 }
 
-/** A step that has not started: the first cause in the order of #211 that holds, else a free slot. */
-function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: boolean, input: WaitInput): Wait {
+/**
+ * A step that has not started: the first cause in the order of #211 that holds, else a free slot. `first`: a first implement step;
+ * `fresh`: the first step of an Item with no job.
+ */
+function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: boolean, fresh: boolean, input: WaitInput): Wait {
   const { pick, facts, world } = input;
   const picked = pick?.to === role;
   // A person's Triage pick runs on a blocked Item too (#156).
@@ -132,6 +149,15 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   if (run.timer && Date.parse(run.timer.time) > Date.parse(world.now)) return start("timer");
   if (world.claimedElsewhere) return start("claim");
   if (world.workElsewhere) return start("elsewhere");
-  if (world.workCapped && first && !picked) return start("cap");
+  // Don't outrun the person (#223): a new Item's triage, and new work (a first implement step), wait while too much waits for a person.
+  // Work under way, its fix rounds, the triage of an Item that has its job and a person's own pick go on.
+  const capped = capKind(role, first, fresh);
+  if (capped && world.waiting && world.waiting.count >= world.waiting.caps[capped] && !picked) return start("cap");
   return start("slot");
+}
+
+/** Which cap holds a step that has not started: new triage's, new work's, or none. */
+export function capKind(role: Step, first: boolean, fresh: boolean): keyof WaitingCaps | null {
+  if (role === "triage") return fresh ? "triage" : null;
+  return role === "implement" && first ? "work" : null;
 }
