@@ -525,3 +525,23 @@ test("GitHub: a waiting rewrite with no question, whose comment is deleted, leav
   await sync();
   assert.equal(stored().hostRecord?.rewrite, undefined);
 });
+
+test("GitHub: a poll does not list the comments of a closed Item whose rewrite nobody decided (#543)", async () => {
+  const { fake, host, one, question, sync, stored } = await onGitHub();
+  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
+  await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+  const listed: string[] = [];
+  const real = fake.fetch;
+  fake.fetch = (url, init) => {
+    if (url.includes("/issues/1/comments")) listed.push(url);
+    return real(url, init);
+  };
+  for (let n = 0; n < 3; n++) await sync();
+  assert.ok(listed.length > 0);
+  await host.write!.closeWork!(one, "Not needed.");
+  for (let n = 0; n < 3; n++) await sync();
+  assert.equal(stored().state, "done");
+  listed.length = 0;
+  for (let n = 0; n < 3; n++) await sync();
+  assert.deepEqual(listed, []);
+});

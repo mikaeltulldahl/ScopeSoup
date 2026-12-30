@@ -584,7 +584,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     return changed;
   }
 
-  /** Issues with an open question or a rewrite that waits. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
+  /** Issues with an open question, or open with a rewrite that waits. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
   const parkedIssues = new Set<string>();
   /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`), and when they may be read again for it. */
   const unsure = new Map<string, number>();
@@ -615,7 +615,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       if (reopened) filled.merged.reopened = reopened;
     }
     const open = (filled.openQuestions?.length ?? 0) > 0;
-    if (open || filled.hostRecord?.rewrite) parkedIssues.add(item.ref.id);
+    if (open || (filled.hostState === "open" && filled.hostRecord?.rewrite)) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
     // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
     // change; after a refusal only while a question or a rewrite waits there (a rewrite with no open question is decided by an answer

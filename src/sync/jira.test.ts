@@ -52,3 +52,34 @@ test("Jira: a waiting rewrite with no question, whose comment is deleted, leaves
     assert.equal(waiting(), undefined, deployment);
   }
 });
+
+test("Jira: a waiting rewrite with no question costs a read of its issue every five minutes, not every poll, and none once the Item is closed (#543)", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const jira = writable(deployment);
+    const store = openStore(":memory:");
+    /** The reads of the issue itself that one poll made. */
+    const poll = async (id: string): Promise<number> => {
+      const from = jira.fake.calls.length;
+      assert.deepEqual(await syncHost(store, jira.host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => new Date(jira.clock.ms).toISOString()), []);
+      return jira.fake.calls.slice(from).filter((call) => call.path.includes(`/issue/${id}`)).length;
+    };
+    const { work } = await jira.write.createWork!({ title: "Tide table", body: "Show the tides.", verification: "", lane: "todo" });
+    await jira.write.postRewrite!(work, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+    await poll(work.id);
+    // Another issue changes later, so the listings no longer bring this one.
+    jira.clock.ms += 60 * 60_000;
+    await jira.write.createWork!({ title: "Harbour list", body: "", verification: "", lane: "todo" });
+    await poll(work.id);
+    assert.equal(await poll(work.id), 0, deployment);
+    jira.clock.ms += 6 * 60_000;
+    assert.ok((await poll(work.id)) > 0, deployment);
+    assert.equal(await poll(work.id), 0, deployment);
+    await jira.write.closeWork!(work, "Not needed.");
+    await poll(work.id);
+    jira.clock.ms += 60 * 60_000;
+    await jira.write.createWork!({ title: "Buoy list", body: "", verification: "", lane: "todo" });
+    await poll(work.id);
+    jira.clock.ms += 6 * 60_000;
+    assert.equal(await poll(work.id), 0, deployment);
+  }
+});
