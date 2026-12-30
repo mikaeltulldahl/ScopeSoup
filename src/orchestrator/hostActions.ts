@@ -106,6 +106,26 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     }
   };
   /**
+   * Answers written to the host, and the item read back also when that failed: the comment may be there all the same (its reply was lost,
+   * or the label's removal after it failed), and an answer that is there counts, so it is not refused. Then what failed is an event only.
+   */
+  const answersWritten = async (item: Ref, answers: readonly { to: string | null; answer: AnswerWrite }[], send: () => Promise<{ open: number }>): Promise<{ open: number }> => {
+    try {
+      const done = await send();
+      await readAfterWrite(item);
+      return done;
+    } catch (error) {
+      await readAfterWrite(item);
+      const now = deps.store.get<WorkItem>(item);
+      const there = answers.every(({ to, answer }) => to !== null && (now?.answers ?? []).some((each) => each.to === to && each.answer === answer.answer.trim() && each.proposal === answer.proposal));
+      // Someone else's answer came first: the caller says so, also when it is the same.
+      if (!there || error instanceof AlreadyAnswered) throw error;
+      const reason = `The answer on ${item.id} is on ${item.host} and counts, but the write did not end as it should: ${error instanceof Error ? error.message : String(error)}`;
+      deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+      return { open: now?.openQuestions?.length ?? 0 };
+    }
+  };
+  /**
    * A line in the item's log (GitHub and Jira). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
    * is queued, and the step it tells of goes on without it (a missing log line costs only a recovery after a store loss).
    */
@@ -385,18 +405,16 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
         async answerQuestion(item: Ref, to: string | null, answer: AnswerWrite) {
           if (!mine(item)) return null;
-          const done = await write.answerQuestion!(item, to, inertAnswer(answer));
-          await readAfterWrite(item);
-          return done;
+          const inert = inertAnswer(answer);
+          return answersWritten(item, [{ to, answer: inert }], () => write.answerQuestion!(item, to, inert));
         },
         // The answers of one Send, in one comment.
         ...(write.answerQuestions
           ? {
             async answerQuestions(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]) {
               if (!mine(item)) return null;
-              const done = await write.answerQuestions!(item, answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) })));
-              await readAfterWrite(item);
-              return done;
+              const inert = answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) }));
+              return answersWritten(item, inert, () => write.answerQuestions!(item, inert));
             },
           }
           : {}),
