@@ -201,7 +201,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             deps.store.put(now, "sync", new Date().toISOString());
             return { won: false, why: `held by ${now.holder.actor.name}` };
           }
-          return { won: false, why: `the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}` };
+          // Nobody else has it, so it is not lost: it is tried again, and work under way goes on under the claim that stands.
+          throw new WriteLater(`the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}`);
         }
         // The claim is written and shared; the fold of the log says whose it is. The earliest claim stands. Read back into the store,
         // so the next tick sees the new `until` and does not renew it again.

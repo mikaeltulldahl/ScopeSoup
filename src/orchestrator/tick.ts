@@ -542,9 +542,9 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
  * A claim that is lost (the renewal is not won, or another machine's live claim holds the Item while work runs here: two machines
  * both took it) stops this machine's work on the Item, so two machines never build and merge the same Item. Another machine's Scope Soup
  * that holds it goes on with it, so nobody is asked: the session is stopped, and the job goes with its work pushed (`goesOnElsewhere`),
- * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it, the claim could not be shared), the job
- * is parked as escalated, for a person to look at. A parked job, and a reviewed change that owes its hand-over (no session runs
- * on it), are only reported.
+ * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it), the job is parked as escalated,
+ * for a person to look at. A renewal that could not be shared is not lost: it is said, and tried again at the next tick. A parked job,
+ * and a reviewed change that owes its hand-over (no session runs on it), are only reported.
  */
 async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<number> {
   const { actions, runner, store } = ctx.deps;

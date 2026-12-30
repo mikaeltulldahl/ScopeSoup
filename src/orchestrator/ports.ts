@@ -180,8 +180,8 @@ export interface Actions {
   /**
    * Marks the item as held by Scope Soup until `until`, and says whether this machine holds it after that.
    * Writing the same claim again renews it. On a host that keeps a log per item the claim is shared
-   * and read back: when another machine's claim came first, or the claim could not be shared, it is
-   * not won and the item is not started here.
+   * and read back: when another machine's claim came first it is not won and the item is not started
+   * here. Throws when it could not be shared: nobody else is known to have the item, and it is tried again.
    */
   claim(item: Ref, until: string, at: string): Promise<ClaimResult>;
   /** The actor id Scope Soup's claims are written as on this host (`scopesoup@laptop-a`), when claims are shared between machines. */
