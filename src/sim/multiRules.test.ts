@@ -5,10 +5,11 @@ import { describe, it } from "node:test";
 import type { WorkItem } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
+import { reachedSince } from "./multi.ts";
 import type { MachineObs, MultiObs } from "./multiRules.ts";
 import { MULTI_RULES } from "./multiRules.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
-import type { Ledger } from "./world.ts";
+import type { Ledger, Request } from "./world.ts";
 
 const T0 = Date.parse("2026-11-18T10:00:00.000Z");
 const iso = (minutes: number): string => new Date(T0 + minutes * 60_000).toISOString();
@@ -57,6 +58,14 @@ function firesOf(id: string, ...steps: MultiObs[]): string | null {
 }
 
 describe("M9: a wait for answers belongs to no machine, and one machine goes on after the answer (#271)", () => {
+  it("holds while the line that lets it go waits in the machine's clone, and fires when none does (#589)", () => {
+    const log = [claimed(0, "laptop-b"), line(1, "laptop-b", "question", { question: "Which one?", set: "1" })];
+    const b = (ticks: number, letGo: string[]) => machine("laptop-b", { jobs: { [KEY]: parked }, onlineTicks: ticks, letGo });
+    assert.equal(fires(obs([b(3, [KEY])], log), obs([b(4, [KEY])], log), obs([b(9, [KEY])], log)), null);
+    assert.match(fires(obs([b(3, [KEY])], log), obs([b(4, [])], log), obs([b(5, [])], log)) ?? "", /A-1 only waits for a person's answers on laptop-b/);
+    assert.match(fires(obs([b(3, ["metaBranch:work:A-2"])], log), obs([b(4, ["metaBranch:work:A-2"])], log)) ?? "", /A-1 only waits/, "another Item's line excuses nothing");
+  });
+
   it("fires when a machine keeps its claim on a job that only waits for answers once it ticked online since", () => {
     const log = [claimed(0, "laptop-b"), line(1, "laptop-b", "question", { question: "Which one?", set: "1" })];
     const b = (ticks: number) => machine("laptop-b", { jobs: { [KEY]: parked }, onlineTicks: ticks });
@@ -214,9 +223,33 @@ describe("M6: answers travel", () => {
   const answered = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });
   const implement = (over: object = {}) => ({ step: 3, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {}, ...over } });
 
+  it("holds while the answer is only in the clone of the machine it was given on, and fires for one there that was pushed (#589)", () => {
+    const both = ledger({ answers: [{ step: 1, item: KEY, text: "Pushed." }, { step: 2, item: KEY, text: "This one." }] });
+    const offline = machine("laptop-a", { ledger: both, down: true, waits: (a) => a.text === "This one." });
+    const told = (vars: Record<string, string>) => rule.check(obs([offline, machine("laptop-b", { started: [implement({ vars })] })], []), {});
+    assert.equal(told({ history: "Pushed." }), null);
+    assert.match(told({}) ?? "", /not told the answer "Pushed."/);
+    // Pushed since: the next session is told it.
+    assert.match(rule.check(obs([{ ...offline, waits: () => false }, machine("laptop-b", { started: [implement({ vars: { history: "Pushed." } })] })], []), {}) ?? "", /not told the answer "This one."/);
+  });
+
   it("fires when a session on another machine is not told the answer, and holds for a held implementor's wrap-up (#282)", () => {
     assert.match(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement()] })], []), {}) ?? "", /not told the answer "This one."/);
     assert.equal(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement({ resume: "agent-1", message: WRAP_UP })] })], []), {}), null);
+  });
+});
+
+describe("J2 across machines: a move made offline (#589)", () => {
+  const moved = (step: number, shared: string): Request => ({ step, path: "/api/item/edit", body: { ref: KEY, lane: "todo" }, status: 200, response: { shared }, item: "A-1" });
+
+  it("counts from the step it reached the remote, once: not before, and not for a later change of lane", () => {
+    const offline = moved(5, "pending");
+    const at = (since: number, now: number, reached = new Map([[offline, 20]])) => reachedSince([offline], reached, since, now);
+    assert.deepEqual(at(12, 25), [offline], "another machine synced at 12, before the push");
+    assert.deepEqual(at(3, 10, new Map()), [], "it still waits in the clone: nobody else can have read it");
+    assert.deepEqual(at(20, 30), [], "read by an earlier sync: a move to To do since then has no person's move");
+    const online = moved(5, "shared");
+    assert.deepEqual([reachedSince([online], new Map(), 4, 9), reachedSince([online], new Map(), 5, 9)], [[online], []]);
   });
 });
 

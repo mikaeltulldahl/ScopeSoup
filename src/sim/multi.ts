@@ -24,6 +24,7 @@ import { knownAnswers } from "../store/answers.ts";
 import { FakeGit, GitOrigin } from "./git.ts";
 import { GithubSite } from "./github.ts";
 import { answerStands, GITHUB_RULES } from "./githubRules.ts";
+import { parseLog } from "../hosts/metaBranch/log.ts";
 import { MetaRemote, NotReached } from "./metaHost.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { MultiObs, MultiRule } from "./multiRules.ts";
@@ -38,7 +39,7 @@ import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { wText } from "./waits.ts";
-import type { Action, Rival } from "./world.ts";
+import type { Action, Request, Rival } from "./world.ts";
 import { PERSON, SimWorld, T0 } from "./world.ts";
 
 /**
@@ -148,6 +149,8 @@ export interface Machine {
   othersActedAt: number;
   /** Ticks run with the remote up and no race due (M9). */
   onlineTicks: number;
+  /** The step at which the writes of its requests made offline reached the remote. */
+  reached: Map<Request, number>;
 }
 
 /** A step of a multiplayer run, as plain data. */
@@ -276,7 +279,7 @@ export class MultiWorld {
       const git = new FakeGit(this.origin);
       git.machine = name;
       const machine: Machine = {
-        index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index, options.on), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0,
+        index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index, options.on), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0, reached: new Map(),
         world: undefined as unknown as SimWorld,
       };
       machine.world = new SimWorld(options, { machine: name, idPrefix: name.slice(-1).toUpperCase(), remote: link as unknown as MetaRemote, git, requests: this.requestPort(machine), skew: machine.skew, ...(this.site ? { site: this.site } : {}) });
@@ -496,6 +499,12 @@ export class MultiWorld {
         syncedAt: m.syncedAt,
         blockers: Object.fromEntries(withOutbox(m.world.items(), loadOutbox(m.world.store), m.world.jobs()).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
         owing: m.world.items().filter((item) => owedLines(loadOutbox(m.world.store), item, m.world.jobs()).length > 0).map((item) => refKey(item.ref)),
+        waits: (a: { item: string; text: string }) => {
+          const id = a.item.split(":").pop()!;
+          const has = (files: ReadonlyMap<string, MetaFiles> | null): boolean => files?.get(id)?.log.includes(`"answer":${JSON.stringify(a.text)}`) === true;
+          return has(m.world.clone.ours) && !has(this.remote.files);
+        },
+        letGo: [...(m.world.clone.ours ?? [])].filter(([id, mine]) => letsGo(mine.log.slice(m.world.clone.seen.get(id)?.log.length ?? 0))).map(([id]) => m.world.key(id)),
         owesJobLines: m.world.items().filter((item) => owedJobLine(m.world.store, item.ref) !== undefined).map((item) => refKey(item.ref)),
       })),
       remote: this.site ? filesOf(this.site) : this.remote.files,
@@ -508,6 +517,24 @@ export class MultiWorld {
     };
   }
 }
+
+/** Whether new log lines of a machine end with it letting the Item go. */
+function letsGo(log: string): boolean {
+  return parseLog(log).entries.filter((line) => line.kind === "claimed" || line.kind === "released").at(-1)?.kind === "released";
+}
+
+/**
+ * A machine's requests that other machines can see since step `since`: by the step their write reached the remote, which is a later one
+ * than the request's when it waited in the clone of a machine offline (#589). One that still waits is seen by nobody.
+ */
+export function reachedSince(requests: readonly Request[], reached: ReadonlyMap<Request, number>, since: number, now: number): Request[] {
+  return requests.filter((r) => {
+    const at = waited(r) ? (reached.get(r) ?? Infinity) : r.step;
+    return at > since && at <= now;
+  });
+}
+
+const waited = (r: Request): boolean => (r.response as { shared?: string } | null | undefined)?.shared === "pending";
 
 /** The issues as the rules across machines read an Item on the meta remote: its state and text, and its record as the log. */
 function filesOf(site: GithubSite): Map<string, MetaFiles> {
@@ -572,7 +599,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     if (action.kind === "sync" && m.link.down === 0 && (!m.world.github || m.world.polled !== "none")) m.syncedAt = world.step;
     // A reopen elsewhere counts as a move into To do: this machine may not have fetched the close, and sees the Item go from Backlog
     // straight to To do.
-    const elsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests.filter((r) => r.step > since && r.step <= world.step))
+    const elsewhere = world.machines.filter((each) => each !== m).flatMap((each) => reachedSince(each.world.ledger.requests, each.reached, since, world.step))
       .map((r) => (r.path === "/api/item/edit" && r.body.state === "todo" ? { ...r, body: { ...r.body, lane: "todo" } } : r));
     if (o.github) {
       // What people did on GitHub itself since this machine was last checked is no machine's own: each reads it at its next poll.
@@ -637,6 +664,9 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     if (recent.length > 10) recent.shift();
     if (options.trace) console.log(`seed ${seed} step ${world.step}: ${multiActionText(world, step)}`);
     options.inspect?.(world, step);
+    for (const each of world.machines) {
+      if (!each.world.clone.ours) for (const r of each.world.ledger.requests) if (waited(r) && !each.reached.has(r)) each.reached.set(r, world.step);
+    }
     // Each machine is checked after its own steps. Its rules read the steps of this profile as a fetch (a sync) or, for the
     // others (offline, a race, a pick), as a step that is neither a tick nor a sync.
     const action: Action = step.kind === "act" ? step.a : step.kind === "fetch" ? { kind: "sync" } : { kind: "host-down", steps: 0 };

@@ -720,12 +720,12 @@ export class SimWorld {
 
   /** Changes with every change on the host; GitHub is read after every step. */
   hostVersion(): string {
-    return this.github ? String(this.step) : `${this.remote.version}+${this.clone.pushes}+${this.clone.own.length}+${this.remote.down > 0}`;
+    return this.github ? String(this.step) : `${this.remote.version}+${this.clone.version}+${this.remote.down > 0}`;
   }
 
   /** The meta branch's files with this machine's own writes: on the remote's, or on what it read last while it is offline. */
   hostFiles(): Map<string, MetaFiles> {
-    return this.clone.on(this.remote.down > 0 ? this.clone.seen : this.remote.files);
+    return this.remote.down > 0 ? new Map(this.clone.ours ?? this.clone.seen) : this.clone.on(this.remote.files);
   }
 
   async apply(action: Action): Promise<void> {

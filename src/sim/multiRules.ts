@@ -51,6 +51,10 @@ export interface MachineObs {
   owing: string[];
   /** Items whose job here owes session or question lines not written yet: it keeps its claim for them (#337). */
   owesJobLines: string[];
+  /** Whether an answer given here is only in this machine's clone: it has not reached the remote yet. */
+  waits?(answer: { item: string; text: string }): boolean;
+  /** Items this machine let go in its clone, by a line that has not reached the remote yet. */
+  letGo?: string[];
 }
 
 export interface MultiObs {
@@ -272,7 +276,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M6",
-    why: "Answers travel: a session on any machine is told every answer given on any machine on its Item before it started.",
+    why: "Answers travel: a session on any machine is told every answer given on any machine on its Item that reached the remote before it started.",
     check(o, memo) {
       const done = (memo.done ??= {}) as Record<string, number>;
       for (const m of o.machines) {
@@ -286,7 +290,7 @@ export const MULTI_RULES: MultiRule[] = [
           const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
           for (const other of o.machines) {
             if (other === m) continue;
-            const missing = other.ledger.answers.find((a) => a.item === key && a.step < s.step && !prompt.includes(flat(a.text)) && (o.answerStands?.(a) ?? true));
+            const missing = other.ledger.answers.find((a) => a.item === key && a.step < s.step && !prompt.includes(flat(a.text)) && (o.answerStands?.(a) ?? true) && !other.waits?.(a));
             if (missing) return `the ${s.request.role} session on ${idOf(key)} on ${m.name} (step ${s.step}) is not told the answer "${missing.text.slice(0, 60)}" given on ${other.name} at step ${missing.step}`;
           }
         }
@@ -352,7 +356,8 @@ export const MULTI_RULES: MultiRule[] = [
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
           const holder = agentOn(o, idOf(key));
           const holds = holder?.machine === m.name && holder.until > m.now;
-          if (!waits || !holds || m.down || m.live.includes(key)) {
+          // Let go while offline: the line goes with its next sync, which leaves nothing that waits (#589).
+          if (!waits || !holds || m.down || m.live.includes(key) || m.letGo?.includes(key)) {
             delete seen[id];
             delete seen[`${id}|answered`];
             continue;

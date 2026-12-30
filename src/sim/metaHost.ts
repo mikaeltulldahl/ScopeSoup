@@ -1,8 +1,8 @@
 // The simulator's meta branch: a remote in memory with compare-and-swap writes (#211, and the plan's later remote-only
 // writes), and a Host over it built from the pure parts of the real one (`serialize.ts`, `item.ts`, `map.ts`). Every write reads
 // the remote's version, builds the next files, and swaps only if the remote has not moved; otherwise it reads again and decides
-// again. A write the remote does not get stays in the machine's clone and is put on top of the remote's files when it answers again
-// (#589), as the real writer's commits are, unless it was only wanted shared (`onlyShared`). No three-way merge: an edit is made again.
+// again. A write the remote does not get stays in the machine's clone and is merged into the remote's files when it answers again
+// (#589), as the real writer's commits are, unless it was only wanted shared (`onlyShared`).
 // The remote refuses a write that changes or removes a log line (rule E2).
 
 import { patched } from "../hosts/metaBranch/adapter.ts";
@@ -10,6 +10,7 @@ import { parseItem } from "../hosts/metaBranch/item.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import { mapItems } from "../hosts/metaBranch/map.ts";
 import { parseLog } from "../hosts/metaBranch/log.ts";
+import { mergeLogs } from "../hosts/metaBranch/merge.ts";
 import { canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
 import { WriteLater, loggedLines } from "../ports/host.ts";
@@ -36,17 +37,31 @@ const fieldsIn = (id: string, itemMd: string): ItemFields => {
 /** The remote cannot be reached, or kept moving: a write is not on it, and stays in the clone. */
 export class NotReached extends WriteLater {}
 
-/** One machine's clone: the files as it read them last, and its own writes the remote does not have yet, oldest first. */
+/** One machine's clone: the files as it read them last (`seen`), and those with its own writes that the remote does not have yet. */
 export class MetaClone {
   seen: ReadonlyMap<string, MetaFiles> = new Map();
-  own: ((files: Map<string, MetaFiles>) => void)[] = [];
-  /** How often what waited was pushed. */
-  pushes = 0;
+  ours: ReadonlyMap<string, MetaFiles> | null = null;
+  /** Changes with every write that waits and every push of them. */
+  version = 0;
 
-  /** The machine's own writes on top of `files`: what it reads while it cannot push them, and what the remote has once it did. */
+  /**
+   * What waits here merged into `files`, by the real merge's rules (`merge.ts`): both sides' log lines, and of an Item's text changed on
+   * both sides the other side's. The version it puts aside for a person to settle is left out: nobody settles one in the simulator.
+   */
   on(files: ReadonlyMap<string, MetaFiles>): Map<string, MetaFiles> {
     const next = new Map(files);
-    for (const change of this.own) change(next);
+    for (const [id, mine] of this.ours ?? []) {
+      const base = this.seen.get(id);
+      const other = files.get(id);
+      if (mine === base) continue;
+      if (!other || other === base) {
+        next.set(id, mine);
+        continue;
+      }
+      const log = mergeLogs(base?.log ?? "", mine.log, other.log);
+      if (!log.ok) throw new Error(log.problem);
+      next.set(id, { itemMd: other.itemMd === base?.itemMd ? mine.itemMd : other.itemMd, log: log.text });
+    }
     return next;
   }
 }
@@ -121,12 +136,11 @@ export function metaHost(options: MetaHostOptions): Host {
   if (clone.seen.size === 0) clone.seen = remote.files;
   const scope = () => ({ host, target: "main", fallbackTime: now() });
 
-  /** Puts `changes` on top of the remote's files, again on a lost race, at most 5 times. */
-  function push(changes: readonly ((files: Map<string, MetaFiles>) => void)[]): void {
+  /** Swaps in what `change` makes of the remote's files, again on a lost race, at most 5 times. */
+  function push(change: (files: ReadonlyMap<string, MetaFiles>) => Map<string, MetaFiles>): void {
     for (let attempt = 0; attempt < 5; attempt++) {
       const { version, files } = remote.read();
-      const next = new Map(files);
-      for (const change of changes) change(next);
+      const next = change(files);
       if (remote.swap(version, next)) {
         clone.seen = next;
         return;
@@ -138,13 +152,13 @@ export function metaHost(options: MetaHostOptions): Host {
 
   /** Pushes what waits in the clone: no write of what the simulator watches or breaks now. */
   function pushOwn(): void {
-    if (clone.own.length === 0) return;
+    if (!clone.ours) return;
     const { cut, watched } = remote;
     Object.assign(remote, { cut: null, watched: null });
     try {
-      push(clone.own);
-      clone.own = [];
-      clone.pushes++;
+      push((files) => clone.on(files));
+      clone.ours = null;
+      clone.version++;
     } finally {
       Object.assign(remote, { cut, watched });
     }
@@ -159,7 +173,7 @@ export function metaHost(options: MetaHostOptions): Host {
       return { version: String(version), files };
     } catch (error) {
       if (!(error instanceof NotReached)) throw error;
-      return { version: `${remote.version}+${clone.own.length}`, files: clone.on(clone.seen) };
+      return { version: `${remote.version}+${clone.version}`, files: clone.ours ?? clone.seen };
     }
   }
 
@@ -185,13 +199,18 @@ export function metaHost(options: MetaHostOptions): Host {
     const outcome = (shared: WriteOutcome["shared"]): WriteOutcome => ({ work: { host, kind: "work", id }, shared, conflict: false });
     try {
       pushOwn();
-      push([change]);
+      push((files) => {
+        const next = new Map(files);
+        change(next);
+        return next;
+      });
       return outcome("shared");
     } catch (error) {
       if (!(error instanceof NotReached) || how.onlyShared) throw error;
-      // As it is made here first: an error of its own (no such Item) is thrown now, not at the push.
-      change(clone.on(clone.seen));
-      clone.own.push(change);
+      const ours = new Map(clone.ours ?? clone.seen);
+      change(ours);
+      clone.ours = ours;
+      clone.version++;
       return { ...outcome("pending"), problem: error.message };
     }
   }
@@ -230,7 +249,7 @@ export function metaHost(options: MetaHostOptions): Host {
       });
       // Past an Item whose making was told as failed, though it was made (`cut`).
       let n = remote.next.get(idPrefix) ?? 1;
-      while (clone.seen.has(`${idPrefix}-${n}`) || remote.files.has(`${idPrefix}-${n}`)) n++;
+      while ((clone.ours ?? clone.seen).has(`${idPrefix}-${n}`) || remote.files.has(`${idPrefix}-${n}`)) n++;
       const id = `${idPrefix}-${n}`;
       const log = lines(input.log ?? []);
       const made = write(id, (files) => void files.set(id, { itemMd: serializeItem(id, fields), log: log("") }), how);
