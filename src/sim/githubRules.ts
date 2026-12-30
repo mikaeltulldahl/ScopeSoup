@@ -56,6 +56,8 @@ const unreachedTicks = (why: string): Reading => ({ why, as: (o) => (isTick(o) &
 const keptHere = (o: Observation): Observation => (o.github?.recordsOffline
   ? { ...o, items: o.items.map((i) => ({ ...i, host: { ...(i.host ?? i.item), links: [...foldRecord(i.item.ref, o.github!.mine(i.item.ref)).links].flatMap(([type, ids]) => ids.map((id) => ({ type, item: { ...i.item.ref, id } }))) } })) } : o);
 
+/** A tick while no claim can be written at all, for the rules that ask what a tick does with one: it is no tick to them. */
+const claimless = (o: Observation): Observation => (isTick(o) && (o.github?.recordsDown || o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o);
 
 /**
  * Each write to GitHub takes 300 ms of the clock, also inside a tick, which reads the time once at its start: an Item whose timer ran out
@@ -197,7 +199,10 @@ const READINGS: Record<string, Reading> = {
       return { ...o, ledger: { ...o.ledger, answers: o.ledger.answers.filter((a) => taken[`${a.item}|${a.text}`] && !DECISION.test(a.text) && answerStands(o.github, a)) }, ...(o.answersElsewhere ? { answersElsewhere: o.answersElsewhere.filter((a) => !DECISION.test(a.text)) } : {}) };
     },
   },
-  B4: closedAsksNothing("the close of the Item a question names is read at the next poll"),
+  B4: {
+    why: "the close of the Item a question names is read at the next poll; and to withdraw a question takes a claim, which waits while GitHub or the records' remote cannot be reached or refuses after a rate limit (as A7)",
+    as: (o, memo) => closedAsksNothing("").as(claimless(o), memo),
+  },
   C3: closedAsksNothing("a close on GitHub is read at the next poll"),
   F2: {
     why: "what a person does on GitHub is in GitHub's own history with their name, and an edit at the board is there with the account's, beside a line `via: board` in the records",

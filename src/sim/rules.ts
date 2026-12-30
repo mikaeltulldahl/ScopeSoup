@@ -545,7 +545,8 @@ export const RULES: Rule[] = [
         const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!o.machine && !!q.by.agent && !!q.by.machine && q.by.machine !== o.machine;
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
           // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
-          const words = q.question.replace(/"[^"]*"/g, '""');
+          // Nor does what Scope Soup adds at the end for the Item whose agent asked it.
+          const words = q.question.replace(/ \(asked by [a-z]+ of \S+\)$/, "").replace(/"[^"]*"/g, '""');
           // The host has a link proposal until the first tick after the close was read; no board shows it (above).
           const waits = linksAsked(q.question).filter((id) => readAt[id] === ticks);
           const named = closed.find((id) => !waits.includes(id) && new RegExp(`\\b${id}\\b`).test(words));

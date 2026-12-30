@@ -870,4 +870,13 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("B1", step(true, first), step(false, gone), step(true, gone, second), step(false, gone, second)) ?? "", lost, "the second was read, and lost");
   });
 
+  test("B4: a question about a closed Item waits for the tick that can claim it", () => {
+    const link = question("50010", 'Triage proposes a link: 1003 conflicts with 1002 "Item 2".');
+    const step = (action: Action, there: Partial<GithubObs> = {}, over: Partial<Observation> = {}): Observation => watch(action, [seen("1003", asksOne, { openQuestions: [link] }), seen("1002", { kind: "nothing" }, { state: "done" })], over, there);
+    const stale = /1003 still asks "Triage proposes a link: 1003 conflicts/;
+    assert.equal(fires("B4", step(poll), step(tick, { recordsDown: true }), step(tick, { limited: true }), step(tick, {}, { remote: { refusedRewrites: 0, down: true, items: 0, retries: 0 } })), null);
+    assert.match(fires("B4", step(poll), step(tick, { recordsDown: true }), step(tick)) ?? "", stale, "this tick could have withdrawn it");
+    assert.match(fires("B4", step(poll), step(tick)) ?? "", stale);
+  });
+
 });

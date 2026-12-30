@@ -953,6 +953,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(to(202, []) ?? "", /A-2 moved from Backlog to To do with no person's move/, "the answer does not name it");
     assert.match(to(409, ["A-2"]) ?? "", /A-2 moved from Backlog to To do with no person's move/, "the move was refused");
   });
+  it("B4", "a question asked by the triage of an Item that is closed since is not about that Item (#543)", () => {
+    const asks = (text: string) => obs({ items: [
+      item("A-1", { kind: "person", why: "answer", n: 1 }, { item: workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: text, options: [] }] }) }),
+      item("A-2", { kind: "nothing" }, { item: workItem("A-2", { state: "done" }) }),
+    ] });
+    assert.equal(fires("B4", asks("Should it do part 9? (asked by triage of A-2)")), null);
+    assert.match(fires("B4", asks("Should it wait for A-2? (asked by triage of A-2)")) ?? "", /A-1 still asks "Should it wait for A-2/);
+    assert.match(fires("B4", asks("Is A-2 (asked by triage of A-3) the same?")) ?? "", /about A-2, which is closed/);
+  });
   it("K3", "a link change answered with OK is not on the host as answered (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
     const asked = (body: Record<string, unknown>) => [{ step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-1"), ...body }, response: {}, item: "A-1" }] as never;
