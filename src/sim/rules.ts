@@ -1999,13 +1999,17 @@ export const RULES: Rule[] = [
   },
   {
     id: "R6",
-    why: "The merge queue takes only a revision that a reviewer read and approved, on any machine, whatever asked for its hand-over: an answer, a pick, a restart, a level raised since (#591).",
+    why: "The merge queue takes only a revision that a reviewer read and approved, on any machine, with its newest verdict there (with review roles, each role's), whatever asked for its hand-over: an answer, a pick, a restart, a level raised since (#591).",
     check(o, prev) {
       return first(o.items, (i) => {
         const queued = i.job?.queued;
         if (!queued || prevOf(prev, i.key)?.job?.queued === queued) return null;
-        const approved = [o.ledger.ended, ...(o.endedElsewhere ?? [])].some((ended) => ended.some((e) => e.item === i.key && e.approved === true && e.head === queued));
-        return approved ? null : `${i.id} went into the merge queue at ${queued.slice(0, 7)}, a revision no reviewer approved`;
+        // The newest verdict on that revision, each role's where there are roles.
+        const newest = new Map<string, boolean>();
+        const ended = [o.ledger.ended, ...(o.endedElsewhere ?? [])].flat().sort((a, b) => a.step - b.step);
+        for (const e of ended) if (e.item === i.key && e.approved !== undefined && e.head === queued) newest.set(e.reviewer ?? "", e.approved);
+        const wanted = o.reviewers ? SIM_REVIEWERS.map((role) => role.name) : [""];
+        return wanted.every((role) => newest.get(role) === true) ? null : `${i.id} went into the merge queue at ${queued.slice(0, 7)}, a revision no reviewer approved`;
       });
     },
   },

@@ -142,6 +142,7 @@ export interface Ledger {
     /** An implementor's "done" that committed nothing in its session (#386). */ nothing?: true;
     /** A review's verdict, with no `must` finding when it approves. */ approved?: boolean;
     /** The revision that review read: its branch's head. */ head?: string;
+    /** Which review role it was (#463). */ reviewer?: string;
   }[];
   /** Answers the server accepted: item key and the text. */
   answers: { step: number; item: string; text: string }[];
@@ -1325,7 +1326,7 @@ export class SimWorld {
     const settled = status === "succeeded" && !!out && !out.nonsense && (role !== "implement" || out.done === true);
     const nothing = settled && role === "implement" && out?.summary === NOTHING_TO_CHANGE;
     const approved = settled && role === "review" ? out?.verdict === "approve" && !(out.findings ?? []).some((f) => f.severity === "must") : undefined;
-    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved, head: this.git.branches.get(live.request.branch) } : {}) });
+    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved, head: this.git.branches.get(live.request.branch), ...(live.request.reviewer ? { reviewer: live.request.reviewer.name } : {}) } : {}) });
     this.count(`ended-${role}`);
     // A review role's session (#463), as the world runs them.
     if (live.request.reviewer && status === "succeeded" && this.reviewers) this.count(`reviewer-${this.reviewers}`);
