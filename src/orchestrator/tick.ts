@@ -6,7 +6,7 @@
 import { jobScope, logOf } from "./scope.ts";
 import { clearWithoutTriage } from "../core/statedSize.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
-import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../store/control.ts";
+import { mergeQueueOn, mergeQueueState, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../store/control.ts";
 import type { SwitchState } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { ProjectConfig } from "../config/types.ts";
@@ -19,6 +19,7 @@ import type { Hierarchy } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { providerFor } from "./providers/index.ts";
+import type { SameFilesWait } from "./candidates.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
@@ -51,6 +52,7 @@ import { driveQueue, settleQueueBelowLevel4 } from "./queueMerge.ts";
 import { checkHoldings, readHoldings, WorkNotFound } from "./workspaces.ts";
 import { awaitsImplement, retriageCandidate, triagingOn, recheckPromptText, staleTriage, startRecheck } from "./recheck.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
+import { clock } from "../core/forecast.ts";
 import { loadSlots } from "./slots.ts";
 import { dropOverturns, readOverturns } from "./overturns.ts";
 import { setupPromptLine } from "./setup.ts";
@@ -60,8 +62,11 @@ import { waitingCapWait } from "../core/waitingCaps.ts";
 import { plural } from "../model/plural.ts";
 import { branchAnswer } from "../model/branchQuestion.ts";
 import { firstImplement, waitingStep } from "../core/phase.ts";
-import { STEP_LEVEL } from "../core/waits.ts";
-import { phaseOf, waitsForAnswer } from "./phase.ts";
+import type { Phase } from "../core/phase.ts";
+import type { Wait } from "../core/waits.ts";
+import { STEP_LEVEL, waitsFor } from "../core/waits.ts";
+import type { PaceDecision } from "../core/forecast.ts";
+import { phaseOf, pickOf, waitsForAnswer } from "./phase.ts";
 
 export type { TickDeps } from "./context.ts";
 
@@ -1307,7 +1312,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   let heldForClone = 0;
   // The roles paused (or stopped) at this level, and how many steps wait for each: named first in the idle reason.
   const off: SessionRole[] = [];
-  const waitsFor: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
+  const roleWaits: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
   // The pace and what waits for a person (#223): the pace is read once per tick, what waits again before each new start (#485);
   // both are kept for the Usage tab when the tick ends.
   const pace = pacer(store, config, at, deps.machine);
@@ -1319,16 +1324,21 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const ceiling = config.settings.maxParallelSessions.value;
     const fit = pace.fits(ceiling);
     const share = retriageShare ?? pace.retriage();
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
+    // A refusal with no time only waits for a reading of the sessions that run, unless it stops them too.
+    const held = ROLES.flatMap((role) => {
+      const { allow, resumeAt, stopRunning } = usageDecision(store, config, role, at, running, deps.machine);
+      return !allow && (resumeAt || stopRunning) ? [[role, resumeAt ? { resumeAt } : {}] as const] : [];
+    });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
     if (capWaits.size > 0) report.capped = [...capWaits];
     // A blocker this tick closed (the store has it at once) frees what waited for it in this tick.
     noteBlockersChanged(ctx, seq0);
     report.running = running;
     // Steps waiting for a paused role are not work to stay awake for either.
-    report.queued = Math.max(0, queuedCount - heldForClone - waitsFor.triage - waitsFor.implement - waitsFor.review - report.started.length);
+    report.queued = Math.max(0, queuedCount - heldForClone - roleWaits.triage - roleWaits.implement - roleWaits.review - report.started.length);
     if (report.started.length === 0) {
-      const paused = off.map((role) => `${SWITCH_WORDS[role]} ${role === "implement" ? "are" : "is"} paused${waitsFor[role] > 0 ? ` (${plural(waitsFor[role], "item")} ${waitsFor[role] === 1 ? "waits" : "wait"} for ${role === "implement" ? "them" : "it"})` : ""}`);
+      const paused = off.map((role) => `${SWITCH_WORDS[role]} ${role === "implement" ? "are" : "is"} paused${roleWaits[role] > 0 ? ` (${plural(roleWaits[role], "item")} ${roleWaits[role] === 1 ? "waits" : "wait"} for ${role === "implement" ? "them" : "it"})` : ""}`);
       // The merge queue is no role: its switch holds the hand-over of reviewed changes (and the queue's own work) from level 4.
       const queueWaits = level >= 4 && !mergeQueueOn(store) ? Object.values(jobs).filter((job) => phaseOf(job).at === "hand-over" || (phaseOf(job).at === "queued" && job.queued !== undefined)).length : 0;
       if (queueWaits > 0) paused.push(`${SWITCH_WORDS.mergeQueue} is paused (${plural(queueWaits, "item")} ${queueWaits === 1 ? "waits" : "wait"} for it)`);
@@ -1351,6 +1361,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     pickedFor(job, STEP_PICK[step]) !== undefined && switchOnFor(store, step, level);
   const personWork = Object.values(jobs).some((job) => waitingStep(phaseOf(job)) !== null && personAsked(job, stepAt(job)));
   const control = Object.fromEntries(ROLES.map((role) => [role, switchState(store, role)])) as Record<SessionRole, SwitchState>;
+  const switches = { ...control, mergeQueue: mergeQueueState(store) };
   const stoppedRoles = ROLES.filter((role) => control[role] === "stopped");
   if (stoppedRoles.length > 0 && running > 0) {
     const stopped = runner.stopAll("Stopped: a person pressed Stop.", stoppedRoles.length === ROLES.length ? undefined : stoppedRoles);
@@ -1358,7 +1369,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   }
   // Only the roles this level uses are named (at level 0 none runs anyway).
   const used = ROLES.filter((role) => STEP_LEVEL[role] <= Math.max(level, 1));
-  if (ROLES.every((role) => control[role] !== "started") && !personWork) {
+  if ((level > 0 || stoppedRoles.length === ROLES.length) && ROLES.every((role) => control[role] !== "started") && !personWork) {
     const names = used.map((role) => SWITCH_WORDS[role]);
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
     if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
@@ -1381,6 +1392,19 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   let reserved = 0;
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
   const owed = loadOutbox(store);
+  // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
+  // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts). Read from the jobs as they are
+  // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
+  // machine's agent holds, read from their logs (#296). The Items too as they are now: this tick may have written a triage in a log, or
+  // read what another machine took (#542).
+  const sameFilesNow = (job: Job): SameFilesWait | null => {
+    const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs);
+    const byKey = new Map(works.map((each) => [refKey(each.ref), each]));
+    const item = byKey.get(refKey(job.item));
+    if (!item) return null;
+    const busy = [...busyItems(jobs, (ref) => logOf(byKey.get(refKey(ref)))), ...busyElsewhere(works, jobs, at, deps.actions.claimant)];
+    return sameFilesWait(job, busy, conflictsOf(item, works, readLinks(store)), logOf(item), waitsOn(works, item.ref));
+  };
   // Those about to close with nothing left first: an Item that waited for one of them then starts in this tick.
   const closing = ([, job]: [string, Job]): number => (job.nothingLeft?.approved ? 0 : 1);
   for (const [key] of Object.entries(jobs).sort((a, b) => closing(a) - closing(b))) {
@@ -1388,85 +1412,88 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!job) continue;
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
-    // A draft (#339) gets no session, whatever its job asked for (a pick made before it was read as one).
-    if (!item || item.draft || waitingStep(phaseOf(job)) === null) continue;
-    // Closed by this tick's settle (an approving review with nothing to change, #386): the next tick closes the job.
-    const latest = store.get<WorkItem>(item.ref);
-    if (latest && (latest.state === "done" || latest.state === "abandoned")) continue;
-    // A drop that waits for its work to be pushed (#271): nothing more starts on it.
-    if (pickedFor(job, "todo") !== undefined || (item.backlog && !mayWorkInBacklog(job) && phaseOf(job).at !== "merged")) continue;
+    if (!item || waitingStep(phaseOf(job)) === null) continue;
     // A rewrite a person settled after this tick passed the job, read into the map with another job's save: the next tick goes on from
     // it without a session (`afterRewrite`). A triage started now would drop it, or be overruled by it afterwards.
     if (settledOf(job)) continue;
-    if (runner.busy?.(job.item)) {
-      reasons.push(`${item.ref.id} waits: a person is talking to one of its sessions`);
-      continue;
-    }
-    // A person took the item: Scope Soup leaves it alone until it is handed back or released.
-    if (item.holder && !item.holder.actor.bot && holdStands(item.holder, Date.parse(at))) {
-      reasons.push(`${item.ref.id} is held by ${item.holder.actor.name}`);
+    const step = stepAt(job);
+    // Read now: what it waited for may have closed in this tick (the queue merged it, say), and so may the Item itself (an approving
+    // review with nothing to change, #386).
+    const latest = store.get<WorkItem>(item.ref) ?? item;
+    const blockedBy = heldBackBy(store, latest, store.list<WorkItem>("work"), owed);
+    const picked = item.backlog && !mayWorkInBacklog(job) ? { by: "a person", to: "drop" as const } : pickOf(job);
+    const w = waitsFor({
+      phase: phaseOf(job),
+      ...(picked ? { pick: picked } : {}),
+      facts: {
+        closed: latest.state === "done" || latest.state === "abandoned",
+        heldByPerson: !!item.holder && !item.holder.actor.bot && holdStands(item.holder, Date.parse(at)),
+        chat: runner.busy?.(job.item) === true, draft: item.draft === true, answered: false, backlog: item.backlog === true,
+        blockers: blockedBy ? [blockedBy] : [], textHash: itemTextHash(item),
+      },
+      // Usage, pace, the same files, the caps and the slots are looked at in the line below, as each start changes them.
+      world: { now: at, level, switches },
+    });
+    if (w.kind === "person") {
+      if (w.why === "chat") reasons.push(`${item.ref.id} waits: a person is talking to one of its sessions`);
+      if (w.why !== "holds") continue;
+      // A person took the item: Scope Soup leaves it alone until it is handed back or released.
+      reasons.push(`${item.ref.id} is held by ${item.holder!.actor.name}`);
       // Implement anyway meant "now": a person who took the Item since has it, and after their release the level decides again.
       const asker = pickedFor(job, "implement");
       if (asker !== undefined) {
         pickDone(job, "implement");
-        ctx.commit("orchestrator.step", `${asker}'s Implement anyway on ${item.ref.id} lapses: ${item.holder.actor.name} holds it now. After it is released, its implement step goes as the level says.`, key);
+        ctx.commit("orchestrator.step", `${asker}'s Implement anyway on ${item.ref.id} lapses: ${item.holder!.actor.name} holds it now. After it is released, its implement step goes as the level says.`, key);
       }
       continue;
     }
-    // Backlog is no work (#221): a person's moves take an Item with work under way to To do. Left is a person's one-off
-    // triage there, whose implement step waits for To do; work begun (a revision, an implementor's result or session, something to
-    // resume, a failed attempt, an approval to merge) never waits, as the board's W says (`firstImplement`, #271).
-    if (item.backlog && firstImplement(phaseOf(job)) && pickedFor(job, "implement") === undefined) {
-      reasons.push(`${item.ref.id} ${BACKLOG_REASON} before its ${stepAt(job)} step`);
+    if (w.kind === "blocker") reasons.push(`${item.ref.id} is ${w.on.join("; ")} before its ${step} step`);
+    // Closed, or put back by a person: a drop that waits for its work to be pushed (#271), and nothing more starts on it.
+    if (w.kind !== "start") continue;
+    if (w.cause === "backlog") {
+      reasons.push(`${item.ref.id} ${BACKLOG_REASON} before its ${step} step`);
       continue;
     }
-    // An open blocker holds the next step of work under way, as it holds a new Item (#211): a person may have added it, or a
-    // person's Triage pick looked at a blocked Item and found it ready. Only that pick runs on a blocked Item (#243).
-    if (!(stepAt(job) === "triage" && pickedFor(job, "triage") !== undefined)) {
-      // Read now: what it waited for may have closed in this tick (the queue merged it, say).
-      const held = heldBackBy(store, latest ?? item, store.list<WorkItem>("work"), owed);
-      if (held) {
-        reasons.push(`${item.ref.id} is ${held} before its ${stepAt(job)} step`);
-        continue;
-      }
-    }
-    // The review agreed that nothing is left (#386): no session, the Item is closed. A person's In review pick looks again instead.
-    if (job.nothingLeft?.approved && stepAt(job) === "review" && pickedFor(job, "in-review") === undefined) {
-      if (level >= 3) await closeNothingLeft(ctx, job, item);
-      continue;
-    }
-    // Level 0 starts only what a person picked.
-    if (level === 0 && !personAsked(job, stepAt(job))) continue;
-    // A step above the level waits at it, and keeps no slot: raising the level lets it go on. A person's pick is not held by it.
-    if (STEP_LEVEL[stepAt(job)] > level && !personAsked(job, stepAt(job))) {
-      above.push(`${item.ref.id} at ${stepAt(job)}`);
+    // The review agreed that nothing is left (#386): no session, the Item is closed, whatever holds a session back. A person's In review
+    // pick looks again instead.
+    if (job.nothingLeft?.approved && step === "review" && pickedFor(job, "in-review") === undefined && level >= 3) {
+      await closeNothingLeft(ctx, job, item);
       continue;
     }
     // The description a person accepted is written on the host, and the store reads it after the next sync: no step starts on the old text.
+    if (w.cause === "text") {
+      reasons.push(`${item.ref.id} waits: the description written at a person's Accept is not read back from ${item.ref.host} yet`);
+      continue;
+    }
     const writing = writingOf(job);
     if (writing) {
-      const unread = itemTextHash(item) === writing.from;
-      const late = Date.parse(at) - Date.parse(writing.at) >= WRITING_WAIT_MS;
-      if (unread && !late) {
-        reasons.push(`${item.ref.id} waits: the description written at a person's Accept is not read back from ${item.ref.host} yet`);
-        continue;
-      }
-      const writtenAt = writing.at;
       awaitText(job, undefined);
-      if (unread) ctx.commit("orchestrator.text_unread", `The description written on ${item.ref.host} at ${writtenAt} is still not read back after ${WRITING_WAIT_MS / 60_000} minutes: ${item.ref.id} goes on with the text the store has.`, key);
+      if (itemTextHash(item) === writing.from) ctx.commit("orchestrator.text_unread", `The description written on ${item.ref.host} at ${writing.at} is still not read back after ${WRITING_WAIT_MS / 60_000} minutes: ${item.ref.id} goes on with the text the store has.`, key);
       else ctx.commit("orchestrator.text_read", `The description written on ${item.ref.host} is read back: ${item.ref.id}'s next step may start.`, key);
     }
-    const notBefore = waitingOf(job)?.notBefore;
-    if (notBefore && Date.parse(notBefore) > Date.parse(at)) {
-      reasons.push(`${item.ref.id} waits until ${notBefore} before its ${stepAt(job)} step`);
+    // A step above the level waits at it, and keeps no slot: raising the level lets it go on. Level 0 starts only what a person picked.
+    if (w.cause === "level") {
+      if (level > 0) above.push(`${item.ref.id} at ${step}`);
+      continue;
+    }
+    if (w.cause === "timer") {
+      // The same files hold it whatever its timer says: it would not start in a moment, so it keeps no slot.
+      const wait = sameFilesNow(job);
+      if (wait) {
+        reasons.push(`${item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
+        continue;
+      }
+      const notBefore = waitingOf(job)!.notBefore!;
+      reasons.push(`${item.ref.id} waits until ${clock(new Date(notBefore), new Date(at))} before its ${step} step`);
       // A step that follows within a moment keeps its slot, so work under way is finished before new work starts.
       if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) reserved++;
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
       continue;
     }
-    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344).
+    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344). Last, as
+    // it asks git; a paused role's step is asked for too, so that its card knows when the role goes on.
     const away = await workHere(ctx, job, false);
-    if (away !== null) {
+    if (away !== null && w.cause !== "switch") {
       reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
     }
@@ -1542,13 +1569,95 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // look from level 2; every other new item starts with triage. At level 1 nothing goes past triage, so there every new
     // item gets its triage. With risk classes gone the size label alone decides.
     const skipped = entry.job || level < 2 ? null : clearWithoutTriage(entry.item);
-    let step: SessionRole = entry.retriage ? "triage" : (entry.job ? stepAt(entry.job) : undefined) ?? (skipped ? "implement" : "triage");
+    // Chosen within the share: still waiting at its implement step (an earlier entry of this tick may have started it).
+    if (entry.retriage && (!entry.job || !awaitsImplement(entry.job))) continue;
+    const free = running < slots;
+    // What it waits for now (#211): the first look above found nothing of its own that holds it, so what is left is the world's, which
+    // each start changes. Each is asked for once per entry, and only when nothing before it holds the step.
+    const paces = new Map<SessionRole, PaceDecision>();
+    const paceOf = (role: SessionRole): PaceDecision => {
+      const known = paces.get(role) ?? pace.check(role);
+      paces.set(role, known);
+      return known;
+    };
+    // A refusal with no time only waits for a reading of the sessions that run: said when a slot is free (below).
+    const usageHolds = (role: SessionRole): boolean => {
+      const { allow, resumeAt, stopRunning } = budget(role);
+      return !allow && (free || resumeAt !== undefined || stopRunning === true);
+    };
+    let counted = false;
+    const waitOf = (phase: Phase | undefined, sameFiles?: SameFilesWait | null): Extract<Wait, { kind: "start" }> => {
+      const picked = entry.job ? pickOf(entry.job) : undefined;
+      const w = waitsFor({
+        ...(phase ? { phase } : {}),
+        ...(picked ? { pick: picked } : {}),
+        facts: { closed: false, heldByPerson: false, answered: false, backlog: phase !== undefined && entry.item.backlog === true, blockers: [], textHash: itemTextHash(entry.item), skipsTriage: skipped !== null },
+        world: {
+          now: at, level, switches, usageHolds,
+          ...(sameFiles ? { sameFiles: [...sameFiles.waitsFor, ...sameFiles.mayConflict].map(refKey) } : {}),
+          // A check that allows a start tells the machine of it, so the pace is asked only when a slot is free.
+          ...(free ? { paceHolds: (role: SessionRole) => !paceOf(role).allow } : {}),
+          // Counted again: a claim earlier in this tick may have read an Item that waits for a person now (#485).
+          get waiting() {
+            if (!counted) waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
+            counted = true;
+            return { count: waitingNow, caps };
+          },
+        },
+      });
+      if (w.kind !== "start") throw new Error(`${entry.item.ref.id} is in the line to start, but it waits for something else (${w.kind})`);
+      return w;
+    };
+    const triageAgain: Phase = { at: "triage", run: { is: "waiting" }, why: "again" };
+    // The front of the line. A waiting Item whose implement step is next, with its triage out of date (the paths it named
+    // changed on main, its text was edited, a blocker or linked Item finished; age alone is no input, #217), has its triage again.
+    // Implement anyway (#159) goes with triage's notes as they are: no triage again first.
+    let recheck: Recheck | null = entry.retriage ?? null;
+    let w = waitOf(entry.retriage ? triageAgain : entry.job ? phaseOf(entry.job) : undefined);
+    if (entry.job && !entry.retriage && w.role === "implement") {
+      if (free && (w.cause === "slot" || w.cause === "cap") && awaitsImplement(entry.job) && pickedFor(entry.job, "implement") === undefined) recheck = await staleTriage(ctx, entry.job, entry.item, items);
+      if (recheck) w = waitOf(triageAgain);
+      else {
+        // Its first implement step waits while a busy Item changes the same files or may conflict with it; the next Item may start.
+        const wait = sameFilesNow(entry.job);
+        if (wait) w = waitOf(phaseOf(entry.job), wait);
+        if (wait && w.cause === "same-files") {
+          reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
+          continue;
+        }
+      }
+    }
+    const step = w.role as SessionRole;
     // Its role is paused: it waits, and takes no slot, so the roles that go on may start.
-    if (control[step] !== "started" && !personAsked(entry.job, step)) {
-      waitsFor[step]++;
+    if (w.cause === "switch") {
+      roleWaits[step]++;
       continue;
     }
-    if (running >= slots) {
+    if (w.cause === "usage") {
+      const { reason, resumeAt } = budget(step);
+      reasons.push(reason);
+      report.budgetHeld = reason;
+      ctx.say("orchestrator.budget_wait", reason, undefined, { resumeAt });
+      if (resumeAt && (!report.wakeAt || resumeAt < report.wakeAt)) report.wakeAt = resumeAt;
+      break;
+    }
+    // The pace (#223): one more session only while the windows stay under their pace lines by its end. Work under way is
+    // first in line, so a refusal holds what comes after it too. The line rises with time: a later tick may start it.
+    if (w.cause === "pace") {
+      report.paced = paceOf(step).reason;
+      reasons.push(`no more sessions start for now: ${report.paced}`);
+      break;
+    }
+    // Don't outrun the person (#223): new triage, and new work (a first implement step), wait while too much waits for a person.
+    // Work under way, its fix rounds, the steps an answer resumes and a person's own pick go on; the next entry may start.
+    if (w.cause === "cap") {
+      capWaits.add(waitingCapWait(step === "triage" ? "triage" : "work", waitingNow, caps)!);
+      continue;
+    }
+    // Nothing but a slot is left.
+    if (!free) {
+      // Triage again on Scope Soup's own choice asks for a slot only when one is free.
+      if (entry.retriage) continue;
       reasons.push(slots === 1 ? "the 1 session slot is in use" : `all ${slots} session slots are in use`);
       break;
     }
@@ -1557,70 +1666,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       break;
     }
     const decision = budget(step);
-    if (!decision.allow) {
-      reasons.push(decision.reason);
-      report.budgetHeld = decision.reason;
-      ctx.say("orchestrator.budget_wait", decision.reason, undefined, { resumeAt: decision.resumeAt });
-      if (decision.resumeAt && (!report.wakeAt || decision.resumeAt < report.wakeAt)) report.wakeAt = decision.resumeAt;
-      break;
-    }
-    // The pace (#223): one more session only while the windows stay under their pace lines by its end. Work under way is
-    // first in line, so a refusal holds what comes after it too. The line rises with time: a later tick may start it.
-    const paced = pace.check(step);
-    if (!paced.allow) {
-      reasons.push(`no more sessions start for now: ${paced.reason}`);
-      report.paced = paced.reason;
-      break;
-    }
-
-    // The front of the line. A waiting Item whose implement step is next, with its triage out of date (the paths it named
-    // changed on main, its text was edited, a blocker or linked Item finished; age alone is no input, #217), has its triage again.
-    let again: string | undefined;
-    // Chosen within the share: still waiting at its implement step (an earlier entry of this tick may have started it).
-    if (entry.retriage) {
-      if (!entry.job || !awaitsImplement(entry.job) || sessionIdOf(entry.job)) continue;
-      startRecheck(ctx, entry.job, entry.retriage, retriageShare?.reason ?? "");
-      again = entry.retriage.reasons.join("; ");
-    }
-    // Implement anyway (#159) goes with triage's notes as they are: no triage again first.
-    if (entry.job && step === "implement" && awaitsImplement(entry.job) && pickedFor(entry.job, "implement") === undefined) {
-      const recheck = await staleTriage(ctx, entry.job, entry.item, items);
-      // Its triage is taken again first, and triage is paused: it waits for triage.
-      if (recheck && control.triage !== "started") {
-        waitsFor.triage++;
-        continue;
-      }
-      if (recheck) {
-        startRecheck(ctx, entry.job, recheck);
-        step = "triage";
-        again = recheck.reasons.join("; ");
-      }
-    }
-
-    // Its first implement step waits while a busy Item changes the same files or may conflict with it; the next Item may start.
-    if (entry.job && step === "implement") {
-      // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
-      // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts). Read from the jobs as they are
-      // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
-      // machine's agent holds, read from their logs (#296).
-      const logs = (ref: Ref): readonly LogRecord[] => logOf(items.find((each) => refKey(each.ref) === refKey(ref)));
-      const busy = [...busyItems(jobs, logs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
-      const wait = sameFilesWait(entry.job, busy, conflictsOf(entry.item, items, readLinks(store)), logOf(entry.item), waitsOn(items, entry.item.ref));
-      if (wait) {
-        reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
-        continue;
-      }
-    }
-
-    // Don't outrun the person (#223): new triage, and new work (a first implement step), wait while too much waits for a person.
-    // Work under way, its fix rounds, the steps an answer resumes and a person's own pick go on; the next entry may start.
-    const newKind = personAsked(entry.job, step) ? null : !entry.job ? (step === "triage" ? "triage" : "work") : step === "implement" && firstImplement(phaseOf(entry.job)) ? "work" : null;
-    // Counted again: a claim earlier in this tick may have read an Item that waits for a person now (#485).
-    if (newKind) waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
-    const capWait = newKind ? waitingCapWait(newKind, waitingNow, caps) : null;
-    if (capWait) {
-      capWaits.add(capWait);
-      continue;
+    const again = recheck?.reasons.join("; ");
+    if (entry.job && recheck) {
+      if (entry.retriage) startRecheck(ctx, entry.job, recheck, retriageShare?.reason ?? "");
+      else startRecheck(ctx, entry.job, recheck);
     }
 
     const why = again && entry.retriage

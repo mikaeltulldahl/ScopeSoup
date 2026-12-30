@@ -123,7 +123,7 @@ export function metaSettings(options: { now?: () => string; git?: (args: string[
           const next = request.update(structuredClone(current));
           const changes: SettingChange[] = settingChanges(current, next);
           return changes.length === 0 ? null : { text: settingsText(next), changes };
-        }, { who: request.by });
+        }, { who: request.by, ...(request.email ? { email: request.email } : {}) });
         return { ok: true, commit: done.commit, changed: done.changed, changes: done.changes, sharing: { state: done.sharing.state, ...(done.sharing.problem ? { problem: done.sharing.problem } : {}) } };
       } catch (error) {
         return { ok: false, refused: error instanceof SaveRefused || error instanceof RefusedWrite, error: error instanceof Error ? error.message : String(error) };

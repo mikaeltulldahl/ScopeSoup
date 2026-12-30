@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -96,6 +96,14 @@ describe("the Windows .exe: the pack, the arguments and what goes where", { conc
     assert.equal(readFileSync(join(home, "node", "VERSION"), "utf8"), "v26.1.0");
     // No temporary folders are left behind.
     assert.deepEqual(readdirSync(home).sort(), ["current", "node", "scopesoup-1.2.3"]);
+  }));
+
+  test("a person's own `node` folder in the home picked is not replaced, and nothing is written", () => withDir((home) => {
+    mkdirSync(join(home, "node", "src"), { recursive: true });
+    writeFileSync(join(home, "node", "src", "mine.txt"), "mine");
+    assert.throws(() => install(packFiles(HEADER, ENTRIES), home), /holds src, which Scope Soup did not put there/);
+    assert.equal(readFileSync(join(home, "node", "src", "mine.txt"), "utf8"), "mine");
+    assert.deepEqual(readdirSync(home), ["node"]);
   }));
 
   test("the launchers use the bundled Node only when the PATH has no Node 22.18 or newer", () => {

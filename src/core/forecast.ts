@@ -46,7 +46,8 @@ export function resetBetween(before: WindowReading, now: WindowReading): boolean
   return before.resetsAt <= now.at || (!Number.isNaN(now.resetsAt) && now.resetsAt > before.resetsAt);
 }
 
-function clock(then: Date, now: Date): string {
+/** "10:29" today, "Thu 10:29" on another day, in this machine's time zone. */
+export function clock(then: Date, now: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
   const time = `${two(then.getHours())}:${two(then.getMinutes())}`;
   if (then.toDateString() === now.toDateString()) return time;

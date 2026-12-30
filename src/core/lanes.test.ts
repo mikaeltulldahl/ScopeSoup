@@ -24,6 +24,8 @@ test("a person's hold leaves the card where it was: To do, Backlog, and In progr
   const holder = { actor: person };
   const index = buildIndex(snapshot({ works: [work(1, { holder }), work(2, { holder, backlog: true }), work(3, { holder, state: "doing" })] }));
   assert.deepEqual(index.snapshot.works.map((item) => laneOf(item, index)), ["todo", "backlog", "in-progress"]);
+  const blocked = buildIndex(snapshot({ works: [work(1), work(2, { holder, blockedBy: [ref("work", 1)] })] }));
+  assert.equal(laneOf(blocked.snapshot.works[1]!, blocked), "blocked");
 });
 
 test("blocked lane: a todo item with an open blocker, including one waiting on a person; a done blocker frees it", () => {

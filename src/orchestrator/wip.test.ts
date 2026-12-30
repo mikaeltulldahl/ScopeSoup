@@ -36,7 +36,7 @@ test("an uncommitted edit and a new file survive the removal of the worktree and
   writeFileSync(join(r.spec.path, "a.txt"), "edited\n");
   writeFileSync(join(r.spec.path, "new.txt"), "new\n");
   assert.equal(await saveWip(realGit, r.spec.path, r.patch), true);
-  await removeWorktree(realGit, r.repo, r.spec.path);
+  await removeWorktree(realGit, r.repo, r.spec.path, r.dir);
   assert.equal(existsSync(r.spec.path), false);
 
   await ensureWorktree(realGit, r.spec);
@@ -61,7 +61,7 @@ test("a patch that does not apply is kept and the note says so", async () => {
   await ensureWorktree(realGit, r.spec);
   writeFileSync(join(r.spec.path, "a.txt"), "edited\n");
   await saveWip(realGit, r.spec.path, r.patch);
-  await removeWorktree(realGit, r.repo, r.spec.path);
+  await removeWorktree(realGit, r.repo, r.spec.path, r.dir);
   // The branch moved on in the same lines, so the patch no longer fits.
   await ensureWorktree(realGit, r.spec);
   writeFileSync(join(r.spec.path, "a.txt"), "other\n");
