@@ -1112,6 +1112,22 @@ test("Stop: nothing starts and running sessions are ended, then continued after 
   assert.equal(w.runner.requests[1]?.attempt, 1);
 });
 
+test("the status line names the slots once, and no Backlog Item as the reason while To do Items wait (#517)", async () => {
+  // Item 1 was triaged in Backlog, as a person asked there; one session runs, and 3 waits in To do.
+  const w = world(config(), [item("1", { backlog: true }), item("2"), item("3")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  saveJobs(w.store, { [refKey(ref("1"))]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") } });
+  assert.deepEqual((await w.run()).started.map((each) => each.item), ["fake:work:2"]);
+  assert.equal((await w.run()).idle, "Nothing was started because the 1 session slot is in use.");
+  // More sessions run than there are slots now: the count says something else, and is said.
+  const source = { current: { config: config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), changed: true } };
+  const two = world({ load: () => source.current }, [item("1"), item("2"), item("3")]);
+  two.store.addUsageSample(usage(0.1, 0.1));
+  await two.run();
+  source.current = { config: config(), changed: true };
+  assert.equal((await two.run()).idle, "Nothing was started because 2 sessions are running; the 1 session slot is in use.");
+});
+
 test("Pause agents: a running session finishes its step and is settled, and nothing new starts until Start agents", async () => {
   const w = world(config(), [item("1"), item("2")]);
   await w.run();
@@ -1352,7 +1368,7 @@ test("dispatch order and slots: triages oldest first; the rest waits for a slot"
   // What the keep-awake decision reads: two running, the third item ready but without a slot.
   assert.deepEqual([report.running, report.queued, report.paused], [2, 1, undefined]);
   const again = await w.run();
-  assert.equal(again.idle, "Nothing was started because 2 sessions are running; all 2 session slots are in use.");
+  assert.equal(again.idle, "Nothing was started because all 2 session slots are in use.");
   assert.equal(w.reasons("orchestrator.idle").at(-1), again.idle);
 });
 
