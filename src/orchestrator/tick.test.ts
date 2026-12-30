@@ -649,6 +649,23 @@ test("a commit made while a person's review waits, and the setting no longer ask
   assert.equal(stepAt(w.job("1")!), "review");
 });
 
+test("a commit made while the approved change is handed to the merge queue sends it back to review (#591)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+  w.queue = queue;
+  const given: string[] = [];
+  queue.enqueue = async (_item, _branch, _repo, _paths, approved) => {
+    given.push(approved);
+    w.runner.headSha = "6".repeat(40);
+    return { ok: false, reason: "The branch moved.", moved: "6".repeat(40) };
+  };
+  await toHandOver(w);
+  assert.deepEqual(given, [HEAD]);
+  assert.equal(w.job("1")?.queued, undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.equal(parkedOf(w.job("1")), undefined, "nobody is asked");
+});
+
 test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (#482)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);

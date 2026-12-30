@@ -32,7 +32,7 @@ import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
 import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
-import { nextReviewer } from "./reviewers.ts";
+import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -1112,6 +1112,11 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   if (item && ctx.deps.actions.closesItself && (handing === "with-person" || handOverWaits || handOverStuck) && item.state === "todo") {
     await takePersonsMerge(ctx, key, job, handOverStuck, claimHere);
     if (!still()) return "not-running";
+  }
+  // At level 4 one whose change no reviewer approved only sends it to review (#591): it waits for the review's switch, not the merge queue's.
+  if (item && !over && phaseOf(job).at === "hand-over" && config.level >= 4 && !(job.review && passes(job.review)) && switchState(store, "review") === "started") {
+    await handOver(ctx, key, job, item, claimHere);
+    return "not-running";
   }
   // A merged change whose Item could not be closed on the host (it did not answer): the close is tried again.
   const owed = job.at.kind === "merged" ? job.at.closeOwed : undefined;
