@@ -15,7 +15,9 @@ import { sameFilesWords } from "./sameFiles.ts";
 import { clearWithoutTriage } from "./statedSize.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import { parkedForAnswer, waitingRun } from "./phase.ts";
-import { STEP_LEVEL, WRITING_WAIT_MS } from "./waits.ts";
+import type { Wait } from "./waits.ts";
+import { STEP_LEVEL, waitsFor, WRITING_WAIT_MS } from "./waits.ts";
+import { waitingCapWait } from "./waitingCaps.ts";
 import { earlierPark } from "./questions.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
 import { draftQuestion } from "./draftQuestion.ts";
@@ -170,6 +172,40 @@ function slotWords(ctx: TurnContext, free: string): string {
   return pacedWords(ctx) ?? free;
 }
 
+/**
+ * W of an Item whose next step has not started, with or without a job (`waitsFor`), from what the board knows: the level, and what
+ * waits for a person against the caps. The causes the board does not hand over (the switches, usage, a claim) it still says in words
+ * of its own, ahead of these (#542).
+ */
+function startWaitOf(item: WorkItem, ctx: TurnContext): Wait {
+  const { snapshot } = ctx.index;
+  const job = ctx.index.jobByWork.get(refKey(item.ref));
+  return waitsFor({
+    ...(job ? { phase: job.phase, ...(job.picked ? { pick: { by: "a person", to: job.step } } : {}) } : {}),
+    facts: {
+      closed: !isOpen(item), heldByPerson: !!item.holder && !item.holder.actor.bot, answered: false, backlog: !!item.backlog, blockers: [], textHash: itemTextHash(item),
+      ...(clearWithoutTriage(item) ? { skipsTriage: true } : {}),
+    },
+    world: { now: ctx.now.toISOString(), ...(snapshot.level !== undefined ? { level: snapshot.level } : {}), ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}) },
+  });
+}
+
+/**
+ * The words for a step held back by a cap on what waits for a person (#223, #526), as the status line says them ("new triage waits: 2
+ * things wait for you (it starts below 2)"), or undefined when `w` is not that wait.
+ */
+function capWords(w: Wait | undefined, ctx: TurnContext): string | undefined {
+  const { waiting } = ctx.index.snapshot;
+  if (w?.kind !== "start" || w.cause !== "cap" || !waiting) return undefined;
+  return waitingCapWait(w.role === "triage" ? "triage" : "work", waiting.count, waiting.caps) ?? undefined;
+}
+
+/** A step that waits for a session: a cap on what waits for a person holds it (nobody's turn on this Item), else `free`, its words for a slot. */
+function slotTurn(lead: string, free: string, w: Wait | undefined, ctx: TurnContext): Draft {
+  const capped = pacedWords(ctx) ? undefined : capWords(w, ctx);
+  return capped ? { actor: "nobody", tone: "waiting", reason: `${lead}; ${capped}` } : { actor: "agent", tone: "waiting", reason: `${lead}; ${slotWords(ctx, free)}` };
+}
+
 function batchName(ref: Ref): string {
   return `batch ${ref.id}`;
 }
@@ -264,17 +300,23 @@ function todoTurn(situation: Situation, ctx: TurnContext): Draft {
   const { snapshot } = ctx.index;
   const stopped = snapshot.triage === "stopped" && snapshot.implement === "stopped" && snapshot.review === "stopped" && snapshot.mergeQueue === "stopped";
   const pickRuns = !!job?.picked && level !== undefined && level < STEP_LEVEL[job.step] && !stopped;
-  if (ctx.index.snapshot.paused && !pickRuns) return { actor: "nobody", tone: "blocked", reason: "ready, but agents are paused (press Resume all)" };
-  if (ctx.index.snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `ready, but the usage limit is reached${resetWords(ctx)}` };
-  // Its next step is the triage and triage is paused: it waits for that switch, not for a slot. (A stated size skips the triage from level 2.)
-  // With a job, its step says it.
-  const step = job?.step;
-  const triageNext = step ? step === "triage" : ctx.notTriaged?.has(refKey(item.ref)) && !((ctx.index.snapshot.level ?? 0) >= 2 && clearWithoutTriage(item));
-  if (triageNext && ctx.index.snapshot.triage !== "started" && !pickRuns) return { actor: "nobody", tone: "blocked", reason: "ready, but triage is paused (Resume on To do)" };
-  // Its next step is the implement (it is triaged, or needs no triage), and no implementor takes it now: implementors are
-  // paused, or the level is below 2. The status line says which; the card says only "ready".
-  if (!triageNext && !pickRuns && (ctx.index.snapshot.implement !== "started" || (ctx.index.snapshot.level ?? 2) < 2)) return { actor: "nobody", tone: "waiting", reason: "ready" };
-  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: `ready; ${slotWords(ctx, "waiting for a free agent slot")}` });
+  // The step that is next, and what holds it of what W knows here (`startWaitOf`): with a job its step, and with none the triage, or
+  // the implement step of an Item that states its size from level 2. A board with no project configuration has no level and runs no
+  // step: there the divider's reading says whether a triage is still to come.
+  const w = job || level !== undefined ? startWaitOf(item, ctx) : undefined;
+  const step = job?.step ?? (w?.kind === "start" && w.role !== "hand-over" ? w.role : undefined);
+  const triageNext = step ? step === "triage" : !!ctx.notTriaged?.has(refKey(item.ref));
+  // Ready is for an Item whose implement step is next: before its triage it is not (#517).
+  const lead = triageNext ? "triage next" : "ready";
+  if (ctx.index.snapshot.paused && !pickRuns) return { actor: "nobody", tone: "blocked", reason: `${lead}, but agents are paused (press Resume all)` };
+  if (ctx.index.snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `${lead}, but the usage limit is reached${resetWords(ctx)}` };
+  // Its next step is the triage and triage is paused: it waits for that switch, not for a slot.
+  if (triageNext && ctx.index.snapshot.triage !== "started" && !pickRuns) return { actor: "nobody", tone: "blocked", reason: `${lead}, but triage is paused (Resume on To do)` };
+  // No session takes its next step now: the level is below the step's (1 for triage, 2 for implement), or its next step is the implement
+  // and implementors are paused. The status line says which; the card says only what is next.
+  const belowLevel = w?.kind === "start" && w.cause === "level";
+  if (!pickRuns && (belowLevel || (!triageNext && ctx.index.snapshot.implement !== "started"))) return { actor: "nobody", tone: "waiting", reason: lead };
+  return nextStepTurn(situation, ctx, slotTurn(lead, "waiting for a free agent slot", w, ctx));
 }
 
 /**
@@ -341,7 +383,7 @@ function progressTurn(situation: Situation, ctx: TurnContext): Draft {
   if (session) return sessionTurn(session, ctx);
   if (item.holder) return heldTurn(item, ctx);
   // Marked In progress by a person (#379): agents start it before anything in To do, when a slot is free.
-  return { actor: "agent", tone: "waiting", reason: `marked In progress; ${slotWords(ctx, "waiting for a free agent slot, ahead of To do")}` };
+  return slotTurn("marked In progress", "waiting for a free agent slot, ahead of To do", ctx.index.snapshot.level !== undefined ? startWaitOf(item, ctx) : undefined, ctx);
 }
 
 function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {

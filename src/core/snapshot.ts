@@ -8,6 +8,7 @@ import type { Batch, Change, RecordedAnswer, Ref, Parked, Run, Runner, Session, 
 import { refKey } from "../model/types.ts";
 import type { Phase, Step } from "./phase.ts";
 import type { PaceHold } from "./forecast.ts";
+import type { WaitingCaps } from "./waitingCaps.ts";
 
 /** A runner plus when it entered its current online/busy state, when the sync knows. */
 export interface RunnerState extends Runner {
@@ -66,6 +67,11 @@ export interface Snapshot {
   usageHistory?: UsageSample[];
   /** Usage pacing holds the next session back (the orchestrator's last tick, #223). */
   paced?: PaceHold;
+  /**
+   * How many things wait for a person now, and the caps on new triage and new work as the orchestrator's last tick had them (#223): a
+   * card whose step they hold back says so. Absent before the first tick.
+   */
+  waiting?: { count: number; caps: WaitingCaps };
   /** No agent role is started (paused or stopped): no new session starts. */
   paused: boolean;
   /** The three agent roles together: "started" while any is (store/control.ts). */

@@ -21,7 +21,7 @@ import { resetAfterRejection } from "./usageCheck.ts";
 import { identityEnv, scopeSoupIdentity, sessionIdentity } from "./identity.ts";
 import { BRANCH_PREFIX, commandFolder, PathRefused, samePath, workBranch } from "./paths.ts";
 import type { AgentRunner, SessionRequest, SessionResultRecord } from "./ports.ts";
-import { realGit, realProcesses } from "./process.ts";
+import { realGit, realProcesses, sessionProcess } from "./process.ts";
 import type { Git, ProcessControl } from "./process.ts";
 import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
@@ -116,10 +116,6 @@ export function readSessionResult(store: Store, sessionId: string): SessionResul
     return {};
   }
 }
-
-/** How far a process's creation time may differ from the recorded session start and still be that session's. */
-const SPAWN_BEFORE_MS = 5 * 60_000;
-const SPAWN_AFTER_MS = 10_000;
 
 export function createRunner(deps: RunnerDeps): Runner {
   const { store } = deps;
@@ -616,31 +612,22 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (session.status !== "starting" && session.status !== "running" && session.status !== "stalled") continue;
       if (session.finishedAt || live.has(session.ref.id) || prepared.has(session.ref.id)) continue;
       let what = "its process is gone";
-      if (session.pid !== undefined && processes.isAlive(session.pid)) {
-        const startedMs = Date.parse(session.startedAt);
-        if (startedMs < processes.bootTimeMs()) {
-          what = `the machine restarted since, so process ${session.pid} is another program and was left alone`;
-        } else {
-          // Pids are reused (Windows does it quickly, and a shutdown that hibernates does not reset the boot time), so the process
-          // must also have been created when this session started: at most SPAWN_BEFORE_MS before it was recorded, not after.
-          const created = await processes.startTimeMs(session.pid);
-          if (created === null) {
-            // It may be this session's agent, still working: the session stays running (two agents must not share a worktree), until
-            // the process is gone or the session's time limit is up, when it is over as a failure, not as left by a restart.
-            if (at - startedMs <= hardMs) continue;
-            const over: Session = { ...session, status: "failed", finishedAt: iso(at), endReason: `Timed out: left by an earlier run of Scope Soup; process ${session.pid} is there but its start time could not be read, so it was left alone, and the session is older than ${config.settings.sessionTimeoutMinutes.value} minutes.` };
-            store.tx(() => {
-              if (store.getValue(sessionResultKey(session.ref.id)) === null) store.setValue(sessionResultKey(session.ref.id), "{}");
-              store.put(over, ACTOR, iso(at));
-            });
-            continue;
-          } else if (created > startedMs + SPAWN_AFTER_MS || created < startedMs - SPAWN_BEFORE_MS) {
-            what = `process ${session.pid} was created at ${iso(created)}, not when the session started, so it is another program and was left alone`;
-          } else {
-            processes.killTree(session.pid, created);
-            what = `its process ${session.pid} was still there and was killed`;
-          }
-        }
+      const found = await sessionProcess(processes, session);
+      if (found.state === "unknown") {
+        // It may be this session's agent, still working: the session stays running (two agents must not share a worktree), until
+        // the process is gone or the session's time limit is up, when it is over as a failure, not as left by a restart.
+        if (at - Date.parse(session.startedAt) <= hardMs) continue;
+        const over: Session = { ...session, status: "failed", finishedAt: iso(at), endReason: `Timed out: left by an earlier run of Scope Soup; process ${session.pid} is there but its start time could not be read, so it was left alone, and the session is older than ${config.settings.sessionTimeoutMinutes.value} minutes.` };
+        store.tx(() => {
+          if (store.getValue(sessionResultKey(session.ref.id)) === null) store.setValue(sessionResultKey(session.ref.id), "{}");
+          store.put(over, ACTOR, iso(at));
+        });
+        continue;
+      }
+      if (found.state === "another") what = `${found.why} and was left alone`;
+      if (found.state === "own" && session.pid !== undefined) {
+        processes.killTree(session.pid, found.createdMs);
+        what = `its process ${session.pid} was still there and was killed`;
       }
       const over: Session = { ...session, status: "failed", finishedAt: iso(at), endReason: `Orphaned: left by an earlier run of Scope Soup; ${what}.`, orphaned: true };
       store.tx(() => {
@@ -742,6 +729,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (await unpushedCommits(git, repo, config.mainBranch, config.remote, branch, strict)) return true;
       const path = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
       return path !== null && existsSync(path) && (await hasUncommitted(git, path));
+    },
+
+    async pushedHead(branch) {
+      const config = deps.config();
+      const repo = await repoWithBranch(config, branch);
+      if (repo === null || (await git(["remote", "get-url", config.remote], repo)).code !== 0) return null;
+      const there = await remoteBranch(git, repo, config.remote, branch);
+      return there === null ? null : (await git(["rev-parse", "--verify", "--quiet", `${there}^{commit}`], repo)).stdout.trim() || null;
     },
 
     async clearBranches(closed) {

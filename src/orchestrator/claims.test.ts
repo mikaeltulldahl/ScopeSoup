@@ -10,6 +10,7 @@ import { createMetaBranchHost } from "../hosts/metaBranch/adapter.ts";
 import { gitIn } from "../hosts/metaBranch/git.ts";
 import type { TestClone, TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import { WriteLater } from "../ports/host.ts";
 import { createHostActions } from "./hostActions.ts";
 import type { Actions } from "./ports.ts";
 import { readyItems } from "./candidates.ts";
@@ -122,15 +123,19 @@ test("a claim again in the second of its release is won: the identical line is w
   assert.equal((await listed(a))[0]?.holder?.actor.id, "scopesoup@laptop-a");
 });
 
-test("a claim that cannot be shared is not won", async () => {
+test("a claim that cannot be shared is not won, and a renewal that cannot is not lost: both say to try again", async () => {
   const remote = origin();
   const a = laptop(remote, "laptop-a", "A");
   await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
   // The remote goes away: the claim is written here but cannot be shared.
   a.clone.git(["remote", "set-url", "origin", `${remote.dir}-gone`]);
-  const result = await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a));
-  assert.equal(result.won, false);
-  assert.match((result as { why: string }).why, /could not be shared/);
+  const waits = (error: Error): boolean => error instanceof WriteLater && /could not be shared/.test(error.message);
+  await assert.rejects(a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), waits);
+  a.clone.git(["remote", "set-url", "origin", remote.dir]);
+  assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), { won: true });
+  a.clone.git(["remote", "set-url", "origin", `${remote.dir}-gone`]);
+  a.clock.ms += 40 * 60_000;
+  await assert.rejects(a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), waits);
 });
 
 test("a claim whose every push lost to the machine that has the Item names it, and does not take the Item when it could go later (#565)", async () => {
@@ -148,6 +153,26 @@ test("a claim whose every push lost to the machine that has the Item names it, a
   assert.equal(writes, 5);
   await b.host.writer!.share();
   for (const each of [b, a]) assert.equal((await listed(each))[0]?.holder?.actor.id, "scopesoup@laptop-a");
+});
+
+test("a renewal made offline does not take the Item back from the machine that claimed it once the shared claim had run out (#565)", async () => {
+  const remote = origin();
+  const a = laptop(remote, "laptop-a", "A");
+  const b = laptop(remote, "laptop-b", "B");
+  await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
+  assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
+  const tip = a.clone.git(["rev-parse", REF]);
+  a.clone.git(["remote", "set-url", "origin", `${remote.dir}-gone`]);
+  a.clock.ms += 61 * 60_000;
+  for (let i = 0; i < 2; i++) await assert.rejects(a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), WriteLater);
+  assert.equal(a.clone.git(["rev-parse", REF]), tip, "nothing waits for a later push");
+  b.clock.ms = a.clock.ms + 64 * 60_000;
+  assert.deepEqual(await b.actions.claim(ref("A-1"), untilFrom(b, 120), at(b)), { won: true });
+  // Laptop-a is back: it shares what waited, and learns who has the Item.
+  a.clone.git(["remote", "set-url", "origin", remote.dir]);
+  a.clock.ms = b.clock.ms;
+  assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: false, why: "held by scopesoup on laptop-b" });
+  assert.equal((await listed(b))[0]?.holder?.actor.id, "scopesoup@laptop-b");
 });
 
 test("a shared meta branch with writes on is claimed on by itself, with no rule in any file; one with no remote is not", () => {
