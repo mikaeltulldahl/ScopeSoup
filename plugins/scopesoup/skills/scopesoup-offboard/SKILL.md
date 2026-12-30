@@ -21,7 +21,7 @@ Three folders, named as in onboarding: the **project clone** (the person's own),
 
 ## 1. Pausing is not leaving
 
-Say this before anything else: "If you want Scope Soup to stop working but keep everything, you do not need to offboard. Press Stop on the board (it ends running sessions and pauses agents and the merge queue), or set level 0 on the Settings page. Both can be undone: Start agents, or raise the level." Ask whether they want to pause, or leave. If they want to pause, stop here.
+Say this before anything else: "If you want Scope Soup to stop working but keep everything, you do not need to offboard. Press Stop on the board (it ends running sessions and pauses agents and the merge queue), or set level 0 on the Settings page. Both can be undone: Resume all, or raise the level." Ask whether they want to pause, or leave. If they want to pause, stop here.
 
 ## 2. Stop Scope Soup
 

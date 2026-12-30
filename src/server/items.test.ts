@@ -178,6 +178,24 @@ test("a To do move writes its restart to the Item's log, counting the work lines
   assert.deepEqual([restart.kind, restart.restart, restart.after, restart.via, (restart.by as { who: string }).who], ["edited", "todo", 2, "Put back in To do", "Ada"]);
 });
 
+test("a move to To do of a Backlog Item with nothing under way is refused with the pick that does it, and that pick works (#529)", async () => {
+  const ref = (await post("/api/items", { title: "Tide poster" })).body.ref as string;
+  await refresh();
+  const refused = await post("/api/item/move", { ref, to: "todo" }, undefined, agentsBase);
+  assert.equal(refused.status, 409);
+  const { message } = refused.body.error as { message: string };
+  assert.match(message, /it is in Backlog with nothing under way/);
+  const [, path, step] = /POST (\S+) the step (\{.*\})/.exec(message) ?? [];
+  assert.ok(path && step, message);
+  const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
+  const picked = await post(path, { ref, seen: page.item.stamp, steps: [JSON.parse(step)] }, undefined, agentsBase);
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  await refresh();
+  assert.equal((await getJson<ItemPage>(`/api/item?ref=${ref}`)).lane, "todo");
+  // In To do there is nothing to change.
+  assert.match(((await post("/api/item/move", { ref, to: "todo" }, undefined, agentsBase)).body.error as { message: string }).message, /nothing under way to drop/);
+});
+
 // A lane edit to Backlog drops the job as a To do move does, so it writes the same restart: a machine that rebuilds the job from the log
 // starts the Item again, not at the hand-over its last session named (#337, multiplayer seed 40).
 test("a lane edit to Backlog that drops a job writes its restart to the Item's log (#337)", async () => {

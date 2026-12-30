@@ -96,6 +96,8 @@ describe("the rules", () => {
       const parked = job({ at: { kind: "parked", step: "review", parked: plainParked(as, "which?", T0) }, head: "abc", reviewedHead: "abc", review: { verdict: "approve", findings: [] } });
       assert.equal(moveWhys(input({ job: parked }))["in-review"]!.why, "it waits for an answer on this page", as);
       assert.equal(moveWhys(input({ job: parked }))["merge-queue"]!.why, "it waits for an answer on this page", as);
+      // Once everything it asked is answered, nobody is asked for an answer (#542).
+      assert.equal(moveWhys(input({ job: parked, answered: true }))["in-review"]!.why, "everything it asked is answered, and its work goes on by itself", as);
     }
     // A failed hand-over a person may retry is not a question.
     const retry = job({ at: { kind: "parked", step: "review", parked: { as: "escalated", reason: "push failed", at: T0, retry: "hand-over" } }, head: "abc", reviewedHead: "abc", review: { verdict: "approve", findings: [] } });

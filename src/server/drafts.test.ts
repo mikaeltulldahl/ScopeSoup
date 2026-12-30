@@ -312,11 +312,12 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
   test("of two machines approving at once neither goes on; a push that did not land stops Approve", async () => {
     const { fake, host } = github();
     let pending = false;
+    let theirs = false;
     const s = await setUp({
       hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
       write: (write) => ({ ...write, appendLog: async (ref, line) => {
         // laptop-b's Approve pushes its line in the same moment as this one's.
-        if (line.kind === "approving" && !pending) await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
+        if (line.kind === "approving" && (theirs || !pending)) await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
         const done = await write.appendLog!(ref, line);
         return pending && line.kind === "approving" ? { ...done, shared: "pending" as const } : done;
       } }),
@@ -330,6 +331,10 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
       pending = true;
       const unshared = await s.decide(other, "mira", "approve");
       assert.deepEqual([unshared.status, (unshared.body.error as { code: string }).code], [502, "NOT_SHARED"]);
+      // The pushes that were refused brought laptop-b's line: it is named (#565).
+      theirs = true;
+      const refused = await s.decide(other, "mira", "approve");
+      assert.deepEqual([refused.status, (refused.body.error as { message: string }).message], [409, "D-2 is being approved on laptop-b (by ola): try again in a few minutes."]);
       assert.equal(fake.issues.size, issues, "nothing made");
     } finally {
       await s.stop();

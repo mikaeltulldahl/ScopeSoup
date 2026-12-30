@@ -1,6 +1,7 @@
 // The job: where one work item stands in the cycle triage -> implement -> review -> (implement
 // resumed with the findings -> review)* -> hand over. Kept in the store so a restart resumes instead of forgetting.
 
+import { randomUUID } from "node:crypto";
 import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, OpenQuestion, Ref, WorkItem } from "../model/types.ts";
 import type { Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps } from "../model/restructure.ts";
@@ -132,8 +133,11 @@ export type Ask =
   | { is: "question"; decision: Decision }
   /** Triage's questions, two or more, each answered on its own (`answered` so far); the last answer releases the job. */
   | { is: "questions"; list: Decision[]; answered?: Answered[] }
-  /** The triage's rewrite of the description with its questions, answered together with Accept, Edit or Reject; `posted` on the host. */
-  | { is: "rewrite"; rewrite: Rewrite; posted?: RewritePosted }
+  /**
+   * The triage's rewrite of the description with its questions, answered together with Accept, Edit or Reject; `posted` on the host.
+   * `taking`: the process whose request writes a person's decision to the host now (`takeRewrite`).
+   */
+  | { is: "rewrite"; rewrite: Rewrite; posted?: RewritePosted; taking?: string }
   /** A restructuring triage proposed. */
   | { is: "restructuring"; proposal: Restructuring };
 
@@ -434,6 +438,8 @@ export interface Job {
    * machine, is on that machine and not pushed yet. Its next step or hand-over waits, and the board says so. Gone once the work is found.
    */
   elsewhere?: { head: string; since: string };
+  /** The tick's last look for that work could not read the remote: since when, and why. Its next step waits, and the board says so. */
+  remoteUnread?: { since: string; why: string };
   /**
    * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
    * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count
@@ -853,6 +859,51 @@ export function recordAnswers(job: Job, answered: Answered[]): void {
 export function notePosted(job: Job, posted: RewritePosted): void {
   const at = job.at;
   if (at.kind === "parked" && at.ask?.is === "rewrite") job.at = { ...at, ask: { ...at.ask, posted } };
+}
+
+/** This process, as a rewrite's `taking` names it: a mark an earlier process left when it stopped counts for nothing. */
+const THIS_PROCESS = randomUUID();
+
+/** Whether a request of this process writes a person's decision on the rewrite the job is parked on: the tick leaves the job to it. */
+export function rewriteTaken(job: Job | undefined): boolean {
+  const ask = askOf(job);
+  return ask?.is === "rewrite" && ask.taking === THIS_PROCESS;
+}
+
+/**
+ * A person's decision on the parked rewrite is about to be written to the host, before it is settled here (`settleRewrite`). Until then the
+ * tick would read it back from there as another board's and drop the park (#525). The mark is in the stored job, so a tick that works on
+ * the job already gives way to it too. False when another request decides the rewrite now, or none waits.
+ */
+export function takeRewrite(store: Store, item: Ref, actor: string, at: string): boolean {
+  return store.tx(() => {
+    const jobs = loadJobs(store);
+    const job = jobs[refKey(item)];
+    if (!job || !parkedRewrite(job) || rewriteTaken(job)) return false;
+    markTaking(job, THIS_PROCESS);
+    saveJobs(store, jobs);
+    store.appendEvent({ kind: "orchestrator.rewrite_taken", subject: refKey(item), actor, data: { reason: `${actor} decided on the triage's rewrite of ${item.id}: the decision is being written.` } }, at);
+    return true;
+  });
+}
+
+/** The request that took the rewrite is over. Settled, there is no mark any more; refused, the rewrite waits for a person again. */
+export function leaveRewrite(store: Store, item: Ref, actor: string, at: string): void {
+  store.tx(() => {
+    const jobs = loadJobs(store);
+    const job = jobs[refKey(item)];
+    if (!job || !rewriteTaken(job)) return;
+    markTaking(job, undefined);
+    saveJobs(store, jobs);
+    store.appendEvent({ kind: "orchestrator.rewrite_left", subject: refKey(item), actor, data: { reason: `The decision on the triage's rewrite of ${item.id} was not taken: the rewrite still waits.` } }, at);
+  });
+}
+
+function markTaking(job: Job, taking: string | undefined): void {
+  const at = job.at;
+  if (at.kind !== "parked" || at.ask?.is !== "rewrite") return impossible("markTaking", at);
+  const { taking: _taking, ...ask } = at.ask;
+  job.at = { ...at, ask: taking ? { ...ask, taking } : ask };
 }
 
 /** A person settled the rewrite the job is parked on: its triage waits, and the next tick goes on from `settled` without a session. */

@@ -2,6 +2,9 @@
 // from the job's data (whether the implement step has begun, what a parked job asks) and nothing stored twice.
 
 import type { Ask, From, Phase, Pick, Run } from "../core/phase.ts";
+import type { Wait } from "../core/waits.ts";
+import { waitsFor } from "../core/waits.ts";
+import type { WorkItem } from "../model/types.ts";
 import type { Ask as JobAsk, Job, JobParked, JobStep, StepRun } from "./jobs.ts";
 import { STEP_PICK, stepAt } from "./jobs.ts";
 
@@ -67,6 +70,21 @@ export function pickOf(job: Job): Pick | undefined {
   if (picked.to === STEP_PICK[step]) return { by: picked.by, to: step };
   if (picked.to === "merge-queue") return { by: picked.by, to: "queue" };
   return undefined;
+}
+
+/**
+ * What an Item's own work waits for, with nothing asked of the world (the switches, the level, usage, slots, blockers): for the questions
+ * whether its work can be taken from it now. A person's pick is not looked at: until the tick drops the job, its work is there. A closed Item and a draft are the caller's to say: a session may still run on one. `held`: someone holds the Item whose hold counts for the question asked.
+ */
+export function workWait(item: WorkItem, job: Job | undefined, facts: { held?: boolean; chat?: boolean; answered?: boolean } = {}): Wait {
+  return waitsFor({
+    ...(job ? { phase: phaseOf(job) } : {}),
+    facts: {
+      closed: false, heldByPerson: facts.held === true, chat: facts.chat === true, answered: facts.answered === true,
+      backlog: item.backlog === true, blockers: [], textHash: "",
+    },
+    world: {},
+  });
 }
 
 /** Something of the implement step has begun: a change, an answer, a session to resume, a failed attempt, an approval to merge. */

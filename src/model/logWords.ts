@@ -18,6 +18,17 @@ export function actorOfWriter(by: LogWriter): Actor {
   return actor;
 }
 
+/** Scope Soup's own name, where who did something is shown. */
+export const SCOPE_SOUP = "Scope Soup";
+/** What Scope Soup's own parts call themselves in the logs and the store's events. */
+const OWN_PARTS: readonly string[] = ["scopesoup", "orchestrator", "main-guard", "sync"];
+
+/** Whether an event's actor is a part of Scope Soup, not a person. */
+export const isOwnActor = (actor: string): boolean => OWN_PARTS.includes(actor);
+
+/** The name shown for who wrote a line: one name for Scope Soup itself, whichever part wrote it. */
+export const shownWriter = (by: Pick<LogWriter, "who" | "agent">): string => (by.agent && isOwnActor(by.who) ? SCOPE_SOUP : by.who);
+
 /** The most text of one log line shown in the item's history. */
 export const MAX_HISTORY_TEXT = 2000;
 
