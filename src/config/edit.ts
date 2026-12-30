@@ -167,6 +167,8 @@ export interface SharedSaved {
   commit: string | null;
   changes: SettingChange[];
   sharing: { state: "local" | "shared" | "pending"; problem?: string };
+  /** False (singleplayer): it stays in this clone by choice, whatever remote the repository has. */
+  multiplayer: boolean;
 }
 
 export type EditResult =
@@ -275,7 +277,7 @@ async function saveShared(files: Files, nextOwn: Obj, multiplayer: boolean, fiel
     },
   });
   if (!done.ok) return { ok: false, status: done.refused ? 400 : 500, errors: [`The shared settings were not saved, and nothing was changed: ${done.error}`] };
-  return { ok: true, saved: done.changed ? { commit: done.commit, changes: done.changes, sharing: done.sharing } : undefined };
+  return { ok: true, saved: done.changed ? { commit: done.commit, changes: done.changes, sharing: done.sharing, multiplayer } : undefined };
 }
 
 /** The host in words, from a shared `host` value: what the switch to multiplayer compares and shows. */
