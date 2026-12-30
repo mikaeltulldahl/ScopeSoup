@@ -277,8 +277,10 @@ export const RULES: Rule[] = [
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
         const step = i.w.kind === "start" ? i.w : i.next;
-        // Usage pacing comes before the cap (#211), and the card has the tick's own reading of it, which knows more than the checker's.
-        if (step?.cause === "cap" && !/waits?: .* waits? for you|held back by usage pacing/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // The pace comes before the caps (#211), and the product's pace also holds back what the checker's does not know of: its words
+        // are taken only while the snapshot has such a hold.
+        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
+        if (step?.cause === "cap" && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
