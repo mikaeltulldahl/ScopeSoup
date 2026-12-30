@@ -1,4 +1,4 @@
-// Telling the people at this machine that Scope Soup is idle because everything ready waits for an answer. One desktop
+// Telling the people at this machine, while no session runs, that something waits for them (what Your turn lists). One desktop
 // notification per stretch of waiting, with the count and the first entries. The board's idle
 // line stays as the fallback when the notification command cannot run.
 
@@ -48,7 +48,7 @@ export function answerWaitText(entries: readonly WaitingEntry[]): { title: strin
   const first = entries.slice(0, SHOWN).map((entry) => `${entry.id} ${entry.title}`).join("; ");
   const more = entries.length > SHOWN ? `; and ${entries.length - SHOWN} more` : "";
   return {
-    title: `Scope Soup is idle: ${entries.length} item${entries.length === 1 ? " waits" : "s wait"} on you`,
+    title: `Scope Soup: ${entries.length} item${entries.length === 1 ? " waits" : "s wait"} for you`,
     body: `${first}${more}`,
   };
 }

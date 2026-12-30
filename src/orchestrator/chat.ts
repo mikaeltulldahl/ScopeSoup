@@ -54,7 +54,7 @@ export interface ChatDeps {
   newId?: () => string;
   /** The limited resources the role needs: a turn takes a unit like any session, or is refused while none is free. */
   resources?: Resources;
-  /** The machine's store (decision 213): the usage check counts every project's reading and running sessions. */
+  /** The machine's store (#384): the usage check counts every project's reading and running sessions. */
   machine?: MachineStore;
 }
 
@@ -194,7 +194,7 @@ export function createChat(deps: ChatDeps): Chat {
     if (phaseAt === "queued" || phaseAt === "hand-over" || job.queued !== undefined) {
       return "The Item is queued for merging (or being merged); talk to its sessions once it merges or comes back.";
     }
-    // A turn could commit on the change a person is reviewing, under their eyes (decision 212).
+    // A turn could commit on the change a person is reviewing, under their eyes (#462).
     if (phaseAt === "person-review") return "The change waits for a person's review: answer it (Approve, or findings for the implementor), then talk to its sessions.";
     if (roleStopped(store, stepAt(job))) return `Stop was pressed: no ${stepAt(job)} session runs until you press Resume ${SWITCH_WORDS[stepAt(job)]}.`;
     const turns = readTurns(store, item);
@@ -349,7 +349,7 @@ export function createChat(deps: ChatDeps): Chat {
         const starting = runner.start({
           role: known.role, subject: job.item, attempt: 1, workspace: job.workspace, branch: job.branch, vars: {},
           resume: agentSession, message: text, chat: true, ...(units && Object.keys(units.env).length > 0 ? { env: units.env } : {}),
-          // An implementor's session may run on its size's model or a step-up (decision 105): the turn keeps the session's model.
+          // An implementor's session may run on its size's model or a step-up (#159): the turn keeps the session's model.
           ...(known.role === "implement" && known.model && known.model !== current.roles.implement.model ? { model: known.model } : {}),
         });
         started = true;

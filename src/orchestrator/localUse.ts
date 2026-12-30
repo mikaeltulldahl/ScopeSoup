@@ -1,4 +1,4 @@
-// The agent CLIs' own logs of this machine's sessions (decision 228), read in the background for the split of the windows: every
+// The agent CLIs' own logs of this machine's sessions, read in the background for the split of the windows: every
 // `REFRESH_MS` each provider's log reads what was added, and the split (`windowSplit`) takes the index of the last read. Until the
 // first read is done, or with no log to read, there is none, and a rise is split by run time as before.
 
@@ -24,7 +24,7 @@ export function useLocalLogs(next: readonly LocalLog[]): void {
 }
 
 /**
- * Reads what the logs added, for the span the projects' histories cover (`HISTORY_MS`, decision 215) before `now`; the index then
+ * Reads what the logs added, for the span the projects' histories cover (`HISTORY_MS`, #384) before `now`; the index then
  * covers that span up to `now`. A log that cannot be read is left out; with none, there is no index. `running`: the agent session
  * ids of this project's sessions running now (`LocalLog.refresh`).
  */

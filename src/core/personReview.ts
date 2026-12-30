@@ -1,4 +1,4 @@
-// Whether a person reviews a change the agent reviewer approved, before the merge queue takes it (level 4, decision 212). Pure.
+// Whether a person reviews a change the agent reviewer approved, before the merge queue takes it (level 4, #462). Pure.
 //
 // Any one of these is enough: the project's setting says always; it says by the criteria, and a changed file matches one of its path
 // patterns (matched here, whatever the reviewer says) or the reviewer judged its free-text criterion to hold (`person` in its verdict);
@@ -19,7 +19,7 @@ export const APPROVE = "Approve";
 /** The answer a person's move on the board writes to the questions the Item still holds open, by the lane it moved to. */
 export const MOVE_ANSWERS = { implement: "Implement anyway", todo: "Put back in To do", triage: "Triage again", "in-review": "Review again", "merge-queue": "To the merge queue" } as const;
 
-/** The move a person's review was answered with (`MOVE_ANSWERS`), read back as that move and not as findings (decision 221). */
+/** The move a person's review was answered with (`MOVE_ANSWERS`), read back as that move and not as findings (#482). */
 export function reviewMove(answer: string | undefined): keyof typeof MOVE_ANSWERS | undefined {
   const said = answer?.trim();
   return (Object.keys(MOVE_ANSWERS) as (keyof typeof MOVE_ANSWERS)[]).find((move) => MOVE_ANSWERS[move] === said);

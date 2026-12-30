@@ -248,7 +248,7 @@ test("the queue's pause, flakes and problems reach the queue view and the status
   assert.equal(buildBoard(snapshot({}), now).queue.health, undefined);
 });
 
-test("a parent with open children waits in Blocked; once they are done it is numbered in To do like any card (decision 175)", () => {
+test("a parent with open children waits in Blocked; once they are done it is numbered in To do like any card (#386)", () => {
   const snap = snapshot({ works: [work(1, { title: "Parent", openChildren: 2 }), work(2, { title: "First" }), work(3, { title: "Second" })] });
   const order = snap.works.map((item) => `${item.ref.host}:${item.ref.kind}:${item.ref.id}`);
   const board = buildBoard(snap, now, order);
@@ -266,7 +266,7 @@ test("every todo card takes a number in the plan, whatever its labels: there is 
   assert.ok(cards.every((card) => card.reason.startsWith("ready")));
 });
 
-test("Backlog is in the planned order too, unnumbered: nothing starts there (decision 121); To do numbers only its own", () => {
+test("Backlog is in the planned order too, unnumbered: nothing starts there (#221); To do numbers only its own", () => {
   const snap = snapshot({ works: [work(1, { backlog: true }), work(2), work(3, { backlog: true })] });
   const board = buildBoard(snap, now, ["demo:work:2", "demo:work:3", "demo:work:1"]);
   assert.deepEqual(board.lanes.find((lane) => lane.lane === "backlog")!.cards.map((card) => [card.label, card.position]), [["#3", undefined], ["#1", undefined]]);
@@ -286,6 +286,29 @@ test("a person's turn on the board: theirs is yours, another person's names them
   // An item a person holds is numbered like any card in To do (#372): Scope Soup does not start it, but it has its place.
   const planned = buildBoard(snapshot({ works: [work(1, { holder: { actor: { id: "alice@a", name: "alice on a" } } }), work(2)] }), now, ["demo:work:2", "demo:work:1"]);
   assert.deepEqual(planned.lanes.find((lane) => lane.lane === "todo")!.cards.map((card) => [card.label, card.position]), [["#2", 1], ["#1", 2]]);
+});
+
+test("an open Item with decisions to look at is in Your turn, after what waits for an answer, once, until each is settled or it is closed", () => {
+  const decision = (id: string, minutes: number, settled = false) => ({ id, at: at(minutes), question: "Which name?", chosen: "a", others: ["b"], why: "", ...(settled ? { settled: { verdict: "accepted" as const, at: at(0), by: "mira" } } : {}) });
+  const works = [
+    work(1, { state: "doing", assumptions: [decision("a", -9), decision("b", -30), decision("c", -99, true)] }),
+    work(2, { state: "doing", assumptions: [decision("d", -40)] }),
+    work(3, { state: "doing", assumptions: [decision("e", -5, true)] }),
+    work(4, { state: "done", hostState: "closed", assumptions: [decision("f", -5)] }),
+    work(5, { needsDecision: true, assumptions: [decision("g", -5)] }),
+    work(6, { needsDecision: true }),
+    work(7),
+  ];
+  const snap = { ...snapshot({ works, sessions: [session("s1", ref("work", 1), { startedAt: at(-3) })] }), level: 4 };
+  const board = buildBoard(snap, now, undefined, { person: "mira", machine: "laptop-a" });
+  assert.deepEqual(board.yourTurn.map((card) => [card.label, card.waits, card.tone, card.since]), [
+    ["#5", "1 question", "yours", T0], ["#6", "1 question", "yours", T0],
+    ["#2", "1 decision to look at", "yours", at(-40)], ["#1", "2 decisions to look at", "yours", at(-30)],
+  ]);
+  assert.equal(board.yourTurn.at(-1)!.reason, "Accept or overturn 2 decisions its implementor made without asking; the work goes on meanwhile");
+  // Its card in the lane still says what the work does.
+  const lane = board.lanes.flatMap((each) => each.cards).find((card) => card.label === "#1")!;
+  assert.deepEqual([lane.actor, lane.tone, lane.openDecisions, lane.waits], ["agent", "moving", 2, undefined]);
 });
 
 test("the item page names whose turn it is", () => {

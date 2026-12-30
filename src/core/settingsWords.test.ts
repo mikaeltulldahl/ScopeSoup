@@ -46,7 +46,7 @@ test("a first save of many values is one phrase; an unknown key is spelled out",
   assert.deepEqual(settingsWords([{ key: "settings.retriageShare.reason", from: "x", to: "y" }]), ["Share of usage for triage again: reason changed"]);
 });
 
-test("the shares are kept as fractions and read as percentages (the budgets are the machine's store's, no setting: decision 213)", () => {
+test("the shares are kept as fractions and read as percentages (the budgets are the machine's store's, no setting: #384)", () => {
   assert.deepEqual(
     settingsWords([
       { key: "settings.retriageShare.value", from: 0.05, to: 0.1 },

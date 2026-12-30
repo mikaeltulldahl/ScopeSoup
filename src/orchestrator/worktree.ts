@@ -465,27 +465,13 @@ export async function deleteBranch(git: Git, repoPath: string, branch: string): 
 
 /**
  * Paths that differ between the branch and where it left the base (see `baseRef`). A moved file counts at both its paths, and a name is
- * read as it is, not quoted: a person's review matches path patterns on them (decision 212).
+ * read as it is, not quoted: a person's review matches path patterns on them (#462).
  */
 export async function changedPaths(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string): Promise<string[]> {
   const base = await baseRef(git, repoPath, mainBranch, remote);
   const result = await git(["diff", "--name-only", "--no-renames", "-z", `${base}...${branch}`], repoPath);
   if (result.code !== 0) throw new Error(`git diff ${base}...${branch} failed: ${result.stderr.trim()}`);
   return result.stdout.split("\0").filter((path) => path !== "");
-}
-
-/** Each path the branch changes against where it left the base, with its changed lines (added plus removed; 0 for a binary file). */
-export async function changeStat(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string): Promise<{ path: string; lines: number }[]> {
-  const base = await baseRef(git, repoPath, mainBranch, remote);
-  const result = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", `${base}...${branch}`], repoPath);
-  if (result.code !== 0) throw new Error(`git diff ${base}...${branch} failed: ${result.stderr.trim()}`);
-  const files: { path: string; lines: number }[] = [];
-  for (const record of result.stdout.split("\0")) {
-    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(record.replace(/^\n/, ""));
-    if (!match) continue;
-    files.push({ path: match[3]!, lines: match[1] === "-" ? 0 : Number(match[1]) + Number(match[2]) });
-  }
-  return files;
 }
 
 /** How many commits the branch has that the base (see `baseRef`; the same base the prompts name) does not. Throws when the branch is not there. */

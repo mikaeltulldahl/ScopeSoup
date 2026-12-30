@@ -141,13 +141,11 @@ export interface AgentRunner {
   instance?: string;
   /** Paths the branch changes against the main branch. */
   changedPaths(branch: string): Promise<string[]>;
-  /** Each path the branch changes against the main branch with its changed lines, for the fence. Without it the fence compares only the paths. */
-  changeStat?(branch: string): Promise<{ path: string; lines: number }[]>;
   /** How many commits the branch has over the main branch (where it left it). Throws when the branch is not there. Without it the check is skipped. */
   commitsAhead?(branch: string): Promise<number>;
   /**
    * Null when the Item's branch and workspace hold no work at all: the branch has no commits over main, in any repository of this machine or
-   * pushed, the workspace has it checked out and has no uncommitted changes, and nothing was left outside the branch (decision 175). Else
+   * pushed, the workspace has it checked out and has no uncommitted changes, and nothing was left outside the branch (#386). Else
    * what is there, or why that cannot be told, as a sentence. Absent: never taken as nothing. `built` says what a missing workspace or
    * branch means: false, that no implement step ran on it here, so there never was one; true (the default), that its work cannot be read.
    * Throws `RemoteUnread` when nothing here holds work but the remote, which a pushed branch may be on, cannot be read (where work is shared).
@@ -282,7 +280,7 @@ export interface Actions {
    */
   closeMerged?(item: Ref, merged: { sha: string; target: string; batch?: number }): Promise<"closed" | "by-hand" | "not-needed">;
   /**
-   * Closes the item as done with nothing merged (decision 175): its implementor committed nothing and the review agreed nothing is left.
+   * Closes the item as done with nothing merged (#386): its implementor committed nothing and the review agreed nothing is left.
    * `reason` says so in the close (a comment on the host, or the meta branch log's `edited` line). "by-hand": writes are off.
    */
   closeDone?(item: Ref, reason: string): Promise<"closed" | "by-hand">;

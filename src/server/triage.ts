@@ -13,7 +13,7 @@ export function countWithoutTriage(items: WorkItem[], changes: Change[], jobs: J
   return readyItems(items, foreignChanges(changes), jobs, now).ready.filter((item) => !hasTriage(item, jobs[refKey(item.ref)])).length;
 }
 
-/** From level 1, To do's divider: the keys of the open Items not triaged yet (no triage), a parent too (decision 175). Pure. */
+/** From level 1, To do's divider: the keys of the open Items not triaged yet (no triage), a parent too (#386). Pure. */
 export function withoutTriageKeys(items: WorkItem[], jobs: Jobs): Set<string> {
   return new Set(
     items

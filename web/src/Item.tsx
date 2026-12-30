@@ -110,7 +110,7 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
 /** What a windows use means, on hover: the share of each usage window, and that it is an estimate. */
 const WINDOWS_TITLE = `The share of the plan's 5-hour window and of its week that this used. ${WINDOWS_ESTIMATE}`;
 
-/** What a session used, in what its plan counts (decision 209), in short ("5 h: 1.0 % · week: <0.1 %"); a windows' estimate says so on hover. */
+/** What a session used, in what its plan counts, in short ("5 h: 1.0 % · week: <0.1 %"); a windows' estimate says so on hover. */
 function Used({ use }: { use: SessionUse }) {
   return use.kind === "windows" ? <span class="estimate" title={WINDOWS_TITLE}>{useShort(use)}</span> : <span>{useShort(use)}</span>;
 }
@@ -626,7 +626,7 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
 }
 
 /**
- * Implement anyway, by triage's not-ready verdict (decision 105): the implementor starts with triage's notes as they are, at any
+ * Implement anyway, by triage's not-ready verdict (#159): the implementor starts with triage's notes as they are, at any
  * level, and History records who overruled triage. Waits with the Undo toast like a State pick.
  */
 function OverruleTriage({ page }: { page: ItemPage }) {
@@ -823,7 +823,7 @@ function LostText({ lost, proposal }: { lost: LostTextOf[]; proposal: Proposed }
 const OP_LABEL: Record<RestructureOp["op"], string> = { create: "New item", edit: "Edit", link: "Add link", unlink: "Remove link", close: "Close" };
 
 /**
- * Triage proposes to restructure Items (decision 179): the operations as a list, each edit as a diff of the text as it stands, why it cannot
+ * Triage proposes to restructure Items (#395): the operations as a list, each edit as a diff of the text as it stands, why it cannot
  * be accepted when something stands in the way, and Accept, Edit and Reject of the whole. Where the host can be written here, accepting
  * carries it out; otherwise it is text for a person to carry out by hand.
  */
@@ -1088,7 +1088,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
 }
 
 /**
- * A rewrite of the description that another Item's triage proposed with no question (decision 110), next to the description.
+ * A rewrite of the description that another Item's triage proposed with no question (#171), next to the description.
  * Accept, Edit or Reject decides it; the Item's work goes on meanwhile, and none of them starts a triage.
  */
 function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemPage; proposed: NonNullable<ItemPage["proposedRewrite"]>; reload: () => void; primary: boolean }) {
@@ -1134,7 +1134,7 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
   );
 }
 
-/** The Item a draft was proposed from, beside its question (decision 173). */
+/** The Item a draft was proposed from, beside its question (#339). */
 function DraftSource({ draft }: { draft: NonNullable<ItemPage["item"]["draft"]> }) {
   return (
     <p class="muted">
@@ -1240,7 +1240,7 @@ function LinkForm({ self, start, parents, busy, words, onSave, onCancel }: { sel
  * Every link of the Item to other Items, from both sides (#368), with who made it, and the triage's proposals waiting for a person. A
  * person adds, changes and removes any type; a type the host has no link for is kept on the project's meta branch (or, without one,
  * in Scope Soup's record on this machine), and the row says so. A Duplicate of offers closing this Item as abandoned, with its own confirm.
- * The parent is a link too, and the children its other side (decision 175): an Item waits while a child is open.
+ * The parent is a link too, and the children its other side (#386): an Item waits while a child is open.
  */
 function Relationships({ page, reload }: { page: ItemPage; reload: () => void }) {
   const { busy, error, send } = useSend();
@@ -1537,7 +1537,7 @@ function Hold({ page, reload }: { page: ItemPage; reload: () => void }) {
   const why = [...new Set([hold.claim, hold.handBack, hold.release, hold.assign].map((action) => action?.why).filter((text): text is string => text !== undefined))];
   const assign = hold.assign;
   // The assignee dropdown (#370): picking is the action. "Assign to me" is the old Claim where it applies (it also takes a Backlog Item
-  // into To do, decision 169), an assign where someone else holds the Item; "Unassigned" is the old Release.
+  // into To do, #379), an assign where someone else holds the Item; "Unassigned" is the old Release.
   const holder = item.holder;
   const people = assign?.people ?? [];
   const sameAs = (each: { id: string; name: string }, name: string) => each.id === name || each.name === name;
@@ -1807,7 +1807,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
             <span class="muted">Verification:</span> {item.verification}
           </p>
         )}
-        {/* The facts about the Item, quieter than its description. The State menu has no label (decision 104): the dropdown says the state. */}
+        {/* The facts about the Item, quieter than its description. The State menu has no label (#156): the dropdown says the state. */}
         <div class="item-meta">
           <StateMenu page={page} />
           {page.why && <Place page={page} />}
@@ -2053,7 +2053,7 @@ function StateMenu({ page }: { page: ItemPage }) {
     queuePick(page, option);
   };
   const label = options.find((option) => option.key === shown)?.label ?? shown;
-  // A pick requested of the machine that runs the work (decision 104): waiting for it, or what it said.
+  // A pick requested of the machine that runs the work (#156): waiting for it, or what it said.
   const asked = requestNote(page, theme, Date.now());
   return (
     <div class="state-menu">

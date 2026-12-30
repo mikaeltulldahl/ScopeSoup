@@ -1,5 +1,5 @@
 // Who may answer on GitHub: a person with push rights to the repository (write or admin, as GitHub's collaborator permission says; a
-// maintainer's and a custom role's is said as its base, write), decision 221. Asked once per login and kept for a while. A login whose
+// maintainer's and a custom role's is said as its base, write), #482. Asked once per login and kept for a while. A login whose
 // rights cannot be read now keeps what was last read of it (for a few whiles at most), and counts for nothing if nothing was. A failed
 // read is not tried again for a while (a minute; a refusal, the whole while), and the caller hears when it may be. An app's or bot's
 // account never counts (only the token's own login, which `trusted` takes first).

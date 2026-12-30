@@ -1,11 +1,11 @@
 // A person sets an Item's state on its page (#154): the moves that change what Scope Soup's agents do with it. Triage again,
 // back to To do (the work under way dropped), the review step now, and the merge queue now. Each acts on this machine's
 // job for the Item, the way the orchestrator's own steps do. The level limits only what Scope Soup does on its own: a person may
-// pick In review or Merge queue at any level when what they need is there (decision 104). A move that replaces the step that runs
+// pick In review or Merge queue at any level when what they need is there (#156). A move that replaces the step that runs
 // marks the job's pick (`ending`): the tick ends that session at once, as Stop does, and does not settle its result. When the Item's
 // work runs on another machine, the server writes the pick as a request on the meta ref instead (`elsewhere`), and that machine
 // decides with these same rules. The other states are the existing actions (claim, release, the state edit). Implement anyway is
-// not a state but a button by triage's not-ready verdict (decision 105): the implement step now, with triage's notes as they are.
+// not a state but a button by triage's not-ready verdict (#159): the implement step now, with triage's notes as they are.
 // The rules are pure (`moveWhys`), so the server and its tests read the same ones.
 
 import type { Lane } from "../core/lanes.ts";
@@ -44,7 +44,7 @@ export interface MoveInput {
   needs?: { triage?: string; review?: string; implement?: string };
   /**
    * The machine whose agent holds a live claim on the Item, when it is another and a request can reach it: that machine decides the rest.
-   * A job here then is stale (decision 139: the claim decides who goes on), and no move acts on it (#281).
+   * A job here then is stale (#271: the claim decides who goes on), and no move acts on it (#281).
    */
   elsewhere?: string;
   /** This machine's claimant, as its agents' claims name it: a job a move makes counts the other machines' lines from it (`othersLines`). */
@@ -59,7 +59,7 @@ export interface MoveInput {
 /** Each move, with why it cannot be made now; absent where the move does nothing for this Item (the page uses another action). */
 export type MoveWhys = Partial<Record<Move, { why?: string }>>;
 
-/** The merge queue is Scope Soup's own, from level 4 (decision 104): no person hands a change to it below. */
+/** The merge queue is Scope Soup's own, from level 4 (#156): no person hands a change to it below. */
 const QUEUE_OFF = "the merge queue runs from level 4";
 
 export const ROLE_WORDS: Record<string, string> = { triage: "the triage", implement: "the implementor", review: "the reviewer" };
@@ -87,7 +87,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
   const { item, job, lane, level } = input;
   const phase = job ? phaseOf(job) : undefined;
   const closed = item.state === "done" || item.state === "abandoned";
-  // A draft (decision 173) gets no session until a person approves it: no move starts or reviews it.
+  // A draft (#339) gets no session until a person approves it: no move starts or reviews it.
   if (item.draft && !closed) {
     const draft = { why: "it is a draft: approve it first" };
     return { triage: draft, "in-review": draft, ...(level >= 4 ? { "merge-queue": draft } : {}) };
@@ -126,8 +126,8 @@ export function moveWhys(input: MoveInput): MoveWhys {
       : input.needs?.triage ? input.needs.triage
       : off ? off.why
       : running === "triage" ? "the triage is on it now"
-      // From level 1 Scope Soup triages Items in To do itself; at level 0, or in Backlog (which nothing triages on its own, decision
-      // 120), a person's pick makes the job (decision 104).
+      // From level 1 Scope Soup triages Items in To do itself; at level 0, or in Backlog (which nothing triages on its own,
+      // #221), a person's pick makes the job (#156).
       : !job ? (level >= 1 && !item.backlog && !input.owesPush ? "in line for triage already" : undefined)
       : pickedFor(job, "todo") ? "back to To do already"
       : phase?.at === "triage" && !running ? "next for triage already"
@@ -142,7 +142,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
   else if (!closed && !job && off && !off.person) result.todo = why(off.why);
   if (!closed && job) result.todo = why(off && !off.person ? off.why : pickedFor(job, "todo") ? "back to To do already" : queued ? queuedWhy : undefined);
 
-  // The review step now: needs a revision on the Item's branch and the agent program, at any level (decision 104).
+  // The review step now: needs a revision on the Item's branch and the agent program, at any level (#156).
   result["in-review"] = why(
     closed ? "reopen it first"
       : off ? off.why
@@ -156,11 +156,11 @@ export function moveWhys(input: MoveInput): MoveWhys {
       : undefined,
   );
 
-  // The merge queue now: a reviewed change, at any level when the queue can run (decision 104). The tick hands it over as after an
+  // The merge queue now: a reviewed change, at any level when the queue can run (#156). The tick hands it over as after an
   // approval. Approved on the revision the branch is at now: a newer one (a fix round after an approval) is not reviewed yet.
   const approved = job?.review?.verdict === "approve" && !job.review.findings.some((finding) => finding.severity === "must")
     && job.head !== undefined && job.reviewedHead === job.head && (stepAt(job) === "review" || mergeApproved(job));
-  // Below level 4 the merge queue is not offered at all (decision 104): it is Scope Soup's own, not a person's.
+  // Below level 4 the merge queue is not offered at all (#156): it is Scope Soup's own, not a person's.
   if (level < 4) return result;
   result["merge-queue"] = why(
     closed ? "reopen it first"
@@ -186,7 +186,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
   if (said.why) return { ok: false, why: said.why };
   const id = input.item.ref.id;
   if (!jobs[key] && move === "triage" && !input.elsewhere) {
-    // Level 0, or in Backlog: no job yet. The person's pick makes one at triage, which the tick runs whatever the level (decision 104).
+    // Level 0, or in Backlog: no job yet. The person's pick makes one at triage, which the tick runs whatever the level (#156).
     const ref = input.item.ref;
     jobs[key] = { item: ref, workspace: workspaceKey(ref), branch: workBranch(ref), at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: at, pick: { by, to: "triage" }, epoch: othersLines(input.claimant, input.item) };
     return { ok: true, reason: `${by} set ${id} to triage: its triage runs next${input.item.backlog ? "; it stays in Backlog, and nothing more starts until a person moves it to To do" : ""}.` };
@@ -205,7 +205,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
   const role = running ? (ROLE_WORDS[running] ?? "the agent") : "";
   const ends = running ? ` ${role.charAt(0).toUpperCase()}${role.slice(1)}'s session is ended now; its result is not taken.` : "";
   if (move === "triage") {
-    // The session that runs goes on until the tick ends it. As decision 68's triage again: the one that runs is told the answer before, as data.
+    // The session that runs goes on until the tick ends it. As for a triage taken again: the one that runs is told the answer before, as data.
     const session = sessionIdOf(job) ?? wrapUp;
     const recheck = job.triage ? { reasons: [`${by} asked for it on the board`], previous: job.triage, previousAt: job.triaged?.at ?? job.startedAt, commits: [], commitCount: 0, finished: [] } : undefined;
     jobs[key] = {
@@ -227,7 +227,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     nextStep(job, "implement");
     delete job.resumeWith;
     job.failures = 0;
-    // A fresh start of the work: no review send-backs yet, so no step-up of the implementor's model (decision 105).
+    // A fresh start of the work: no review send-backs yet, so no step-up of the implementor's model (#159).
     delete job.reviewSendBacks;
     pick(job, by, "implement");
     return { ok: true, reason: `${by} overruled triage's verdict on ${id} (Implement anyway): its implement step starts next, with triage's notes as they are.` };
@@ -248,11 +248,11 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
   toReview(job, move !== "in-review");
   delete job.resumeWith;
   if (move === "in-review") {
-    // Whatever the level: the tick runs a review step a person asked for (decision 104). One pick at a time: it replaces the one before.
+    // Whatever the level: the tick runs a review step a person asked for (#156). One pick at a time: it replaces the one before.
     pick(job, by, "in-review", ending);
     return { ok: true, reason: `${by} set ${id} to review: its review step starts next.${ends}` };
   }
-  // Whatever the level: the hand-over goes to the merge queue (decision 104).
+  // Whatever the level: the hand-over goes to the merge queue (#156).
   pick(job, by, "merge-queue", ending);
   return { ok: true, reason: `${by} queued ${id}'s reviewed change for the merge queue: it is handed over next.${ends}` };
 }

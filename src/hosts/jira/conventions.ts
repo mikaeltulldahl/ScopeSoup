@@ -121,7 +121,7 @@ export function readJiraThread(subject: Ref, thread: readonly JiraThreadComment[
     comments.push({ id: Number(comment.id), body, user, created_at: comment.created, author_association: association });
   }
   // Jira has no repository rights: who may answer is its own rule (`mayAnswerAs`), read into the association above, and a person's review
-  // of the approved change is given on the board only (decision 221).
+  // of the approved change is given on the board only (#482).
   return { thread: readThread(subject, comments, self, (comment, review) => !review && byAssociation(comment)), comments, handbacks };
 }
 

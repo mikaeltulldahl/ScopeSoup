@@ -1,4 +1,4 @@
-// Default settings. Every number here is a setting (docs/RULES.md), and the stage 3 rules start off.
+// Default settings. Every number here is a setting.
 
 import type { MappingRule, QueueConfig } from "./types.ts";
 

@@ -72,7 +72,7 @@ The design follows the usual bors-style chain: the batch size formula, the rerun
 
 | Choice | Why |
 |---|---|
-| Pure engine with inputs and effects, not a step that calls a host and git | The design's import rule; testable without a host; one program drives it (research problem 13) |
+| Pure engine with inputs and effects, not a step that calls a host and git | The design's import rule; testable without a host; one program drives it |
 | State is one JSON value in the store, not a comment per batch | No host to keep it in; the "trust only own comments" and "interrupted build" cases become `chain-failed` |
 | Each step records its trigger and what it did, per batch and for the queue | Problem 13: which step did what was down to chance and invisible |
 | A merge is two steps: `fast-forward`, then `mark-merged` on `merge-result` | The engine cannot see the main branch; nothing is marked merged before it is |
@@ -81,7 +81,6 @@ The design follows the usual bors-style chain: the batch size formula, the rerun
 | A conflict names the change it conflicts with and the members ahead | Problem 21: a rebase on the main branch cannot fix a conflict inside a batch |
 | The chain is built from the head that was handed over | The engine never rewrites a change's branch, so checks stay on the commits they ran on (problem 16) |
 | Results are reused: a pass for the very same commit, a failure also for the same tree | A6.15. A failure is forgotten when one of its changes becomes ready again |
-| The mapping rule and every number are settings | `docs/RULES.md`: numbers are settings |
 | A refused fast-forward with the main branch in place pauses the queue | A pure engine reports and waits for a person; it does not throw |
 
 What the engine leaves to the caller, because it belongs to a host or a project convention: labels, comments and any batch comment format, branch names for batches and their pruning, resetting a change's branch to its own commits, handing merged items to a "done" step (the caller acts on `mark-merged`), re-dispatching a run that never showed up (the caller reports `cancelled`), and filling a batch up past members that conflict (the batch is just smaller).

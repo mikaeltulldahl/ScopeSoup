@@ -1,4 +1,4 @@
-// Whether a GitHub repository is public, for the warning about a private tracker beside a public code repository (decision 178).
+// Whether a GitHub repository is public, for the warning about a private tracker beside a public code repository (#410).
 // One `GET /repos/{owner}/{name}`, which says `private`. With the token from the environment when there is one (it also sees private
 // repositories), else as anyone. Anything but a plain answer (404, 403, a rate limit, offline) is "unknown": a guess is never made.
 // Each repository keeps its own client, so a repeated read is a conditional request that GitHub answers 304 without using the budget.

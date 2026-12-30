@@ -41,21 +41,21 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
     let reason: string | undefined;
     const parked = parkedOf(job);
-    // A draft (decision 173) waits for a person's Approve wherever it is: no agent starts or triages it.
+    // A draft (#339) waits for a person's Approve wherever it is: no agent starts or triages it.
     if (item.draft) reason = DRAFT_REASON;
     else if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;
     else if (item.needsDecision) reason = "waits for a decision by a person";
     else if (item.holder && holdStands(item.holder, at)) reason = `held by ${item.holder.actor.name}`;
     else if (touched.has(key)) reason = "an open change already covers it";
     else if (merged.has(key)) reason = "its change is merged; waiting for the host to close the item";
-    // Backlog (decision 121): nothing starts it until a person moves it to To do.
+    // Backlog (#221): nothing starts it until a person moves it to To do.
     else if (item.backlog) reason = BACKLOG_REASON;
     else {
       const open = item.blockedBy.filter((blocker) => {
         const other = byKey.get(refKey(blocker));
         return !other || (other.state !== "done" && other.state !== "abandoned");
       });
-      // A parent waits on its open children as on its blockers (decision 175); once they are done it is started like any Item.
+      // A parent waits on its open children as on its blockers (#386); once they are done it is started like any Item.
       const children = openChildrenOf(item, childrenByParent);
       const waits = [...(open.length > 0 ? [`blocked by ${open.map((blocker) => blocker.id).join(", ")}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children)}`] : [])];
       if (waits.length > 0) reason = waits.join("; ");

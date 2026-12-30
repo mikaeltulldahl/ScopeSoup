@@ -69,7 +69,7 @@ function ownNeeds(level: Level, config: ProjectConfig, found: (command: string) 
 }
 
 /**
- * What a person's Triage, In review and Implement anyway picks lack, whatever the level (decisions 104, 105): the agents'
+ * What a person's Triage, In review and Implement anyway picks lack, whatever the level (#156, #159): the agents'
  * programs. Absent when nothing is missing.
  */
 export function pickNeeds(config: ProjectConfig, found: (command: string) => boolean): { triage?: string; review?: string; implement?: string } {

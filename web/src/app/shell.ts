@@ -1,4 +1,4 @@
-// The app's page (decision 174): what it reads from /app/api/status, which tab the address names, and the tabs' names. Pure.
+// The app's page (#382): what it reads from /app/api/status, which tab the address names, and the tabs' names. Pure.
 
 export type ProcessState = "starting" | "running" | "stopping" | "stopped" | "failed";
 export type WorkState = "started" | "paused" | "stopped";

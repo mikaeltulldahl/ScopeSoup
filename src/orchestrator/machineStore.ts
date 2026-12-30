@@ -1,8 +1,8 @@
-// The machine's store (decision 213): what the projects on one machine share for the pace, since the usage windows, the budgets and
+// The machine's store (#384): what the projects on one machine share for the pace, since the usage windows, the budgets and
 // a provider's monthly allowance are the account's, not a project's. A folder, `pace` in Scope Soup's home (in the project's data folder when there
 // is no home: a development checkout), holding:
 // - `budgets.json`: the two budgets, set once per machine (Settings or the Usage tab of any project); each a number from 0 to 2,
-//   or null for no cap (decision 226);
+//   or null for no cap;
 // - `projects/<key>.json`, one per project, written only by that project's server: its newest usage reading, its sessions running
 //   now with its process id, and its sessions on a provider with a monthly allowance in the last month, with what each used.
 // Each server writes its own file whole (a temporary file renamed over it), so servers writing at once never lose each other's
@@ -46,7 +46,7 @@ export interface ProjectShare {
 }
 
 /**
- * What a project tells the others for splitting the windows' rises (decisions 215 and 220): its name, and over the last `HISTORY_MS`
+ * What a project tells the others for splitting the windows' rises (#384): its name, and over the last `HISTORY_MS`
  * its sessions' times (those that draw on the windows) and its readings (at most one per `READING_STEP_MS`). Kept apart from the
  * share, in `history/<key>.json`, since the pace reads the shares at every check and a history changes only every `HISTORY_EVERY_MS`.
  */
@@ -55,7 +55,7 @@ export interface ProjectHistory {
   config?: string;
   /** The project's name, as its board's header shows it. */
   name: string;
-  /** Its sessions' starts and ends (none while one runs), and each one's agent session id, to find its tokens in the machine's logs (decision 228). */
+  /** Its sessions' starts and ends (none while one runs), and each one's agent session id, to find its tokens in the machine's logs. */
   sessions: { startedAt: string; finishedAt?: string; agent?: string }[];
   readings: UsageSample[];
 }
@@ -267,7 +267,7 @@ export function folderMachineStore(dir: string, key: string, options: FolderOpti
   const budgetsFile = join(dir, "budgets.json");
   const projects = join(dir, "projects");
   const historyDir = join(dir, "history");
-  // Histories read, by file: the pace reads them at every tick (decision 220), and each is written only every `HISTORY_EVERY_MS`.
+  // Histories read, by file: the pace reads them at every tick, and each is written only every `HISTORY_EVERY_MS`.
   const historiesRead = new Map<string, { stamp: string; history: ProjectHistory | null }>();
   const readHistory = (path: string): ProjectHistory | null => {
     const stat = statSync(path, { throwIfNoEntry: false });

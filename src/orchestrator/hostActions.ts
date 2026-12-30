@@ -153,7 +153,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
   const wasSha = (item: Ref): string => sha256((deps.store.get<WorkItem>(item)?.body ?? "").trim());
 
   return {
-    // The meta branch: nothing closes an Item when its change merges but Scope Soup (decision 114).
+    // The meta branch: nothing closes an Item when its change merges but Scope Soup (#184).
     ...(!write?.closeWork && write?.appendLog && write.editWork ? { closesItself: true as const } : {}),
     ...(claimMachine ? { claimant: `${SCOPESOUP.who}@${claimMachine}` } : {}),
     // Claims are written by themselves where other machines can see them: a shared meta branch, or the records of a GitHub or Jira project.
@@ -221,7 +221,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
 
     async closeMerged(item, merged) {
       if (!mine(item)) return "not-needed";
-      // The meta branch has no issue to close: Scope Soup marks the Item done itself (decision 114).
+      // The meta branch has no issue to close: Scope Soup marks the Item done itself (#184).
       if (!write?.closeWork && write?.appendLog && write.editWork) {
         await write.editWork(item, { state: "done" });
         await readAfterWrite(item);
@@ -251,7 +251,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       return "closed";
     },
 
-    // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`keepsLog`). On GitHub (decision 49) the blockers are the issue's
+    // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`keepsLog`). On GitHub the blockers are the issue's
     // dependencies, only added (a triage never removes one); the re-read goes into the store at once, so the tick that wrote
     // it sees the Item blocked.
     ...(write?.addBlockers && !write.appendLog
@@ -327,7 +327,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             const was = wasSha(item);
             const hadParent = deps.store.get<WorkItem>(item)?.parent;
             try {
-              // A parent the host cannot keep goes in the records, from inside the write (Jira, decision 175).
+              // A parent the host cannot keep goes in the records, from inside the write (Jira, #386).
               await write.editWork!(item, inert);
             } finally {
               // Read back whatever the write did, so the store and the next request see the host as it is; the parents too, which count
@@ -493,7 +493,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           const created = await write.createWork!({
             title: inertText(made.title), body: inertText(made.body), verification: inertText(made.verification),
             ...(aiLabel ? { labels: [aiLabel] } : {}),
-            // A person's overturn is a person's decision: the rework is in To do (decision 121), unlike an agent's draft.
+            // A person's overturn is a person's decision: the rework is in To do (#221), unlike an agent's draft.
             lane: "todo",
             // The rework waits for the change it reworks (metaBranch: a blocker in the item; GitHub: the issue dependency below).
             ...(onLog && !made.merged ? { blockedBy: [item] } : {}),

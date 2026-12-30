@@ -37,9 +37,9 @@ export interface TickDeps {
    * tick, up to a whole interval later: the drain calls this when it has something to apply.
    */
   wakeTick?: () => void;
-  /** Where agents' drafts are made (decision 173): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
+  /** Where agents' drafts are made (#339): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
   drafts?: DraftsHost;
-  /** The machine's store (decision 213): the budgets, and the readings and running sessions of every project here. Absent: the defaults, this project alone. */
+  /** The machine's store (#384): the budgets, and the readings and running sessions of every project here. Absent: the defaults, this project alone. */
   machine?: MachineStore;
 }
 
@@ -103,7 +103,7 @@ export function createLog(store: Store, at: string, jobs: () => Jobs | null): Pi
 /**
  * Event data for a catch that reports a caught error: `thrown: true` unless it is an error a host gives on purpose (down, refused,
  * gone, already answered, not ours), so that a programming error hiding behind a catch can be told from a host that did not answer
- * (the simulator's rule G4 reads it).
+ * (the simulator's rule G2 reads it).
  */
 export function thrownData(error: unknown): { thrown: true } | Record<string, never> {
   const host = error instanceof WriteLater || error instanceof WorkGone || error instanceof AlreadyAnswered || error instanceof BodyChanged || error instanceof NotScopeSoups || error instanceof TooLarge;

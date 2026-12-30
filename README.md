@@ -31,11 +31,10 @@ An Item is one piece of work: a title, a description, a state. This one is from 
 2. **Triage.** You move it to To do. A read-only session reads the Item and the code and reports: ready, size small, three files it expects to touch, and two questions (how to show a negative volume; round before or after picking the unit). Each question comes with options and a recommendation. It also proposes a clearer description, shown as a diff to accept, edit or reject.
 3. **Your turn.** The Item appears in the "Your turn" list at the top of the board. You answer; nothing else on the board waits for you.
 4. **In progress.** An implementor session works in its own git worktree, on the branch `scopesoup/L-1`, never in your checkout. Another Item that triage says will touch the same files waits until this one is done.
-5. **Decisions.** The implementor lists the cheap choices it made without asking ("exactly 1000 L stays in litres"), each with Accept or Overturn. An expensive or irreversible choice stops the session with a question instead.
-6. **The fence.** Before review, the real change is compared with triage's size and paths. Here it is 2 files and 20 lines, so it passes. A change far beyond the estimate stops and asks you whether to cut it back or go on.
-7. **In review.** A second session reads the change. Findings marked `must` go back to the implementor. Separate work the reviewer found becomes draft Items, which nobody starts until you approve them.
-8. **Merge queue.** Scope Soup merges the newest main into the change, runs your check command on that exact commit, and pushes it fast-forward only if the check passed.
-9. **Done.**
+5. **Decisions.** The implementor lists the cheap choices it made without asking ("exactly 1000 L stays in litres"), each with Accept or Overturn. They wait in Your turn while the work goes on. An expensive or irreversible choice stops the session with a question instead.
+6. **In review.** A second session reads the change. Findings marked `must` go back to the implementor. Separate work the reviewer found becomes draft Items, which nobody starts until you approve them.
+7. **Merge queue.** Scope Soup merges the newest main into the change, runs your check command on that exact commit, and pushes it fast-forward only if the check passed.
+8. **Done.**
 
 ![An Item page](docs/images/item.png)
 
@@ -138,8 +137,7 @@ Version 0.10. The core loop (triage, implement, review, merge queue on the meta 
 - [docs/FEATURES.md](docs/FEATURES.md): what it does and does not do, grouped by the problem it addresses.
 - [docs/ONBOARDING.md](docs/ONBOARDING.md): what the onboarding skill asks and does, joining a project, raising the level, and offboarding.
 - [docs/RUNNING.md](docs/RUNNING.md): install, upgrade, configuration keys, running, Item commands and releases.
-- [docs/RULES.md](docs/RULES.md): the rules that always hold, and the levels in full.
-- [docs/PEOPLE.md](docs/PEOPLE.md): people taking Items by hand: claiming, handing back, and the same road to main.
-- [docs/DESIGN.md](docs/DESIGN.md) and [docs/DECISIONS.md](docs/DECISIONS.md): how it is built, and the decisions behind it.
+- [docs/RULES.md](docs/RULES.md): what Scope Soup never does on its own, and the levels.
+- [docs/DESIGN.md](docs/DESIGN.md): how it is built, and [docs/META_BRANCH.md](docs/META_BRANCH.md): the format of the shared data. Why something is as it is: the issue or pull request that made it.
 
 MIT licence.

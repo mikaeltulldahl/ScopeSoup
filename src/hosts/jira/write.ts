@@ -185,7 +185,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     },
   }) : undefined;
 
-  /** Names the parent in the issue's record (decision 175), where Jira cannot keep it; null: none. Returns the id the record named before. */
+  /** Names the parent in the issue's record (#386), where Jira cannot keep it; null: none. Returns the id the record named before. */
   async function logParent(ref: Ref, parent: string | null): Promise<string | null> {
     if (recorded) return recorded.logLinks(ref, { parent });
     if (parent) throw new Error(`Scope Soup has no records here to keep the parent of ${ref.id} in`);
@@ -318,7 +318,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     const types = await client.get<{ statuses?: { name?: string }[] }[]>(`${api}/project/${encodeURIComponent(scope.project)}/statuses`);
     const names = new Set((types ?? []).flatMap((type) => type.statuses ?? []).map((status) => (status.name ?? "").toLowerCase()));
     if (!names.has(settings.transitions.backlog.toLowerCase())) {
-      throw new Error(`Jira project ${scope.project} has no status "${settings.transitions.backlog}", so a new Item could not wait in Backlog and agents would start it (decision 121). Add a Backlog status to the workflow, or name it in host.transitions.backlog.`);
+      throw new Error(`Jira project ${scope.project} has no status "${settings.transitions.backlog}", so a new Item could not wait in Backlog and agents would start it. Add a Backlog status to the workflow, or name it in host.transitions.backlog.`);
     }
     backlogStatusSeen = true;
   }
@@ -417,7 +417,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     },
 
     async createWork(input) {
-      // A new Item lands in Backlog (decision 121): without that status it would be startable at once, so the create is refused.
+      // A new Item lands in Backlog (#221): without that status it would be startable at once, so the create is refused.
       if ((input.state ?? "todo") === "todo" && (input.lane ?? "backlog") === "backlog") await checkBacklogStatus();
       const body = input.body ?? "";
       const markdown = input.verification !== undefined ? spliceBody(body, { verification: input.verification }) : body.trim();
@@ -465,7 +465,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       }
       if (!created?.key) throw new Error("Jira created the issue but did not describe it.");
       const work = workRef(scope, created.key);
-      // Jira cannot keep the parent: it goes in the record (decision 175).
+      // Jira cannot keep the parent: it goes in the record (#386).
       let logged = false;
       if (problem && input.parent) {
         try {
@@ -479,7 +479,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       if (assignee) await client.put(`${path(work)}/assignee`, deployment === "cloud" ? { accountId: assignee } : { name: assignee });
       if (input.blockedBy && input.blockedBy.length > 0) await setBlockers(work, input.blockedBy.filter((each) => each.host === scope.host), true);
       if (input.state && input.state !== "todo" && input.state !== "waiting") await transitionTo(work, input.state, input.state === "done" ? settings.resolutions.done : input.state === "abandoned" ? settings.resolutions.abandoned : undefined);
-      // New Items land in Backlog (decision 121), To do only when a person picked it: the workflow's first status may be either.
+      // New Items land in Backlog (#221), To do only when a person picked it: the workflow's first status may be either.
       // The project has the Backlog status (checked above); a transition the workflow does not offer from the first status is said.
       let laneProblem: string | undefined;
       if ((input.state ?? "todo") === "todo") {
@@ -543,7 +543,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         await put();
       } catch (error) {
         if (!patch.parent || !fields.parent || !(await cannotKeepParent(error, patch.parent))) throw error;
-        // Jira cannot keep this parent (decision 175): it goes in the record, and the one Jira has is taken away. The record first: while Jira
+        // Jira cannot keep this parent (#386): it goes in the record, and the one Jira has is taken away. The record first: while Jira
         // has a parent the record's is not shown, so a failure between the two leaves the old one.
         const had = await logParent(subject, patch.parent.id);
         parentOnJira = null;
@@ -568,7 +568,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       // A person's In progress on the board (the only state edit to doing) is marked in the record, so agents take it first; any later state
       // edit from here ends the mark. In progress set on Jira itself has no such line (`startedOutside`, #379).
       if (patch.state !== undefined && (patch.state === "doing" || state === "doing")) await recorded?.logLine(subject, { kind: "marked", fields: { state: patch.state } });
-      // Backlog and To do are two statuses of the To Do category (decision 121), moved to after the state.
+      // Backlog and To do are two statuses of the To Do category (#221), moved to after the state.
       if (patch.lane !== undefined && (patch.state ?? state) === "todo") {
         const now = patch.state !== undefined && patch.state !== state ? await issueOf(subject) : issue;
         const inBacklog = same(now.fields.status?.name ?? "", settings.transitions.backlog);

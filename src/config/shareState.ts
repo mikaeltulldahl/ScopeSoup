@@ -1,5 +1,5 @@
 // What the board shows of sharing the meta ref with the remote: kept in memory by main.ts, updated after each round (once a minute).
-// One small value is stored (decision 160): the first failed round since the last good one, so a restart keeps "since".
+// One small value is stored (#347): the first failed round since the last good one, so a restart keeps "since".
 
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";

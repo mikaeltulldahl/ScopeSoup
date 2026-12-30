@@ -1,11 +1,11 @@
-// A proposed restructuring (decision 179): a list of operations on Items. Each names the Item it changes: the one triage ran on, an
+// A proposed restructuring (#395): a list of operations on Items. Each names the Item it changes: the one triage ran on, an
 // existing one by its id, or a new one by the name its `create` gives it. The list says the structure wanted, not steps: Scope Soup orders
 // the writes itself. Text from an agent or a person: data.
 
 import type { KeptLinkType, Ref } from "./types.ts";
 import { plural } from "./plural.ts";
 
-/** The links an operation can add or remove, each from one side: `parent` (its parent is `to`), `blockedBy`, and the others of decision 168. */
+/** The links an operation can add or remove, each from one side: `parent` (its parent is `to`), `blockedBy`, and the others of #368. */
 export type OpLinkType = "parent" | "blockedBy" | KeptLinkType;
 
 /** A link type in words, between two Items: "A-3 child of A-1". */
@@ -43,7 +43,7 @@ export interface Restructuring extends ProposedRestructuring {
 }
 
 /**
- * What the `restructuring` lines of an Item's log, or of an issue's record, say of one restructuring (decision 183): the machine that
+ * What the `restructuring` lines of an Item's log, or of an issue's record, say of one restructuring (#418): the machine that
  * decides on it, or did last, and what was done when it wrote its last line.
  */
 export interface BegunRestructuring {

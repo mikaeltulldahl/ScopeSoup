@@ -399,7 +399,7 @@ test("host: mistakes are refused in words", () => {
   assert.match(bad({ ...base, host: { kind: "metaBranch", repo: "owner/name" } }), /unknown key "repo" for kind "metaBranch"/);
 });
 
-test("the waiting caps are 2 and 5 by default; the budgets are the machine's, no project setting (decision 213); the removed reserves are unknown keys", () => {
+test("the waiting caps are 2 and 5 by default; the budgets are the machine's, no project setting (#384); the removed reserves are unknown keys", () => {
   const own = { version: 4, project: "p", machineName: "laptop-a", repoPath: "/srv/clone" };
   const defaults = good(own).settings;
   assert.deepEqual([defaults.waitingCapTriage.value, defaults.waitingCapWork.value], [2, 5]);
@@ -556,16 +556,16 @@ test("review.shouldFindings: \"fix\" (the default) or \"draft\"; anything else i
   const base = { project: "synthetic", machineName: "laptop-a", repoPath: "/srv/clone", version: 4 };
   const read = (review: unknown) => validateConfig({ ...base, review }, "/srv/scopesoup");
   const fine = read({ shouldFindings: "draft" });
-  // The person's review keys of decision 212 are in the same object, with their defaults.
+  // The person's review keys of #462 are in the same object, with their defaults.
   assert.deepEqual(fine.ok ? fine.config.review : fine.errors, { shouldFindings: "draft", personReviews: "never", personPaths: [], personCriteria: "" });
   const none = validateConfig(base, "/srv/scopesoup");
   assert.equal(none.ok ? none.config.review : "refused", undefined);
   const wrong = read({ shouldFindings: "later", other: 1 });
-  // The known keys now name the person's review keys too (decision 212), and the review roles' (decision 216).
+  // The known keys now name the person's review keys too (#462), and the review roles' (#463).
   assert.deepEqual(wrong.ok ? [] : wrong.errors, ['review: unknown key "other". Known keys: shouldFindings, personReviews, personPaths, personCriteria, roles, roleMode.', 'review.shouldFindings must be one of "fix", "draft".']);
 });
 
-test("review.personReviews, personPaths and personCriteria (decision 212): defaults, a save of one key alone, and what is refused", () => {
+test("review.personReviews, personPaths and personCriteria (#462): defaults, a save of one key alone, and what is refused", () => {
   const base = { project: "synthetic", machineName: "laptop-a", repoPath: "/srv/clone", version: 4 };
   const read = (review: unknown) => validateConfig({ ...base, review }, "/srv/scopesoup");
   const alone = read({ personReviews: "criteria", personPaths: [" /src/billing/ "], personCriteria: " all production code " });
@@ -590,7 +590,7 @@ test("labels.aiGenerated: false (the default), true (\"ai-generated\") or a labe
   assert.deepEqual(unknown.ok ? [] : unknown.errors, ['labels: unknown key "other". Known keys: aiGenerated.']);
 });
 
-test("roles.implement.modelBySize names a model per triage size; only the implement role has it (decision 105)", () => {
+test("roles.implement.modelBySize names a model per triage size; only the implement role has it (#159)", () => {
   const core = { project: "p", machineName: "laptop-a", repoPath: "/srv/clone" };
   assert.equal(good(core).roles.implement.modelBySize, undefined);
   const config = good({ ...core, roles: { implement: { model: "sonnet", modelBySize: { small: "haiku", large: " opus " } } } });

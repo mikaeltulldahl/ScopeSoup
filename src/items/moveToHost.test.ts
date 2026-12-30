@@ -1,4 +1,4 @@
-// Which earlier issue a move takes as its own (decision 98, decision 173). All names are synthetic; GitHub is the fake one.
+// Which earlier issue a move takes as its own (#127, #339). All names are synthetic; GitHub is the fake one.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -41,7 +41,7 @@ describe("moveItems: the issue an earlier run made", () => {
   });
 });
 
-// --- relationships (decision 177) ---
+// --- relationships (#394) ---
 
 const meta = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: { host: "metaBranch", kind: "work", id }, title: `Item ${id}`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT, ...over });
 const m = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });

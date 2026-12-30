@@ -46,7 +46,7 @@ export interface MachineObs {
   blockers: Record<string, string[]>;
   /** The Items whose log this machine still owes lines, its outbox (written again by its ticks, #337 step 3). */
   owing: string[];
-  /** Items whose job here owes session or question lines not written yet: it keeps its claim for them (decision 163). */
+  /** Items whose job here owes session or question lines not written yet: it keeps its claim for them (#337). */
   owesJobLines: string[];
 }
 
@@ -299,7 +299,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M9",
-    why: "A wait for a person's answers belongs to no machine, and one machine goes on after the answer (#271): no machine holds a live claim on an Item while its job there only waits for a person's answers (its questions posted; not a person's review of the approved change, which keeps it as the hand-over does, decision 221), once it has ticked with the remote up since; and between one person's input on an Item (an answer, or a pick that changes its job, or a smaller size where it waited for a split, on any board) and the next, one machine only acts on it (starts a session, or writes a line of Scope Soup's to its log: a question, a revision, a merge, a close), unless that machine's claim ran out before the other's claim was written or it has no job on the Item any more (it let it go: blocked, dropped); a machine whose claim lapsed may still write up what it began under it.",
+    why: "A wait for a person's answers belongs to no machine, and one machine goes on after the answer (#271): no machine holds a live claim on an Item while its job there only waits for a person's answers (its questions posted; not a person's review of the approved change, which keeps it as the hand-over does, #482), once it has ticked with the remote up since; and between one person's input on an Item (an answer, or a pick that changes its job, or a smaller size where it waited for a split, on any board) and the next, one machine only acts on it (starts a session, or writes a line of Scope Soup's to its log: a question, a revision, a merge, a close), unless that machine's claim ran out before the other's claim was written or it has no job on the Item any more (it let it go: blocked, dropped); a machine whose claim lapsed may still write up what it began under it.",
     check(o, memo) {
       // 1. No claim on a wait for answers. The tick that parks lets the claim go; a tick that could not write (offline, or other
       // machines' pushes kept getting in first) leaves it to the next one, so a claim is wrong once the machine ticked online since.
@@ -312,7 +312,7 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = keepsOf(job);
-          // So does a job whose session or question lines are owed: they are written only under a claim written since (decision 163). Online,
+          // So does a job whose session or question lines are owed: they are written only under a claim written since (#337). Online,
           // the next tick's renewal writes that claim and the lines in the same tick, so at most 3 ticks online, as for an answered park
           // below (a tick whose swaps other machines' pushes got in ahead of leaves them to the next): a claim kept longer is kept for good.
           const owedFrom = (memo.owedFrom ??= {}) as Record<string, number>;
@@ -320,7 +320,7 @@ export const MULTI_RULES: MultiRule[] = [
           else delete owedFrom[id];
           const owes = owedFrom[id] !== undefined && m.onlineTicks <= owedFrom[id]! + 3;
           const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed || owes;
-          // A person's review of the approved change keeps the claim, as the hand-over it comes before does (decision 212, 221).
+          // A person's review of the approved change keeps the claim, as the hand-over it comes before does (#462, #482).
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
@@ -421,7 +421,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M10",
-    why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already, or a person abandoned the Item after it (closing ends what it owns, decision 5).",
+    why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already, or a person abandoned the Item after it (closing ends what it owns, #211).",
     check(o, memo) {
       const done = (memo.started ??= {}) as Record<string, number>;
       // The newest work on each Item branch while the meta remote reads the Item abandoned (a person's close; a session the close stops

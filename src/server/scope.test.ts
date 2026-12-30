@@ -146,7 +146,7 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
       assert.equal(set.status, 200, set.message);
       assert.equal(fake.comments.get("1"), undefined);
       assert.deepEqual(await scopeOf(b, "github:work:1"), { size: "small", paths: ["src/tides"], from: "person", by: "ines", canEdit: true });
-      // A closing word or a mention in a path stays as given, for the same-files wait and the fence.
+      // A closing word or a mention in a path stays as given, for the same-files wait.
       const awkward = ["src/resolve", "packages/@acme/ui", "src/core/fix.ts"];
       assert.equal((await post(b, { ref: "github:work:1", size: "small", paths: awkward })).status, 200);
       assert.deepEqual((await scopeOf(b, "github:work:1"))?.paths, awkward);

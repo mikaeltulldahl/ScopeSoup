@@ -100,7 +100,7 @@ The tests (`src/queue/pure.test.ts`) check the table above (optimal `n` within 1
 
 Open: whether to wait for a batch to fill. The rate `s` is the mapping's hit rate, which is a stand-in for how often the log names the culprit.
 
-Measured on the stand-in with real sessions (`docs/TRIALS.md`, 2026-11-24, #10), too few samples to set defaults from:
+Measured on the stand-in with real sessions (2026-11-24, #10), too few samples to set defaults from:
 
 | Value | Measured | Samples | Note |
 |---|---|---|---|

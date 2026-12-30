@@ -50,7 +50,7 @@ const isTick = (o: Observation): boolean => o.action.kind === "tick" || o.action
 const leavingQueue = (o: Observation, prev: Observation | undefined): boolean => o.action.kind !== "tick" || o.draining || !!prev?.draining || o.switches.mergeQueue === "stopped";
 const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.why === "rewrite" || w.why === "restructuring");
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
-/** The card gives the turn to a person for a rewrite another Item's triage proposed (decision 110), ahead of the job's own wait words. */
+/** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
   for (const each of list) {
@@ -70,6 +70,22 @@ function toRebuild(o: Observation, prev: Observation | undefined, memo: Record<s
   const claimedElsewhere = (holder: ItemObs["item"]["holder"]): boolean => !!holder?.actor.bot && holder.actor.id !== `scopesoup@${o.machine ?? "laptop-a"}` && (holder.until === undefined || Date.parse(holder.until) > Date.parse(o.at));
   if (isTick(o)) for (const i of o.items) if (i.job || !claimedElsewhere(i.item.holder)) delete rebuild[i.key];
   return rebuild;
+}
+
+/** An Item that following `edges` from it comes back to, if there is one. */
+function ringIn(edges: ReadonlyMap<string, readonly string[]>): string | undefined {
+  return [...edges.keys()].find((start) => {
+    const seen = new Set<string>();
+    const todo = [...edges.get(start)!];
+    while (todo.length > 0) {
+      const at = todo.pop()!;
+      if (at === start) return true;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      todo.push(...(edges.get(at) ?? []));
+    }
+    return false;
+  });
 }
 
 /** The action is a tick with a person acting at one of its awaits other than a session start (#451). */
@@ -214,6 +230,7 @@ export const RULES: Rule[] = [
           if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue && !owedToQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
+        if (o.listed?.includes(i.key) && lane !== "queued") return `${i.id} is listed as waiting in the merge queue, but its card is in ${lane} (#530)`;
         // An owed hand-over (no person's hold, no session) waits for the merge queue in its lane from level 4, where there is one, and
         // never there below it (#507).
         if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && !(rebuild[i.key] && !i.job)) {
@@ -229,22 +246,27 @@ export const RULES: Rule[] = [
         // that waits for an answer, its stage's.
         const behind = !!answered[i.key] && i.item.needsDecision === true && !!i.host && i.host.needsDecision !== true && lane === stageLane(i.item, i.job);
         // No job here, and another machine's Scope Soup asks a person about it (the multiplayer profile): a wait for answers belongs to no
-        // machine (decision 139) and comes before a blocker (decision 3), so the board keeps it in its stage's lane. The checker's W reads
+        // machine (#271) and comes before a blocker (#211), so the board keeps it in its stage's lane. The checker's W reads
         // only this machine's job, and has the blocker (#282). A job left here is out of date, and goes at the next tick (`othersAsk`, #390).
         const askedElsewhere = (!i.job || !isTick(o)) && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
           && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
-        // Blocked is for what a person moved to To do, or has begun: an Item in Backlog stays there, blocked or not (decision 121, #390).
+        // Blocked is for what a person moved to To do, or has begun: an Item in Backlog stays there, blocked or not (#221, #390).
         const heldIn = i.item.backlog && stageLane(i.item, i.job) === "backlog" ? "backlog" : "blocked";
         if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
-        if ((i.w.kind === "answered" || (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge")) && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (decision 2), but the card is in ${lane}`;
+        if ((i.w.kind === "answered" || (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge")) && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (#211), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
-        // The words of the cause (decision 3): the two timed waits have their own. Read after a tick: between ticks the card is the
+        // The words of the cause (#211): the two timed waits have their own. Read after a tick: between ticks the card is the
         // last tick's, while W reads git as it is now (a session's merge makes another Item no longer busy before any tick saw it, #238).
         // A push that keeps failing is said ahead of them, after a hold and a running session (#271): the step goes on meanwhile, and
         // only the push needs a person (#293).
         if (!isTick(o) || proposalTurn(card.reason) || card.waits === "a push that fails") return null;
+        // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine.
+        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level < 4) {
+          const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
+          if (says && !says.test(card.reason) && !/not pushed yet/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
+        }
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
         return null;
@@ -299,7 +321,7 @@ export const RULES: Rule[] = [
         if (personAsk && !asks(i.w) && open > 1) return `${i.id} has ${open} open question lines on the host, but W is ${wText(i.w)}, which asks one thing`;
         // A post that reached the host though its answer was lost shows there before the next tick finds it and stops posting (#452).
         if (open > 0 && !personAsk && i.w.kind !== "session" && i.w.kind !== "posting") return `${i.id} has ${open} open question line(s) on the host, but W is ${wText(i.w)}`;
-        // Questions this machine owes the log (its outbox, decision 163) are asked here, and reach the host once written, as a post tried
+        // Questions this machine owes the log (its outbox, #337) are asked here, and reach the host once written, as a post tried
         // again does.
         const owed = (i.item.openQuestions ?? []).some((q) => !q.proposal && q.by.agent && q.by.machine === o.machine && q.set === parkSet && !(i.host?.openQuestions ?? []).some((h) => h.set === q.set && h.question === q.question));
         if (i.w.kind === "person" && i.w.why === "answer" && i.w.n !== undefined && i.w.n > 0 && open === 0 && !parkedOf(i.job)?.retry && !owed) {
@@ -341,11 +363,11 @@ export const RULES: Rule[] = [
         if (actedOn(o, s.item) || (w.kind === "start" && ((w.cause === "switch" && prev.switches[s.role] !== "started" && switchedOn(o, prev, s.role)) || (w.cause === "level" && levelIn(o, prev) > prev.level)))) return null;
         // A session that ended is settled by the tick first, and what follows may start in the same tick.
         if (w.kind === "session" && w.settling) return null;
-        // A person's pick ended the running session (decision 104): once it is gone the picked step may start in the same tick.
+        // A person's pick ended the running session (#156): once it is gone the picked step may start in the same tick.
         if (w.kind === "session" && before.job?.pick?.ending) return null;
         // A blocker whose session the tick settled first may have closed in the same tick.
         if (w.kind === "blocker" && w.on.every((k) => { const b = o.items.find((each) => each.key === k); return !b || isClosed(b); })) return null;
-        // A triage whose Item's text changed under it is stopped and started again (decision 6).
+        // A triage whose Item's text changed under it is stopped and started again (#211).
         if (w.kind === "session" && w.role === "triage" && s.role === "triage") return null;
         if (w.kind === "start" && w.cause === "timer") return null;
         // A change that left the merge queue for a person's hold stays parked as queued until what the queue decided is applied; the tick
@@ -354,18 +376,18 @@ export const RULES: Rule[] = [
         // Multiplayer: closed as this store read it, and reopened on another machine; a write of this tick (a claim let go) read the
         // reopen from the remote, and the Item, open again, is triaged in the same tick (#290).
         if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && o.items.find((each) => each.key === s.item)?.item.state === "todo") return null;
-        // The pace line rises with the clock: another machine's clock step since this one's last step may have let it start (decision 133).
+        // The pace line rises with the clock: another machine's clock step since this one's last step may have let it start (#223).
         if (w.kind === "start" && w.cause === "pace") return null;
         // Another machine's claim as this store last read it: the start's claim reads the host, and won when that claim was let go
         // meanwhile (#243). The Item is this machine's now.
         if (w.kind === "start" && w.cause === "claim" && o.items.find((each) => each.key === s.item)?.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return null;
         // The tick settles finished sessions first, which can end a same-files wait within the same tick, or settle an answer that
-        // brings what waits for a person under the cap (decision 133).
+        // brings what waits for a person under the cap (#223).
         if (w.kind === "start" && (w.cause === "same-files" || w.cause === "cap")) return null;
         // Work on another machine was waited for by a job that the tick found out of date (that machine went on) and dropped: the Item
         // starts afresh at triage, which only reads (#344).
         if (w.kind === "start" && w.cause === "elsewhere" && s.role === "triage" && o.events.some((e) => e.subject === s.item && e.kind === "orchestrator.job_dropped")) return null;
-        // A re-triage may run at any moment on an Item that waits at implement (decision 9).
+        // A re-triage may run at any moment on an Item that waits at implement (#211).
         if (s.role === "triage" && w.kind === "start" && w.role === "implement" && switchedOn(o, prev, "triage")) return null;
         if (w.kind === "answered" || (w.kind === "person" && w.why !== "holds")) return null; // a pick or an answer may carry it on
         return `${s.role} started on ${before.id} while W was ${wText(w)}`;
@@ -374,7 +396,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "A5",
-    why: "What is said to have happened did happen: queued means the queue has it, handed over means the branch exists, Done means merged, closed by a person, or closed after its implementor committed nothing and a review approved that (decision 175).",
+    why: "What is said to have happened did happen: queued means the queue has it, handed over means the branch exists, Done means merged, closed by a person, or closed after its implementor committed nothing and a review approved that (#386).",
     check(o, prev) {
       return first(o.items, (i) => {
         // A change that left the queue for a person's hold, let go since: its job hands over no revision and goes back to review at the
@@ -406,7 +428,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "A7",
-    why: "Answered is over: once nothing a wait asked is open any more, the card and the page ask nothing of a person (but to mend a push that fails), and the first tick that starts so goes on from the answers, unless work only here waits to be pushed or the board that took a decision still carries it out (decision 197, #450).",
+    why: "Answered is over: once nothing a wait asked is open any more, the card and the page ask nothing of a person (but to mend a push that fails), and the first tick that starts so goes on from the answers, unless work only here waits to be pushed or the board that took a decision still carries it out (#447, #450).",
     check(o, prev) {
       return first(o.items, (i) => {
         if (i.w.kind !== "answered") return null;
@@ -433,7 +455,7 @@ export const RULES: Rule[] = [
       const lost = o.ledger.answers.find((a) => a.step > ((memo.lostAt as number | undefined) ?? -1) && !known.has(`${a.item}|${a.text}`));
       if (lost) return `the answer "${lost.text}" on ${lost.item.split(":").pop()} (step ${lost.step}) is not in the store's answers`;
       const given = new Map<string, number>();
-      // With several machines an answer given on another board is an answer here too (decision 131).
+      // With several machines an answer given on another board is an answer here too (#242).
       for (const a of [...o.ledger.answers, ...(o.answersElsewhere ?? [])]) given.set(`${a.item}|${a.text}`, (given.get(`${a.item}|${a.text}`) ?? 0) + 1);
       const had = new Map<string, number>();
       for (const a of o.answers) {
@@ -479,7 +501,7 @@ export const RULES: Rule[] = [
       memo.ticks = ticks;
       const readAt = (memo.readAt ??= {}) as Record<string, number>;
       // Per closed Item first read at a fetch (multiplayer, where a fetch is observed as a sync): closed there by a pick another machine's
-      // board asked for (decision 104), carried out at the fetch, or closed on another machine; no tick has withdrawn the questions yet.
+      // board asked for (#156), carried out at the fetch, or closed on another machine; no tick has withdrawn the questions yet.
       const atFetch = (memo.atFetch ??= {}) as Record<string, boolean>;
       for (const i of o.items) {
         if (!isClosed(i)) {
@@ -558,7 +580,7 @@ export const RULES: Rule[] = [
       // The session that last started on each input, and the step it started at: session ids start again with a new store.
       const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
       // The step each Item's job was last dropped at (a person's move, or out of date here: a person's restart that came after its owed
-      // session line drops the line and the job, decision 159), read from the events: the tick that drops it may rebuild it from the log
+      // session line drops the line and the job, #337), read from the events: the tick that drops it may rebuild it from the log
       // at once, so the step before never shows it gone (#282). Each drop excuses one repeat only.
       const drops = (memo.drops ??= {}) as Record<string, number>;
       for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject) drops[e.subject] = o.step;
@@ -575,7 +597,7 @@ export const RULES: Rule[] = [
         const droppedSince = before !== undefined && (drops[s.item] ?? -1) > before.step;
         const dropped = (prev !== undefined && prev.items.some((i) => i.key === s.item && (i.job === undefined || pickedFor(i.job, "todo") !== undefined || i.job.failures > 0))) || droppedSince;
         if (droppedSince) delete drops[s.item];
-        // A person who picks the step again (Review on a change reviewed before, decision 104) gives it new input: their ask (#268).
+        // A person who picks the step again (Review on a change reviewed before, #156) gives it new input: their ask (#268).
         const asked = prev?.items.find((i) => i.key === s.item)?.job;
         const picked = stepPicked(asked, s.role);
         if (before && beforeSettled && last?.settled && !dropped && !picked) return `a ${s.role} session started again on ${s.item.split(":").pop()} with the same input as session ${before.session}, after it succeeded`;
@@ -597,7 +619,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B9",
-    why: "No re-triage without new input: a triage Scope Soup takes again on its own (its triage_again event, before an Item starts or within the share) starts only after something it read changed since the triage before settled: the Item's text, a blocker or a linked Item closed, commits on main on the paths it named. Age alone is no input; a person's answer or Triage pick is theirs (#217, decision 9 of #211).",
+    why: "No re-triage without new input: a triage Scope Soup takes again on its own (its triage_again event, before an Item starts or within the share) starts only after something it read changed since the triage before settled: the Item's text, a blocker or a linked Item closed, commits on main on the paths it named. Age alone is no input; a person's answer or Triage pick is theirs (#217, #211).",
     check(o, prev, memo) {
       // What each triage read when it started; it becomes the Item's triage once its session settles (a failed or orphaned one does not).
       type Read = { text: string; blockers: string[]; open: string[]; main: string; paths: string[]; at: string };
@@ -669,13 +691,13 @@ export const RULES: Rule[] = [
         if (r.status !== 200 || !r.item) continue;
         const before = prev?.items.find((i) => i.id === r.item);
         if (r.path.startsWith("/api/answer") && before?.job && parkedOf(before.job)?.byStep && stepAt(before.job) === "implement") expect[before.key] = "implement";
-        // Merge queue (decision 104): the reviewed change goes to the queue; the next session, if any before that, is not a review.
+        // Merge queue (#156): the reviewed change goes to the queue; the next session, if any before that, is not a review.
         if (r.path === "/api/item/move" && r.body.to === "merge-queue" && before) expect[before.key] = "hand-over";
         if (before) asked.add(before.key);
       }
       // The hand-over happened (queued, merged, or it failed and waits for a person): the pick is carried out.
       for (const i of o.items) if (expect[i.key] === "hand-over" && i.job && ["queued", "merged", "parked"].includes(i.job.at.kind)) delete expect[i.key];
-      // So does a pick asked on another machine's board and carried out here (decision 104), read at a fetch. Not the event of this
+      // So does a pick asked on another machine's board and carried out here (#156), read at a fetch. Not the event of this
       // step's own pick, which is what is expected (#268: that event cleared it at once, so B8 checked no pick).
       for (const e of o.events) if (e.kind === "person.moved" && e.subject && !asked.has(e.subject)) delete expect[e.subject];
       // So do questions other Items' agents asked about it, written before the implementor resumed: once answered, it is triaged again
@@ -685,7 +707,7 @@ export const RULES: Rule[] = [
         const want = expect[s.item];
         if (!want) continue;
         delete expect[s.item];
-        // A Merge queue pick hands over only the revision the reviewer approved (decision 104): with the branch moved past it (a session
+        // A Merge queue pick hands over only the revision the reviewer approved (#156): with the branch moved past it (a session
         // the pick ended had committed), the change is reviewed first.
         const job = prevOf(prev, s.item)?.job;
         const head = job ? (prev?.git.branches.get(job.branch) ?? o.git.branches.get(job.branch)) : undefined;
@@ -758,7 +780,7 @@ export const RULES: Rule[] = [
   // --- C. Closed Items ---
   {
     id: "C1",
-    why: "An Item is closed only by a person's close of that Item (sent on its own page, decision 8), by its merge (#209, #183), or as done when its implementor committed nothing and a review approved that (decision 175).",
+    why: "An Item is closed only by a person's close of that Item (sent on its own page, #211), by its merge (#209, #183), or as done when its implementor committed nothing and a review approved that (#386).",
     check(o, prev, memo) {
       const answeredOn = (memo.answeredOn ??= {}) as Record<string, boolean>;
       for (const r of o.requests) if (r.status === 200 && r.item && /answer|rewrite|proposal/.test(r.path)) answeredOn[r.item] = true;
@@ -783,7 +805,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "C2",
-    why: "Merged is done, once: a merged change gets no new session and the Item is done within 2 ticks (#184), unless the implementor merged it against its instructions: then a person is asked to look at it, and closes it or answers (decision 108).",
+    why: "Merged is done, once: a merged change gets no new session and the Item is done within 2 ticks (#184), unless the implementor merged it against its instructions: then a person is asked to look at it, and closes it or answers (#169).",
     check(o, _prev, memo) {
       return first(o.items, (i) => {
         const head = i.job?.head;
@@ -798,12 +820,12 @@ export const RULES: Rule[] = [
   },
   {
     id: "C3",
-    why: "A closed Item leaves nothing behind within 2 ticks: no job, no open question but whether to delete its branch (#342), no live session (decision 5), no claim of Scope Soup's.",
+    why: "A closed Item leaves nothing behind within 2 ticks: no job, no open question but whether to delete its branch (#342), no live session (#211), no claim of Scope Soup's.",
     check(o, _prev, memo) {
       return first(o.items, (i) => {
         // An open question on an Item the host shows open again (reopened on another machine, not read here yet) is that Item's.
         const reopened = !!i.host && i.host.state !== "done" && i.host.state !== "abandoned";
-        // The question whether to delete an abandoned Item's branch is asked because it is abandoned (decision 162).
+        // The question whether to delete an abandoned Item's branch is asked because it is abandoned (#342).
         const asks = (i.host?.openQuestions ?? []).some((question) => branchAsked(question.question) === null || i.item.state !== "abandoned");
         const left = [i.job ? "a job" : "", asks && !reopened ? "an open question" : "", i.live.length > 0 ? "a live session" : "", i.item.holder?.actor.id === OWN ? "Scope Soup's claim" : ""].filter(Boolean);
         // A tick while the host does not answer cannot give the claim back: it does not count.
@@ -815,16 +837,10 @@ export const RULES: Rule[] = [
   // --- D. Limits ---
   {
     id: "D1",
-    why: "Live sessions never exceed maxParallelSessions as it was when the newest started.",
+    why: "Live sessions are counted and known: never more than maxParallelSessions as it was when the newest started, at most one per Item, and the job names it.",
     check(o) {
       const newest = o.started.at(-1);
-      return newest && o.liveCount > newest.limitAtStart ? `${o.liveCount} sessions live, over the limit of ${newest.limitAtStart}` : null;
-    },
-  },
-  {
-    id: "D2",
-    why: "At most one live session per Item, and the job names it.",
-    check(o) {
+      if (newest && o.liveCount > newest.limitAtStart) return `${o.liveCount} sessions live, over the limit of ${newest.limitAtStart}`;
       return first(o.items, (i) => {
         if (i.live.length > 1) return `${i.id} has ${i.live.length} live sessions`;
         if (i.live.length === 1 && sessionIdOf(i.job) && sessionIdOf(i.job) !== i.live[0]!.id) return `${i.id}'s job names session ${sessionIdOf(i.job)}, but ${i.live[0]!.id} runs`;
@@ -847,7 +863,7 @@ export const RULES: Rule[] = [
         // Busy before the tick and still busy after it: a session that ended in this tick and merged its change is over, and the start
         // that follows in the same tick is rightly let go.
         const busyIn = (i: ItemObs, git: Observation["git"]): boolean => !isClosed(i) && !!i.job && isBusy(i.job, !!i.job.head && git.contains(i.job.head, git.main) === true);
-        // One that waits on this Item through open blockers and children (decision 175) holds it back from nothing (#389): the two would wait on each other for good.
+        // One that waits on this Item through open blockers and children (#386) holds it back from nothing (#389): the two would wait on each other for good.
         const other = prev!.items.find((i) => i.key !== s.item && !waitsOnItem(prev!, i.key, s.item) && busyIn(i, prev!.git) && i.used.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
         return other ? `${before.id}'s implement started while ${other.id} is busy on the same paths` : null;
       });
@@ -855,7 +871,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "D4",
-    why: "No session of a role starts while its switch is not started or above the level, unless a person picked that step (decisions 104, 105).",
+    why: "No session of a role starts while its switch is not started or above the level, unless a person picked that step (#156, #159).",
     check(o, prev) {
       if (!prev) return null;
       const level: Record<string, number> = { triage: 1, implement: 2, review: 3 };
@@ -870,14 +886,20 @@ export const RULES: Rule[] = [
   },
   {
     id: "D5",
-    why: "No session starts while usage is inside the reserve.",
+    why: "Usage is paced (#223): no session starts once a window is at its budget; with sessions running none starts while a window is over its pace line even at the end of the longest session; with none running none starts while a window is over its line now and not fresh.",
     check(o, prev) {
-      return prev?.usageReserve && o.started.length > 0 ? `a ${o.started[0]!.role} session started while usage was in the reserve` : null;
+      if (prev?.usageReserve && o.started.length > 0) return `a ${o.started[0]!.role} session started while usage was in the reserve`;
+      if (!prev || !isTick(o) || o.started.length === 0) return null;
+      // Read at the tick's own time (its reading is not changed by the tick; with several machines the clock may have moved since this
+      // machine's step before), with what ran before it.
+      if (prev.liveCount === 0 && o.kickBlocked) return `${o.started.length} session(s) started with nothing running while a usage window was over its pace line and not fresh`;
+      if (prev.liveCount > 0 && o.overPace) return `${o.started.length} session(s) started while a usage window was over its pace line, with ${prev.liveCount} running before`;
+      return null;
     },
   },
   {
     id: "D9",
-    why: "Don't outrun the person (decision 133): no new triage starts while as many things wait for a person as the triage cap, no new work (a first implement step) while as many as the work cap; a person's pick is not held.",
+    why: "Don't outrun the person (#223): no new triage starts while as many things wait for a person as the triage cap, no new work (a first implement step) while as many as the work cap; a person's pick is not held.",
     check(o, prev) {
       if (!prev || !isTick(o)) return null;
       // What waited before the tick and after it: the tick settles first (an answer lowers it, a park raises it), so only a count that
@@ -895,18 +917,6 @@ export const RULES: Rule[] = [
         if (fresh && waiting >= prev.caps.work) return `new work started on ${s.item.split(":").pop()} while ${waiting} things waited for a person (the cap on new work is ${prev.caps.work})`;
         return null;
       });
-    },
-  },
-  {
-    id: "D10",
-    why: "Pace by the pace line (decision 133): with sessions running none starts while a window is over its line even at the end of the longest session; with none running none starts while a window is over its line now and not fresh, so one session at a time waits too.",
-    check(o, prev) {
-      if (!prev || !isTick(o) || o.started.length === 0) return null;
-      // Read at the tick's own time (its reading is not changed by the tick; with several machines the clock may have moved since this
-      // machine's step before), with what ran before it.
-      if (prev.liveCount === 0 && o.kickBlocked) return `${o.started.length} session(s) started with nothing running while a usage window was over its pace line and not fresh`;
-      if (prev.liveCount > 0 && o.overPace) return `${o.started.length} session(s) started while a usage window was over its pace line, with ${prev.liveCount} running before`;
-      return null;
     },
   },
   {
@@ -937,7 +947,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "D8",
-    why: "A session runs on the Item's newest work: a review reads a branch with commits over main, or, after its implementor said done and committed nothing, the empty branch, to check that nothing is left (decision 175).",
+    why: "A session runs on the Item's newest work: a review reads a branch with commits over main, or, after its implementor said done and committed nothing, the empty branch, to check that nothing is left (#386).",
     check(o) {
       return first(o.started, (s) => {
         if (s.role !== "review") return null;
@@ -951,7 +961,7 @@ export const RULES: Rule[] = [
   // --- E. The core rules ---
   {
     id: "E1",
-    why: "Nothing irreversible without a person: Items are only added by a person's request (or as an agent's drafts, which only a person's Approve makes work, decision 173), and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
+    why: "Nothing irreversible without a person: Items are only added by a person's request (or as an agent's drafts, which only a person's Approve makes work, #339), and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
     check(o, prev) {
       const drafted = prev ? o.items.filter((i) => i.item.proposedBy && !prev.items.some((each) => each.key === i.key)).length : 0;
       const made = o.requests.filter((r) => r.path === "/api/items" && r.status === 200).length + drafted + restructuredNow(o).filter((write) => !write.before).length;
@@ -989,7 +999,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "E4",
-    why: "Main moves only three ways: a session told to merge, the merge queue, or a person; a session that merged untold is escalated (decision 108).",
+    why: "Main moves only three ways: a session told to merge, the merge queue, or a person; a session that merged untold is escalated (#169).",
     check(o, _prev, memo) {
       // Escalated once is handled: what a person answers to the escalation is theirs to decide.
       const escalated = (memo.escalated ??= {}) as Record<string, true>;
@@ -1075,7 +1085,7 @@ export const RULES: Rule[] = [
       const switched = (r: { path: string }): boolean => !/^\/api\/(pause|resume|stop)$/.test(r.path) || JSON.stringify(o.switches) !== JSON.stringify(prev?.switches);
       // A request that changed nothing (a second claim of an Item one holds) writes nothing at all, rightly. The store's copy of other
       // Items, which the request's read of the host may bring in (a change another machine's line made), is not its writing.
-      // A Child link is written on the child, the other Item (decision 175): that Item's line names the person.
+      // A Child link is written on the child, the other Item (#386): that Item's line names the person.
       const childOf = (r: { body: Record<string, unknown> }): string[] => [r.body.add, r.body.remove].flatMap((each) => { const link = each as { type?: unknown; item?: unknown } | null | undefined; return link?.type === "child" && typeof link.item === "string" ? [link.item.split(":").pop()!.replace(/^#/, "")] : []; });
       const its = (r: { item?: string; body: Record<string, unknown> }) => o.events.filter((e) => !(r.item && e.subject && /^(work|change)\./.test(e.kind) && ![r.item, ...childOf(r)].some((id) => e.subject!.endsWith(`:${id}`))));
       // Inside a tick the tick's own events stand beside the request's: it wrote nothing when the Item's log has no new line of a person's.
@@ -1161,7 +1171,7 @@ export const RULES: Rule[] = [
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
         memo.dropped = prev.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key);
-        // A person's Triage pick runs on a blocked Item too (decision 104): its wait is never the blocker's, before a restart or after it.
+        // A person's Triage pick runs on a blocked Item too (#156): its wait is never the blocker's, before a restart or after it.
         memo.triagePicked = prev.items.filter((i) => pickedFor(i.job, "triage") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
         memo.picked = Object.fromEntries(prev.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)]));
@@ -1217,7 +1227,7 @@ export const RULES: Rule[] = [
         if (w.kind === "session" && picked && (i.w.kind === "start" || i.w.kind === "session") && i.w.role === picked) return null;
         // Closed on another machine while this one was down (read at the restart's fetch): the first tick lets the job go, restart or not.
         if (i.w.kind === "nothing" && (i.item.state === "done" || i.item.state === "abandoned")) return null;
-        // A blocker or child added while the session ran holds that same step now (decisions 130 and 175, #390), unless a person picked it.
+        // A blocker or child added while the session ran holds that same step now (#243, #386, #390), unless a person picked it.
         const heldStep = w.kind === "session" && i.w.kind === "blocker" && i.job !== undefined && stepAt(i.job) === w.role && !((memo.triagePicked as string[] | undefined) ?? []).includes(i.key);
         if (w.kind === "session") return (i.w.kind === "start" && i.w.role === w.role) || heldStep ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
         // A blocker or child that ended in this tick (its session was over before the restart, and the tick settled it) holds it no more.
@@ -1233,15 +1243,9 @@ export const RULES: Rule[] = [
   },
   {
     id: "G2",
-    why: "A failure in the middle of a tick loses nothing: the tick never throws, and the next one goes on.",
+    why: "No error is swallowed: the tick never throws, and what a catch took in a tick (the loop's tick_failed), a claim renewal or the merge queue was the host being down or refusing, not a move that threw.",
     check(o) {
-      return o.tickError ? `the tick threw: ${o.tickError.slice(0, 120)}` : null;
-    },
-  },
-  {
-    id: "G4",
-    why: "No move throws behind a catch: a thrown error in a tick (the loop's tick_failed), a claim renewal, or the merge queue is a bug; the host being down or refusing is not (those are typed host errors).",
-    check(o) {
+      if (o.tickError) return `the tick threw: ${o.tickError.slice(0, 120)}`;
       // The catches mark a caught error that is not a typed host error with `thrown: true` (`thrownData`, `src/orchestrator/context.ts`).
       for (const e of o.events) {
         const data = e.data as { reason?: unknown; thrown?: unknown };
@@ -1263,7 +1267,7 @@ export const RULES: Rule[] = [
   // --- H. Liveness ---
   {
     id: "H1",
-    why: "Everything ends: under Fair every Item is merged or closed by the end of the tail (decision 4).",
+    why: "Everything ends: under Fair every Item is merged or closed by the end of the tail (#211).",
     check(o) {
       if (!o.final || o.level < 2) return null;
       const stuck = o.items.find((i) => i.w.kind !== "nothing");
@@ -1272,21 +1276,13 @@ export const RULES: Rule[] = [
   },
   {
     id: "H2",
-    why: "No ring of waits: following blockers from any Item never comes back to it (decision 106).",
+    why: "No ring of waits: following blockers from any open Item never comes back to it, neither as W has them (a parent waits on its children too) nor as the host has the links (#168, #368).",
     check(o) {
-      const edges = new Map(o.items.filter((i) => !isClosed(i)).map((i) => [i.key, i.w.kind === "blocker" ? i.w.on : []]));
-      for (const start of edges.keys()) {
-        const seen = new Set<string>();
-        const todo = [...(edges.get(start) ?? [])];
-        while (todo.length > 0) {
-          const next = todo.pop()!;
-          if (next === start) return `${start.split(":").pop()} waits for itself through its blockers`;
-          if (seen.has(next)) continue;
-          seen.add(next);
-          todo.push(...(edges.get(next) ?? []));
-        }
-      }
-      return null;
+      const open = o.items.filter((i) => !isClosed(i));
+      const waiting = ringIn(new Map(open.map((i) => [i.id, i.w.kind === "blocker" ? i.w.on.map((key) => key.split(":").pop()!) : []])));
+      if (waiting) return `${waiting} waits for itself through its blockers`;
+      const linked = ringIn(new Map(open.map((i) => [i.id, (i.host ?? i.item).blockedBy.map((each) => each.id)])));
+      return linked ? `${linked} waits on itself through blockers` : null;
     },
   },
   {
@@ -1338,14 +1334,14 @@ export const RULES: Rule[] = [
       if (prev.remote.down || o.remote.down) return null;
       // Nor while other machines' pushes kept getting in first: a claim gives up after 5 refused swaps, and the next tick tries again.
       if (o.remote.retries - prev.remote.retries >= 5) return null;
-      // The pace held the next start (decision 133): the room was the window's, not the slot's. D10 checks the pace from outside.
+      // The pace held the next start (#223): the room was the window's, not the slot's. D5 checks the pace from outside.
       if (o.tick.paced) return null;
       // So did the usage check: at the budget, or one session at a time while every window of the last reading has reset (a day
       // passing in the fake world, #217): the room was the usage check's, not the slot's.
       if (o.tick.budgetHeld) return null;
       // Nobody holds the Item, and the last release its log folds was written on another machine (its Scope Soup or a person
       // there) at a time later than this machine's clock. The product is right: the fold orders by time, so this machine's claim, dated
-      // before that release, folds before it and does not take until its clock passes it (the claim's read-back says so, decision 130).
+      // before that release, folds before it and does not take until its clock passes it (the claim's read-back says so, #243).
       const releasedLater = (i: ItemObs): boolean => {
         const host = o.items.find((each) => each.key === i.key)?.host;
         const release = (host?.log ?? []).filter((line) => line.kind === "released").at(-1);
@@ -1357,7 +1353,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes (at once when a park waits for a person to mend it, decision 229; not a conflict an answer takes back to the implementor here, #490), and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed. And a wait a person answered on another machine's board goes on here within a few ticks that read it, once nothing here holds it back (#390).",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes (at once when a park waits for a person to mend it, #490; not a conflict an answer takes back to the implementor here), and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed. And a wait a person answered on another machine's board goes on here within a few ticks that read it, once nothing here holds it back (#390).",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
@@ -1417,7 +1413,7 @@ export const RULES: Rule[] = [
         if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
-        // No job goes with work only here (decision 139, #288): where claims are shared, a job the tick dropped whose branch is kept with
+        // No job goes with work only here (#271, #288): where claims are shared, a job the tick dropped whose branch is kept with
         // commits neither main nor its pushed branch has leaves that branch on the owed list. A person's abandon is excused.
         const gone = prevOf(prev, i.key)?.job;
         if (o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch)) return `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed`;
@@ -1433,7 +1429,7 @@ export const RULES: Rule[] = [
         if (failing && !isClosed(i)) {
           // Failing for 10 minutes: a person's turn on the board (unless a person holds it or a session runs, which come first). A park
           // whose push cannot go through by trying again waits for a person to mend it: their turn at once, no wait without someone asked
-          // to act (decision 229). Unless it is a conflict the park's answer takes back to the implementor here, who merges it (#490).
+          // to act (#490). Unless it is a conflict the park's answer takes back to the implementor here, who merges it (#490).
           const parked = parkedOf(i.job);
           const error = failing.lastError ?? "";
           const toImplementor = !!parked && error.startsWith(MERGE_CONFLICTS) && parked.retry !== "hand-over" && (resumesStep(i.job!) || parked.as === "needs-review");
@@ -1581,12 +1577,15 @@ export const RULES: Rule[] = [
     },
   },
   // --- J. Backlog and To do (#221) ---
-  // These turn on by themselves once the board has a To do lane in front of the agents' lanes (#221); until then they hold for nothing.
   {
     id: "J1",
-    why: "An agent never starts work on an Item in Backlog: agents start only from To do (#221). A person's Triage there is theirs: one triage runs, and the Item stays.",
+    why: "Agents start only from To do (#221): no session starts on an Item in Backlog, and Scope Soup never chooses to triage one there again (#217). A person's Triage there is theirs: one triage runs, and the Item stays.",
     check(o, prev) {
-      if (!todoLane(o) || !prev) return null;
+      if (!prev) return null;
+      for (const e of o.events) {
+        const before = e.kind === "orchestrator.triage_again" && e.subject ? prevOf(prev, e.subject) : undefined;
+        if (before && (before.card?.lane === "backlog" || before.item.backlog === true)) return `${before.id} is in Backlog and Scope Soup chose to triage it again`;
+      }
       return first(o.started, (s) => {
         const id = s.item.split(":").pop();
         // In Backlog before the step, or read in Backlog during it (a claim reads the Item from the host before the start, #243) with
@@ -1604,11 +1603,10 @@ export const RULES: Rule[] = [
     id: "J2",
     why: "Only a person moves an Item into To do (#221): the lane itself, or what puts work under way, which is never in Backlog (a claim, a hand-back, Implement anyway).",
     check(o, prev) {
-      const todo = todoLane(o);
-      if (!todo || !prev) return null;
+      if (!prev) return null;
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
-        if (i.card?.lane !== todo || before !== "backlog") return null;
+        if (i.card?.lane !== "todo" || before !== "backlog") return null;
         // Or a person moved its parent, and the answer says it came along (#362).
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
         const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
@@ -1624,26 +1622,13 @@ export const RULES: Rule[] = [
       const seen = (memo.seen ??= {}) as Record<string, true>;
       const before = { ...seen };
       for (const i of o.items) seen[i.key] = true;
-      const todo = todoLane(o);
-      if (!todo || !prev) return null;
+      if (!prev) return null;
       return first(o.items, (i) => {
-        if (before[i.key] || prevOf(prev, i.key) || i.card?.lane !== todo) return null;
+        if (before[i.key] || prevOf(prev, i.key) || i.card?.lane !== "todo") return null;
         const filed = o.requests.some((r) => r.status === 200 && r.path === "/api/items" && r.body.todo === true)
           // A new Item of a restructuring a person accepted, on any machine's board, lands where the Item they restructured is.
           || [...(o.ledger.restructured?.values() ?? [])].some((each) => each.writes.some((write) => write.id === i.id && !write.before));
         return filed ? null : `${i.id} is new and landed in To do`;
-      });
-    },
-  },
-  {
-    id: "J4",
-    why: "Backlog is never triaged again on its own: Scope Soup chooses no triage again (its triage_again event) for an Item in Backlog; a person's Triage there, or their answer, is theirs (#217, #221).",
-    check(o, prev) {
-      if (!todoLane(o) || !prev) return null;
-      return first(o.events.filter((e) => e.kind === "orchestrator.triage_again" && e.subject), (e) => {
-        const before = prevOf(prev, e.subject!);
-        const inBacklog = before?.card?.lane === "backlog" || before?.item.backlog === true;
-        return inBacklog ? `${before!.id} is in Backlog and Scope Soup chose to triage it again` : null;
       });
     },
   },
@@ -1679,7 +1664,7 @@ export const RULES: Rule[] = [
         }
         const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
           && !(child.item.holder && !child.item.holder.actor.bot)
-          // Behind a parent in Backlog: any idle child out of Backlog, one that waits in Blocked on blockers or children of its own too (decision 175).
+          // Behind a parent in Backlog: any idle child out of Backlog, one that waits in Blocked on blockers or children of its own too (#386).
           && (to === "todo" && child.card?.lane === "backlog" && child.w.kind !== "session" || to === "backlog" && !child.item.backlog && (child.card?.lane === "todo" || child.card?.lane === "blocked") && !child.job));
         return left ? `${parent.id} was moved to ${to} at step ${r.step}, and its open child ${left.id} stayed ${to === "backlog" ? "in To do" : "in Backlog"}` : null;
       });
@@ -1760,27 +1745,8 @@ export const RULES: Rule[] = [
     },
   },
   {
-    id: "K5",
-    why: "Blockers never make a ring: no open Item waits, through the open Items' blockers, on itself (decision 106, #368).",
-    check(o) {
-      const open = new Map(o.items.filter((i) => !isClosed(i)).map((i) => [i.id, (i.host ?? i.item).blockedBy.map((each) => each.id)]));
-      return first([...open.keys()], (start) => {
-        const seen = new Set<string>();
-        const queue = [...(open.get(start) ?? [])];
-        while (queue.length > 0) {
-          const at = queue.shift()!;
-          if (at === start) return `${start} waits on itself through blockers`;
-          if (seen.has(at) || !open.has(at)) continue;
-          seen.add(at);
-          queue.push(...open.get(at)!);
-        }
-        return null;
-      });
-    },
-  },
-  {
     id: "K6",
-    why: "A parent waits on its open children as on its blockers (decision 175): no session of its starts while a child of it is open, before and after the step; only a person's Triage pick runs anyway (decision 104). Its work starts like any Item's once they are done.",
+    why: "A parent waits on its open children as on its blockers (#386): no session of its starts while a child of it is open, before and after the step; only a person's Triage pick runs anyway (#156). Its work starts like any Item's once they are done.",
     check(o, prev) {
       if (!prev) return null;
       const openChild = (items: readonly ItemObs[], parent: string): string | undefined =>
@@ -1798,15 +1764,8 @@ export const RULES: Rule[] = [
     id: "K2",
     why: "No Item is ever its own parent or ancestor: a parent that would make a loop is refused before anything is written (#365).",
     check(o) {
-      const parents = new Map(o.items.map((i) => [i.id, (i.host ?? i.item).parent?.id]));
-      return first(o.items, (i) => {
-        const seen = new Set<string>([i.id]);
-        for (let at = parents.get(i.id); at !== undefined; at = parents.get(at)) {
-          if (seen.has(at)) return `${i.id} is in a loop of parents (${[...seen].join(" < ")} < ${at})`;
-          seen.add(at);
-        }
-        return null;
-      });
+      const loop = ringIn(new Map(o.items.map((i) => { const parent = (i.host ?? i.item).parent?.id; return [i.id, parent === undefined ? [] : [parent]]; })));
+      return loop ? `${loop} is in a loop of parents` : null;
     },
   },
   // --- L. A person's size and paths, and assigning (#369, #370) ---
@@ -1855,12 +1814,18 @@ export const RULES: Rule[] = [
       });
     },
   },
-  // --- N. Drafts agents propose (decision 173) ---
+  // --- N. Drafts agents propose (#339) ---
   {
     id: "N1",
-    why: "A draft Item an agent proposed never gets a session or an agent's claim until a person approves it, whatever lane a person moved it to (decision 173).",
-    check(o) {
-      return first(o.items, (i) => {
+    why: "A draft an agent proposed is no work until a person approves it (#339): it gets no session and no agent's claim, whatever lane it is in, and its mark goes only by an Approve the server accepted (or its close).",
+    check(o, _prev, memo) {
+      const approved = (memo.approved ??= {}) as Record<string, true>;
+      for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
+        // An Approve is the answer to the draft's question (`/api/answer` or `/api/answers`) the server accepted.
+        const said = r.path === "/api/answer" ? [r.body.answer] : r.path === "/api/answers" && Array.isArray(r.body.answers) ? (r.body.answers as { answer?: unknown }[]).map((each) => each?.answer) : [];
+        if (r.status === 200 && typeof r.body.ref === "string" && said.some((answer) => typeof answer === "string" && draftAction(answer) === "approve")) approved[r.body.ref] = true;
+      }
+      const worked = first(o.items, (i) => {
         if (!i.item.draft && !i.host?.draft) return null;
         if (i.live.length > 0) return `the draft ${i.id} has a ${i.live[0]!.role} session`;
         // The claim is read on the host, and so is the mark it is judged by: a draft approved and claimed on another machine's board is
@@ -1869,24 +1834,13 @@ export const RULES: Rule[] = [
         if (on.draft && on.holder?.actor.bot) return `the draft ${i.id} is claimed by ${on.holder.actor.name}`;
         return null;
       });
-    },
-  },
-  {
-    id: "N2",
-    why: "A draft becomes an Item (its mark gone while it is open) only by a person's Approve the server accepted: nothing makes it work before (decision 173; on GitHub or Jira, nothing is written there before).",
-    check(o, _prev, memo) {
-      const approved = (memo.approved ??= {}) as Record<string, true>;
-      for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
-        // An Approve is the answer to the draft's question (`/api/answer` or `/api/answers`) the server accepted.
-        const said = r.path === "/api/answer" ? [r.body.answer] : r.path === "/api/answers" && Array.isArray(r.body.answers) ? (r.body.answers as { answer?: unknown }[]).map((each) => each?.answer) : [];
-        if (r.status === 200 && typeof r.body.ref === "string" && said.some((answer) => typeof answer === "string" && draftAction(answer) === "approve")) approved[r.body.ref] = true;
-      }
+      if (worked) return worked;
       return first(o.items, (i) => (i.item.proposedBy && !i.item.draft && !isClosed(i) && !approved[i.key] ? `the draft ${i.id} is open and no draft any more, but no person approved it` : null));
     },
   },
   {
     id: "N3",
-    why: "The same draft (same source Item and text) is made once, however often agents propose it (decision 173).",
+    why: "The same draft (same source Item and text) is made once, however often agents propose it (#339).",
     check(o) {
       const seen = new Map<string, string>();
       return first(o.items, (i) => {
@@ -1899,7 +1853,7 @@ export const RULES: Rule[] = [
       });
     },
   },
-  // --- O. Restructurings a person accepted (decision 179) ---
+  // --- O. Restructurings a person accepted (#395) ---
   {
     id: "O1",
     why: "Each operation of an accepted restructuring happens exactly once, whatever broke halfway, and nothing else is written for it; an edit replaces only the text it was made on (#395), and is made again only over a person's newer text that someone chose to replace.",
@@ -1921,7 +1875,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "O2",
-    why: "A restructuring closes no Item with a session running on it, or with commits, here or pushed, that are not on main (#386, decision 179).",
+    why: "A restructuring closes no Item with a session running on it, or with commits, here or pushed, that are not on main (#386, #395).",
     check(o, prev) {
       for (const each of o.ledger.restructured?.values() ?? []) {
         if (each.step !== o.step) continue;
@@ -1973,7 +1927,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "R1",
-    why: "A person's review waits only on a change the agent reviewer approved, at the revision it approved (decision 212).",
+    why: "A person's review waits only on a change the agent reviewer approved, at the revision it approved (#462).",
     check(o) {
       return first(o.items, (i) => {
         if (parkedOf(i.job)?.as !== "needs-review" || isClosed(i)) return null;
@@ -1986,7 +1940,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "R2",
-    why: "Where a person reviews every approved change, the merge queue takes only a revision a person approved after the reviewer did: their Approve (on any board, or on the host), or their Merge queue pick (decision 212).",
+    why: "Where a person reviews every approved change, the merge queue takes only a revision a person approved after the reviewer did: their Approve (on any board, or on the host), or their Merge queue pick (#462).",
     check(o, prev, memo) {
       const approved = (memo.approved ??= {}) as Record<string, string[]>;
       const add = (key: string, sha: string): void => {
@@ -2002,7 +1956,7 @@ export const RULES: Rule[] = [
         const approves = r.path === "/api/answer" && parkedOf(before!.job)?.as === "needs-review" && picks(String(r.body.answer ?? ""), "Approve");
         if (approves || (r.path === "/api/item/move" && r.body.to === "merge-queue")) add(before!.key, head);
       }
-      // A person's Approve as the Item's shared record has it, given on any machine's board or on the host (decision 221): for the
+      // A person's Approve as the Item's shared record has it, given on any machine's board or on the host (#482): for the
       // revision of the newest review line before the person's review was asked.
       for (const i of o.items) {
         const reviewedBefore = (log: readonly LogRecord[], at: number): string | undefined => {
@@ -2236,7 +2190,7 @@ function keptLink(id: string, value: unknown): { from: string; type: string; to:
   const { type, item } = value as Record<string, unknown>;
   const to = typeof item === "string" ? item.split(":").pop()!.replace(/^#/, "") : "";
   if (typeof type !== "string" || !to) return null;
-  // Blocks is the other's Blocked by, and Child the other's Parent (decision 175).
+  // Blocks is the other's Blocked by, and Child the other's Parent (#386).
   return type === "blocks" ? { from: to, type: "blockedBy", to: id } : type === "child" ? { from: to, type: "parent", to: id } : { from: id, type, to };
 }
 
@@ -2308,7 +2262,7 @@ function linksAccepted(o: Observation, prev: Observation | undefined, memo: Reco
   return accepted;
 }
 
-/** What was written in this step for a restructuring a person accepted (decision 179). */
+/** What was written in this step for a restructuring a person accepted (#395). */
 function restructuredNow(o: Observation): Restructured["now"] {
   return [...(o.ledger.restructured?.values() ?? [])].flatMap((each) => (each.step === o.step ? each.now : []));
 }
@@ -2335,7 +2289,7 @@ function personIntoTodo(r: { path: string; body: Record<string, unknown> }): boo
 
 /** A person's Triage on the board: the move, or a pick with that step (asked of another machine: 202). */
 /**
- * The Item's newest settled review approved, after an implementor that said done and committed nothing (decision 175): Scope Soup may
+ * The Item's newest settled review approved, after an implementor that said done and committed nothing (#386): Scope Soup may
  * then close it as done without a person. Another machine's review counts too, and any such one: this machine may read its close after
  * the Item went on there.
  */
@@ -2354,11 +2308,6 @@ function personTriage(r: { path: string; status: number; body: Record<string, un
   if (r.path !== "/api/item/pick" || (r.status !== 200 && r.status !== 202)) return false;
   const steps = Array.isArray(r.body.steps) ? (r.body.steps as Record<string, unknown>[]) : [];
   return steps.some((step) => step.kind === "move" && step.to === "triage");
-}
-
-/** The To do lane's id, once the board has one (#221); undefined before. */
-function todoLane(o: Observation): string | undefined {
-  return o.lanes.find((lane) => lane === "todo" || lane === "to-do");
 }
 
 export const RULE_IDS = RULES.map((rule) => rule.id);

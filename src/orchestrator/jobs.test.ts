@@ -144,7 +144,7 @@ test("a triage answer with a field run into another string is recovered", () => 
   assert.equal(asTriage(value)?.notReadyReason, "Size is large");
 });
 
-test("a triage's rewrite that changes only whitespace, or only appends the Verification field again, is no change (decision 110)", () => {
+test("a triage's rewrite that changes only whitespace, or only appends the Verification field again, is no change (#171)", () => {
   assert.equal(sameText("One.\n\nTwo. ", "One. Two."), true);
   assert.equal(sameText("One.", "One!"), false);
   assert.equal(changedRewrite("One.\n\nTwo.\n", "One.\nTwo.", undefined), "");
@@ -377,7 +377,7 @@ test("an answer that goes on with the implementor here does not wait for a perso
   // A push that fails otherwise still holds back an Approve, which hands over before any claim.
   assert.equal(answerWaitsFor(review({ unpushed: { since: at, lastError: "no network" } })), "push");
 
-  // No wait without someone asked to act (decision 229): a park whose push a person must mend is their turn on the board at once; a
+  // No wait without someone asked to act (#490): a park whose push a person must mend is their turn on the board at once; a
   // conflict its answer takes to the implementor is not (its question is the turn); any other failure after 10 minutes.
   const soon = "2026-11-18T10:01:00.000Z";
   const late = "2026-11-18T10:11:00.000Z";

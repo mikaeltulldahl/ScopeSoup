@@ -482,7 +482,7 @@ async function notOwnLeftovers(deps: PoolDeps, workspace: string, holding: Holdi
 }
 
 /**
- * Decision 34: when an item's clone is freed, the uncommitted changes in the project's repository
+ * When an item's clone is freed, the uncommitted changes in the project's repository
  * there are discarded, so the clone can be handed out again. Only when every check of
  * `notOwnLeftovers` holds, both before anything is written and again just before the discard; else
  * nothing is touched, an event says why, and the clone is passed over as before until a person

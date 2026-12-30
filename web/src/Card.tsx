@@ -80,7 +80,7 @@ export function VoteButtons({ itemKey, off, small = false, board = false }: { it
 }
 
 /**
- * Triage now on a Backlog card (decision 120, #321): one triage, for its questions and a size, while the Item stays in Backlog.
+ * Triage now on a Backlog card (#211, #321): one triage, for its questions and a size, while the Item stays in Backlog.
  * It waits 5 s with Undo like the board's other picks, and reads "Triage asked" from the press on, unless it is undone or the
  * server refuses it (the toast then says why: the Item is held, a triage runs already). The board says so too while the ask waits
  * (`asked`, from the store, so a reload or a restart shows it), with why it has not started (`waits`). Pressed then, it takes the
@@ -136,6 +136,7 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
   const quiet = card.tone !== "done" && card.tone !== "moving" && !card.session && card.since !== undefined && now - Date.parse(card.since) > QUIET_MS;
   const viewer = usePerson();
   const text = cardText(card, viewer);
+  const decisions = card.openDecisions ? `${card.openDecisions} ${card.openDecisions === 1 ? "decision" : "decisions"} to look at` : "";
   return (
     // In a lane (not Your turn) the card can be moved (#222): the board finds it by `data-card` and drags it with pointer events.
     <a class={`card tone-${card.tone}${card.draft ? " is-draft" : ""}`} href={itemHref(card.key)} {...(showLane ? {} : { "data-card": card.key, draggable: false, "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight" })}>
@@ -154,7 +155,8 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
       <div class="tags">
         {actorWords(card) && !(showLane && yoursAnyway(card)) && <span class={`tag ${actorClass(card)}`}>{actorWords(card)}</span>}
         {showLane && <span class="tag">{card.lane ? laneLabel(card.lane) : words().abandoned}</span>}
-        {card.openDecisions && <span class="tag tag-decisions">{card.openDecisions} {card.openDecisions === 1 ? "decision" : "decisions"} to look at</span>}
+        {/* Not twice: in Your turn it is what the card waits for. */}
+        {decisions && decisions !== card.waits && <span class="tag tag-decisions">{decisions}</span>}
         {unsent && <span class="tag">{unsent}</span>}
         {card.session && sessionShown(card.session) && <SessionChip session={card.session} />}
         {running && theme.sessionBadge && <span class="tag tag-flair">{fill(theme.sessionBadge, { n: card.session!.attempt })}</span>}

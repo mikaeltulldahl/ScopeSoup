@@ -1,4 +1,4 @@
-// The Usage page, from /api/usage. For the account (decision 215): how full each usage window is now (a bar by project, with the
+// The Usage page, from /api/usage. For the account (#384): how full each usage window is now (a bar by project, with the
 // forecast and the draggable budget marker), a line plot per window of how full it got over the span by project, and who used how
 // much. Then this project's part: what runs now, "N of M at once", and its use by role. Inline SVG and CSS only; the maths (plot
 // points, forecast line, ticks, stacking) is in src/core/usage.ts.
@@ -155,7 +155,7 @@ function Legend({ parts }: { parts: Part[] }) {
 
 const ROLE_WORDS = { triage: "triage", implement: "implementing", review: "review" } as const;
 
-/** What runs now by role, the cap in use and why, and why new starts wait (decision 133), as the last tick left it. */
+/** What runs now by role, the cap in use and why, and why new starts wait (#223), as the last tick left it. */
 function PacingNow({ pacing }: { pacing: PacingView }) {
   const running = (Object.keys(ROLE_WORDS) as (keyof typeof ROLE_WORDS)[]).filter((role) => pacing.running[role] > 0).map((role) => `${pacing.running[role]} ${ROLE_WORDS[role]}`);
   const total = pacing.running.triage + pacing.running.implement + pacing.running.review;
@@ -215,7 +215,7 @@ function canDrag(view: ConfigView | null): boolean {
 /** The budget being dragged (or saved and not yet reloaded), and for which window. */
 interface Picked {
   kind: UsagePageWindow["kind"];
-  /** The budget, or `null` for no cap (decision 226). */
+  /** The budget, or `null` for no cap. */
   value: number | null;
   /** The pointer still holds the marker; a reload of the page's data then leaves it alone. */
   dragging: boolean;
@@ -252,7 +252,7 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
   const draggable = canDrag(saver.view);
   const pickedHere = picked?.kind === window.kind ? picked : null;
   // While the marker is dragged (or its saving is on its way) it shows the picked budget. The bar is the window, 0 to 100 %: a budget
-  // above 100 % sits at its end (the arrow keys reach it). With no cap (decision 226) the marker sits at the far end and reads "No cap";
+  // above 100 % sits at its end (the arrow keys reach it). With no cap the marker sits at the far end and reads "No cap";
   // dragging it to the far end sets no cap, and dragging it back down sets a budget again.
   const shown = pickedHere ? pickedHere.value : window.budget;
   const noCap = shown === null;
@@ -281,7 +281,7 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
   const drop = (event: PointerEvent) => {
     (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
     const name = BUDGET_SETTING[window.kind];
-    // The budgets are the machine's (decision 213): the configuration view carries them beside the project's settings.
+    // The budgets are the machine's (#384): the configuration view carries them beside the project's settings.
     const saved = saver.view?.present ? saver.view.budgets?.[window.kind] : undefined;
     if (!pickedHere || pickedHere.value === saved) return pick(null);
     const value = pickedHere.value;
@@ -413,7 +413,7 @@ function Plot({ window, parts, from, to }: { window: UsagePageWindow; parts: Par
   const bands = stackPlot(plot.points, parts.map((part) => part.key));
   const first = plot.firstAt ? Math.max(from, Date.parse(plot.firstAt)) : to;
   const budget = window.budget;
-  // The stop at the budget, drawn while it is under a full window; none with no cap (decision 226).
+  // The stop at the budget, drawn while it is under a full window; none with no cap.
   const limit = budget === undefined || budget === null || budget >= 1 ? undefined : budget;
   const ticks = width > 0 ? timeTicks(from, end, Math.max(2, Math.floor(inner / 72)), (ms) => -new Date(ms).getTimezoneOffset() * 60_000) : [];
   const total = (index: number) => bands.at(-1)?.hi[index] ?? 0;
@@ -546,7 +546,7 @@ function Plot({ window, parts, from, to }: { window: UsagePageWindow; parts: Par
 function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; view: UsageView; parts: Part[] }) {
   const shares = byProject(window.shares);
   const counts = byProject(window.sessions);
-  // Every part with any use: a haiku session beside a person's own opus sessions can get well under 0.1 % (decision 228).
+  // Every part with any use: a haiku session beside a person's own opus sessions can get well under 0.1 %.
   const rows = all.filter((part) => part.key !== "earlier" && (shares[part.key] ?? 0) > 0);
   const methods = (Object.keys(METHOD) as (keyof typeof METHOD)[]).filter((method) => window.methods[method] > 0);
   const parts = usageParts({ ...window, shares }, rows.map((part) => part.key));
@@ -612,7 +612,7 @@ function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; vi
   );
 }
 
-/** This project's part (decision 215): what runs now and "N of M at once", and its use in the span by role, of each window. */
+/** This project's part (#384): what runs now and "N of M at once", and its use in the span by role, of each window. */
 function OwnPart({ view, saver }: { view: UsageView; saver: Saver }) {
   const several = view.windows.some((window) => usageParts(window, OWN_ROLES).several);
   const used = OWN_ROLES.filter((role) => view.windows.some((window) => window.shares[role] > 0));

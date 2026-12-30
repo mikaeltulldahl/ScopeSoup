@@ -26,7 +26,7 @@ import { realGit } from "./process.ts";
 import { triagedNow, triagedText, triagingOn, staleWithoutGit, usablePaths } from "./recheck.ts";
 import { sessionResultKey } from "./runner.ts";
 import { tick } from "./tick.ts";
-import { changedPaths, changeStat, commitsTouching } from "./worktree.ts";
+import { changedPaths, commitsTouching } from "./worktree.ts";
 import { withoutTriageKeys } from "../server/triage.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 
@@ -434,31 +434,7 @@ test("commitsTouching lists the commits since a commit that touch the paths, new
   }
 });
 
-test("changeStat: each path the branch changes against where it left main, with its added and removed lines", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "scopesoup-fence-"));
-  try {
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8" }).trim();
-    git("init", "-q", "-b", "main");
-    writeFileSync(join(dir, "a.txt"), "1\n2\n3\n");
-    git("add", ".");
-    git("commit", "-q", "-m", "start");
-    git("checkout", "-q", "-b", "scopesoup/1");
-    writeFileSync(join(dir, "a.txt"), "1\ntwo\n3\n4\n");
-    writeFileSync(join(dir, "b c.txt"), "x\n");
-    git("add", ".");
-    git("commit", "-q", "-m", "work");
-    git("checkout", "-q", "main");
-    writeFileSync(join(dir, "main.txt"), "on main since\n");
-    git("add", ".");
-    git("commit", "-q", "-m", "main moves on");
-    const stat = await changeStat(realGit, dir, "main", "origin", "scopesoup/1");
-    assert.deepEqual(stat.sort((a, b) => a.path.localeCompare(b.path)), [{ path: "a.txt", lines: 3 }, { path: "b c.txt", lines: 1 }]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-  }
-});
-
-test("changedPaths: a moved file counts at both paths, and a name with letters outside ASCII is read as it is (decision 212)", async () => {
+test("changedPaths: a moved file counts at both paths, and a name with letters outside ASCII is read as it is (#462)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-paths-"));
   try {
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8" }).trim();

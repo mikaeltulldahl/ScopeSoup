@@ -9,7 +9,6 @@ Atlassian pages used:
 - Entity properties: https://developer.atlassian.com/cloud/jira/platform/jira-entity-properties/
 - API tokens (Cloud): https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/
 - Personal access tokens (Data Center): https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html
-- The earlier, shorter Jira section of `docs/research/host-apis.md` (section 4).
 
 ## Summary
 
@@ -25,7 +24,7 @@ Capabilities: `work` and `write`. Not `changes`, `ci`, `runners`, `batches`, `tu
 
 | Port call | Jira call |
 |---|---|
-| `listWork(since)` | `POST /rest/api/3/search/jql` with JQL `project = KEY AND updated >= "<cursor>" ORDER BY updated`, token pagination (`nextPageToken`) [known; the old `/search` was removed on Cloud, see host-apis.md]. |
+| `listWork(since)` | `POST /rest/api/3/search/jql` with JQL `project = KEY AND updated >= "<cursor>" ORDER BY updated`, token pagination (`nextPageToken`) [known; the old `/search` was removed on Cloud, see ]. |
 | `getWork(ref)` | `GET /rest/api/3/issue/{key}?fields=...&expand=renderedFields` (not needed) and `GET /issue/{key}/comment` (paged). A moved issue still answers on its old key [known]; a deleted one is 404, which maps to `WorkGone`. |
 | `labels()` | `GET /rest/api/3/label` lists all label names on the site [known]. Jira labels have no description and no per-project list. |
 | `whoami()` | `GET /rest/api/3/myself` (Cloud: `accountId`, `displayName`; Data Center: `name`, `key`). |
@@ -58,7 +57,7 @@ Deletions are not in the change feed. A cheap key listing (`fields=key` only, JQ
 |---|---|
 | `createWork` | `POST /rest/api/3/issue` with `project.key`, `issuetype`, `summary`, `description`, `labels`, `priority`, `parent` [known]. Needs an issue type from the config. A project whose create screen has other required fields refuses it (risk 2). |
 | `editWork` (title, body, labels, priority, verification) | `PUT /rest/api/3/issue/{key}` with `fields` and, for labels, `update.labels: [{add}, {remove}]`, which never replaces the set [known]. Description: read, splice the Verification section, write whole (no `If-Match`; same race as GitHub, section 4 of github-mapping.md). |
-| `editWork` state | `GET /issue/{key}/transitions`, then `POST /issue/{key}/transitions {transition:{id}}` [docs via host-apis.md]. Only moves the workflow allows from here, and a screen may demand a field (resolution). Config names the transition to use per target. |
+| `editWork` state | `GET /issue/{key}/transitions`, then `POST /issue/{key}/transitions {transition:{id}}` [docs]. Only moves the workflow allows from here, and a screen may demand a field (resolution). Config names the transition to use per target. |
 | `editWork` parent | `PUT` with `fields.parent`; `linkChild` is then a field write, not a separate call. Hierarchy rules apply (section 2). |
 | `addBlockers` | `POST /rest/api/3/issueLink {type:{name:"Blocks"}, inwardIssue:{key: blocked}, outwardIssue:{key: blocker}}`; remove with `DELETE /issueLink/{id}` [known]. Check the direction against a fixture. |
 | `setAssignees` | `PUT /issue/{key}/assignee {accountId}` [known]. |
@@ -147,7 +146,7 @@ What the person sets:
 
 **Rate limits**: since 2026-03-02 Atlassian enforces points-based hourly quotas, but the page says "API token based traffic is not affected" and stays under burst limits (100 per second for GET and POST per tenant and endpoint) [docs]. Per-issue write limits (20 per 2 s, 100 per 30 s) are listed on the same page [docs]; one Item cycle writes about 12 times, so they hold. On a 429, honour `Retry-After`, read `RateLimit-Reason`, back off with jitter, at most four tries [docs]. Map it to `WriteLater` ([ours]). A poll every 30 to 60 s is far below any limit.
 
-**Webhooks**: admin webhooks need Jira admin and a public HTTPS URL; dynamic webhooks are for Forge, Connect or OAuth apps and expire in 30 days (host-apis.md, section 4). Scope Soup listens on localhost only ([ours] decision 42). So: poll. `watch` is not implemented.
+**Webhooks**: admin webhooks need Jira admin and a public HTTPS URL; dynamic webhooks are for Forge, Connect or OAuth apps and expire in 30 days (section 4). Scope Soup listens on localhost only ([ours]). So: poll. `watch` is not implemented.
 
 **Trust**: every comment's author is `author.accountId` (Cloud). `whoami` gives the token's own. A Jira admin can edit any comment; same as GitHub.
 
@@ -159,14 +158,14 @@ Jira has no pull requests and no merge. Scope Soup's `changes`, `ci`, merge queu
 2. **Linking an Item to its branch and change.** Without any Jira app:
    - the branch is `scopesoup/KEY-12`, so the key is in the name and any Jira app that watches the code host would link it;
    - Scope Soup posts a comment on the issue with the change's URL, and can add a Web Link: `POST /rest/api/3/issue/{key}/remotelink {object:{url, title}}` [known]. It shows under "Web links" on the issue. No app, no admin.
-   - Jira's Development panel (branches, commits, pull requests) is filled by an installed app ("GitHub for Jira", Bitbucket). Installing it needs a Jira admin. Reading the panel through REST is only the internal `dev-status` endpoint, undocumented and unreliable with tokens (host-apis.md, section 4). Do not depend on it.
+   - Jira's Development panel (branches, commits, pull requests) is filled by an installed app ("GitHub for Jira", Bitbucket). Installing it needs a Jira admin. Reading the panel through REST is only the internal `dev-status` endpoint, undocumented and unreliable with tokens (section 4). Do not depend on it.
    - Closing: the merged comment plus the done transition, as `closeWork` does on GitHub. Closing keywords in the change's description do nothing in Jira without the app's automation, and Scope Soup does not rely on them.
 
 ## 6. Testing
 
 No real Jira in tests ([ours] CLAUDE.md). The GitHub host has `fakeIssues.ts`, `fakeFetch.ts` and `fixtures.ts` to copy in shape.
 
-- **A fake Jira** (`fakeJira.ts`): an in-memory site behind a `FetchLike`. It refuses what Jira refuses ([ours] DESIGN.md: "a fake refuses what the real port refuses"):
+- **A fake Jira** (`fakeJira.ts`): an in-memory site behind a `FetchLike`. It refuses what Jira refuses ([ours]):
   - workflow: only the transitions allowed from the current status; a done transition without a resolution fails when the screen demands it;
   - hierarchy: a Story under a Story is refused; a Sub-task needs a parent;
   - labels with spaces;
@@ -179,52 +178,4 @@ No real Jira in tests ([ours] CLAUDE.md). The GitHub host has `fakeIssues.ts`, `
 - **Recorded fixtures with synthetic data.** Hand-written from the documented response shapes first (JSON files of issue, comment, search page, transitions, link, error answers, ADF samples). Then, once a person owns a throwaway Jira Cloud site with made-up issues (the free plan is enough [known]), record real answers, replace the account ids, emails and site name with `example.atlassian.net` placeholders, and commit those. A test checks that no fixture holds a real-looking email, a token or a host other than `example.atlassian.net`.
 - **Converter tests**: Markdown to ADF to Markdown round trips on the subset; ADF samples with panels, mentions and media to the documented loss; the splice of the Verification section leaves other nodes byte-equal; random inputs as the other formats do.
 - **Contract tests**: the same sequences that the GitHub adapter tests run (ask, answer, draft, claim race by lowest comment id, close) run against the Jira host and its fake, so both hosts keep to the port.
-- **A trial** in `docs/TRIALS.md` on a person's own throwaway site, with the smallest model, writes off.
-
-## 7. Effort, risks, first slice
-
-Sizes: small is a day or less of an implementor, medium a few days, large a week or more. The GitHub host is about 4,500 lines with tests for comparison [ours].
-
-| Part | Size | Notes |
-|---|---|---|
-| A. HTTP client: auth, retries, 429, paging, error classes | small | Copy `client.ts` in shape. |
-| B. Config, env var, `whoami`, setup and onboarding text, offboarding manifest | small to medium | New `kind`; places that name `github` need a look. |
-| C. ADF and Markdown subset converter, both ways, with the splice | medium | The riskiest unit; pure, easy to test. |
-| D. Read mapping: list with cursor and overlap, key listing for removals, get, state, priority, parent, links, comments, properties, `WorkItem` | medium | |
-| E. Fake Jira and fixtures | medium | Needed before any write. |
-| F. Writes: create, edit, labels, assignee, links, parent, transitions | medium | Transitions and create screens are where real sites differ. |
-| G. Scope Soup conventions on Jira: questions, answers, drafts, claims, log, assumptions, merged, with properties | large | `conventions.ts` is 850 lines and GitHub-shaped (a line marker). Split the shared logic (numbering, trust, `Qn`/`An` parsing) from the encoding, so both hosts use it. Worth doing once. |
-| H. Mixed hosts: Jira for Items, git host for changes, in config and core | medium | Unknown size until the config code is read for it; may be larger. |
-| I. Data Center: API v2, PAT, wiki markup, offset paging, user names | medium | After Cloud. |
-| J. Import and "moved to Scope Soup" for a Jira project | medium | Optional, later. |
-
-Total for a Cloud host with writes and mixed hosts: roughly large, about 3 to 4 weeks of implementor time in parts, one part at a time.
-
-### Risks
-
-1. ADF edits flatten what people wrote (section 3). Mitigation: tree splice, refuse on unknown nodes.
-2. Create and transition screens with required fields. A real project can refuse every create. Mitigation: read `createmeta` and the transition's `fields` once and say "this project requires X" instead of failing blind. Needs a real site to learn.
-3. Workflows differ per project. Done may need a resolution; "won't do" may not exist. Config names them; a wrong name fails loudly.
-4. Comment length. About 32,767 characters on Cloud [known] against Scope Soup's 60,000. `COMMENT_LIMIT` becomes a property of the host; drafts and splits over the limit stay on the board, as GitHub's do over 60,000.
-5. Properties are a second write, and a person with edit rights can change them. Same trust rule as a GitHub marker edit; plan for a comment whose property is missing.
-6. No conditional requests: each poll is paid. Fine at one project; check on a project with ten thousand issues.
-7. Hierarchy rules of the project type break splits (a Story under a Story).
-8. Token expiry (at most one year [docs]) and scoped-token URLs.
-9. Atlassian changes the API often (the search endpoint was replaced; rate limits changed in 2026 [docs]). The fake and fixtures need a date and a note of the API version.
-10. Mixed hosts touch config, the core and the board in many places (part H).
-
-### Recommended first slice
-
-A **read-only Jira Cloud host**: parts A, B, C (read direction only, plus the splice later), D and E (the fake and hand-written fixtures). The board lists a Jira project's issues with state, priority, parent, blockers and comments, and Scope Soup's questions and answers are shown when present. No writes, so nothing irreversible and no screen or workflow problems. It proves the cursor, key handling, mapping and fixtures. Second slice: writes without Scope Soup's conventions (F: edit, labels, comment, close). Third: conventions (G) and mixed hosts (H). Then Data Center.
-
-## 8. Open questions for the owner
-
-1. **Cloud, Data Center, or both?** Options: (a) Cloud first, Data Center later; (b) both together; (c) Data Center only. Recommend (a): Cloud is the one a single person can get for free, and the two differ in auth, text format, paging and user ids.
-2. **Where do Jira's Items' changes live?** Options: (a) Jira for Items, GitHub (or another git host) for changes and CI, combined in the config; (b) Jira with the meta branch for changes and no code host; (c) Jira only for Items and the code reviewed on the board without a host. Recommend (a), since the rest of the program already assumes pull requests on a host. It costs part H.
-3. **How are Scope Soup's hidden markers stored?** Options: (a) comment properties plus a short visible first line; (b) a visible tag in the text only; (c) issue properties only. Recommend (a).
-4. **Is the log a visible comment (edited in place) or a hidden issue property?** Options: (a) comment, as on GitHub, if an edit sends no notification; (b) issue property, silent but invisible; (c) both. Recommend (b) for the first version and a visible summary line later; check the notification point first.
-5. **Do you have, or will you make, a throwaway Jira Cloud site for recording fixtures and a trial?** Options: (a) yes, with made-up issues and a free plan; (b) no, hand-write fixtures from the docs only. Recommend (a); (b) works for the read-only slice but not for writes (create screens, transitions).
-6. **Should one config name the status transitions and the priority map, or should Scope Soup guess them?** Options: (a) config with Jira's default names as defaults; (b) guess from the workflow (`statusCategory`). Recommend (a) for writes; reads use `statusCategory` anyway.
-7. **Should a split's children be Sub-tasks, or issues of a child type under an Epic?** Options: (a) Sub-tasks, always; (b) a configured child type; (c) refuse a split on Jira. Recommend (b), default Sub-task.
-8. **Is one Jira project per Scope Soup project enough?** Options: (a) one project key; (b) a JQL filter in config. Recommend (a) first; (b) later if asked.
-9. **Edits to descriptions with nodes Scope Soup cannot write (panels, mentions): refuse, splice, or flatten?** Recommend splice for the Verification section and refuse for a whole-description draft accept (section 3).
+- **A trial** on a person's own throwaway site, with the smallest model, writes off.

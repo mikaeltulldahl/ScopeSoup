@@ -1,4 +1,4 @@
-// Work a session left in its workspace that is on neither the Item's branch nor main (decision 175): commits made on another branch
+// Work a session left in its workspace that is on neither the Item's branch nor main (#386): commits made on another branch
 // or a detached HEAD, and stash entries. Read from what git keeps: the workspace's own HEAD reflog (each worktree and clone has
 // its own) and the stash reflog (shared by all worktrees of a repository, so each entry is checked for being this workspace's).
 import type { Git } from "./process.ts";

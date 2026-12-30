@@ -1,5 +1,5 @@
 // `items/<id>/item.md`: a small header and the description. Pure parsing; the format is in
-// docs/DESIGN.md ("Items on a meta branch"). The header is our own tiny format, not YAML.
+// docs/META_BRANCH.md ("Items on a meta branch"). The header is our own tiny format, not YAML.
 
 import { PRIORITIES, isPriority } from "../../model/priority.ts";
 import type { Priority, WorkState } from "../../model/types.ts";
@@ -8,7 +8,7 @@ import { isItemId } from "./ids.ts";
 export interface ItemFields {
   title: string;
   state: WorkState;
-  /** `backlog`: the Item is in Backlog (decision 121). Absent: To do. */
+  /** `backlog`: the Item is in Backlog (#221). Absent: To do. */
   lane?: "backlog";
   labels: string[];
   parent?: string;

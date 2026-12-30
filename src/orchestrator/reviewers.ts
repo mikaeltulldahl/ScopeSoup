@@ -1,4 +1,4 @@
-// Focused reviewers (#463, decision 216). With `review.roles` in the shared settings, a review of a revision is one round of sessions, one
+// Focused reviewers (#463). With `review.roles` in the shared settings, a review of a revision is one round of sessions, one
 // per role, each with its own focus; an Item runs one of them at a time. Each verdict is kept on the job (and as a `reviewer` line in the
 // Item's log) until every role has one on the same revision; then they make one verdict as a single reviewer's: it approves only when
 // every role approves, and the findings of all go to the implementor in one message. That round counts as one round toward the limit.
@@ -48,7 +48,7 @@ const marked = (verdict: ReviewerVerdict) => verdict.review.findings.map((findin
 /**
  * The round's one verdict on revision `head`, from each present role's, in the settings' order: it approves only when every role's
  * passes and no other verdict of the round (a role since removed or changed, or the one reviewer) gave a `must` finding; those `must`
- * findings go with it, so none is dropped. Each finding names its role. A person's review criterion (decision 212) holds when any present
+ * findings go with it, so none is dropped. Each finding names its role. A person's review criterion (#462) holds when any present
  * role judged it to; it is unanswered when one did not say. Drafts were kept when each role ended.
  */
 export function combineReviews(roles: readonly ReviewRole[], verdicts: readonly ReviewerVerdict[], head: string): ReviewAnswer {
@@ -63,7 +63,7 @@ export function combineReviews(roles: readonly ReviewRole[], verdicts: readonly 
 }
 
 /**
- * The criterion for a person's review the round's present roles on `head` were asked (decision 212): one criterion only when every role
+ * The criterion for a person's review the round's present roles on `head` were asked (#462): one criterion only when every role
  * was asked the same one, else undefined, which fails closed (a person reviews when the setting has a criterion). A role asked another
  * criterion, or none, did not judge the one in force.
  */

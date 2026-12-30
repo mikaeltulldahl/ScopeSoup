@@ -1,6 +1,6 @@
-// Random runs of the multiplayer profile (src/sim/multi.ts) in which triage proposes restructurings (decision 179): two machines' persons
-// accept the same one at once, one machine stops halfway or goes offline and another finishes or stops it (decision 183). Every rule is
-// checked. Eight seeds that reach what the test asks for, with 100 random steps; seeds 1 to 60 with SCOPESOUP_LONG=1. Without decision 183's
+// Random runs of the multiplayer profile (src/sim/multi.ts) in which triage proposes restructurings (#395): two machines' persons
+// accept the same one at once, one machine stops halfway or goes offline and another finishes or stops it (#418). Every rule is
+// checked. Eight seeds that reach what the test asks for, with 100 random steps; seeds 1 to 60 with SCOPESOUP_LONG=1. Without #418's
 // guards, seed 10 makes an Item twice after a machine slept, and seed 31 after one lost the remote.
 // SCOPESOUP_SIM_SEED=17 plays that seed alone, SCOPESOUP_SIM_STEPS=150 with that many steps, SCOPESOUP_SIM_TRACE=1 prints every step.
 

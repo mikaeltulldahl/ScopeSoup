@@ -11,7 +11,7 @@ import { buildStatusLine, unsharedNotice } from "./status.ts";
 import type { Assessment } from "./turns.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, isSelfPerson } from "./holdings.ts";
-import { assessAll, isMyTurn, pushAdvice, waitingQueue, yourTurn } from "./turns.ts";
+import { assessAll, isMyTurn, openDecisions, pushAdvice, waitingQueue, yourTurn } from "./turns.ts";
 import type { AssumptionView, BatchMemberView, BatchView, BoardView, CardView, ChangeLink, ItemLink, LaneView, ProbeView, QueueView, SessionView } from "./views.ts";
 import { plural } from "../model/plural.ts";
 
@@ -83,7 +83,7 @@ export function cardView(assessment: Assessment): CardView {
     needsDecision: item.needsDecision === true,
   };
   if (item.holder) card.heldBy = item.holder.actor.bot ? item.holder.actor.name : actorParts(item.holder.actor).who;
-  const decisions = (item.assumptions ?? []).filter((each) => !each.settled).length;
+  const decisions = openDecisions(item);
   if (decisions > 0) card.openDecisions = decisions;
   if (item.priority) card.priority = item.priority;
   if (item.draft) card.draft = true;
@@ -192,11 +192,11 @@ function planTodo(cards: CardView[], planned: string[], notTriaged?: Set<string>
   const rank = new Map(planned.map((key, position) => [key, position]));
   const at = (card: CardView): number => rank.get(card.key) ?? Number.MAX_SAFE_INTEGER;
   const below = (card: CardView): number => (notTriaged?.has(card.key) ? 1 : 0);
-  // Every card is numbered, a parent too (decision 175): its place counts when its children are done.
+  // Every card is numbered, a parent too (#386): its place counts when its children are done.
   return cards.sort((a, b) => below(a) - below(b) || at(a) - at(b) || cardOrder(a, b)).map((card, index) => ({ ...card, position: index + 1 }));
 }
 
-/** Backlog in the same planned order (decision 121), for a person choosing what to pull in; unnumbered, as nothing starts there. */
+/** Backlog in the same planned order (#221), for a person choosing what to pull in; unnumbered, as nothing starts there. */
 function planBacklog(cards: CardView[], planned: string[]): CardView[] {
   const rank = new Map(planned.map((key, position) => [key, position]));
   const at = (card: CardView): number => rank.get(card.key) ?? Number.MAX_SAFE_INTEGER;
@@ -209,14 +209,15 @@ function planBacklog(cards: CardView[], planned: string[]): CardView[] {
  */
 export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], self?: Self, notTriaged?: Set<string>): BoardView {
   const index = buildIndex(snapshot);
-  const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(withAsk(cardView(assessment), index), assessment, self), turn: assessment.turn }));
+  const assessments = assessAll(index, now, notTriaged);
+  const shown = (assessment: Assessment): CardView => personCard(withAsk(cardView(assessment), index), assessment, self);
+  const cards = assessments.map(shown);
   const queue = buildQueue(index, now);
   const unshared = unsharedNotice(snapshot.share, now);
-  const strip = ({ turn: _turn, ...card }: (typeof cards)[number]): CardView => card;
   return {
     now: now.toISOString(),
     lanes: LANES.map((lane): LaneView => {
-      const found = cards.filter((card) => card.lane === lane).map(strip);
+      const found = cards.filter((card) => card.lane === lane);
       const inLane = planned === undefined ? found.sort(cardOrder)
         : lane === "todo" ? planTodo(found, planned, notTriaged)
         : lane === "backlog" ? planBacklog(found, planned)
@@ -225,7 +226,7 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
       if (lane === "todo" && notTriaged) view.notTriaged = inLane.filter((card) => notTriaged.has(card.key)).length;
       return view;
     }),
-    yourTurn: yourTurn(cards, self).map(strip),
+    yourTurn: yourTurn(assessments, self).map(shown),
     queue,
     status: buildStatusLine(index, queue, now),
     ...(snapshot.owedPushes?.length ? { owedPushes: snapshot.owedPushes.map((owed) => ({ ...owed, advice: pushAdvice(owed.error, owed.branch) })) } : {}),

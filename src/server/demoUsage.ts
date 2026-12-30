@@ -30,7 +30,7 @@ interface Run {
   to: number;
   /** How hard it used the window, around 1. */
   weight: number;
-  /** A session of another project on the same machine (decision 215). */
+  /** A session of another project on the same machine (#384). */
   elsewhere?: true;
 }
 

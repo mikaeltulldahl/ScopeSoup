@@ -24,7 +24,7 @@ test("idle with Your turn non-empty: one notification, and none on the next tick
   assert.equal(await noteAnswerWait(store, notify, { idle: true, entries, at: "2026-11-20T10:16:00.000Z" }), false);
   assert.equal(sent.length, 1);
   assert.deepEqual(events(), ["orchestrator.answers_waiting"]);
-  assert.match(sent[0]!.title, /5 items wait on you/);
+  assert.match(sent[0]!.title, /^Scope Soup: 5 items wait for you$/);
   assert.match(sent[0]!.body, /1 Item 1; 2 Item 2; 3 Item 3; and 2 more/);
 });
 
@@ -34,7 +34,7 @@ test("a new stretch notifies again after the wait ended", async () => {
   await noteAnswerWait(store, notify, { idle: false, entries: [], at: "2026-11-20T10:16:00.000Z" });
   await noteAnswerWait(store, notify, { idle: true, entries: entries.slice(0, 1), at: "2026-11-20T10:17:00.000Z" });
   assert.equal(sent.length, 2);
-  assert.match(sent[1]!.title, /1 item waits on you/);
+  assert.match(sent[1]!.title, /^Scope Soup: 1 item waits for you$/);
 });
 
 test("not idle, or nothing waits for an answer: nothing is sent", async () => {
@@ -64,7 +64,7 @@ test("a tick where nothing starts and Your turn is non-empty records one notific
   for (let i = 0; i < 2; i++) await noteAnswerWait(store, notify, answerWaitInput(tickAt(), () => snap));
   assert.equal(sent.length, 1);
   assert.deepEqual(events(), ["orchestrator.answers_waiting"]);
-  assert.match(sent[0]!.title, /1 item waits on you/);
+  assert.match(sent[0]!.title, /^Scope Soup: 1 item waits for you$/);
 });
 
 test("answerWaitInput: not idle when something started or runs, and then the list is not even read", () => {

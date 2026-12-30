@@ -1,4 +1,4 @@
-// One machine at a time decides on a restructuring and carries it out (decision 183). It takes the restructuring with a `restructuring`
+// One machine at a time decides on a restructuring and carries it out (#418). It takes the restructuring with a `restructuring`
 // line in the Item's log, or in the issue's record (GitHub, Jira): both are on the meta branch, where the line the remote took first
 // stands (`begunIn`). Every line also says what is done, and a person's own version of the list, for the machine that goes on from there.
 

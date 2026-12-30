@@ -1,4 +1,4 @@
-// A trial of the app (decision 174) on synthetic projects: two stand-ins (src/standin.ts) at level 0 (nothing runs, no agent
+// A trial of the app (#382) on synthetic projects: two stand-ins (src/standin.ts) at level 0 (nothing runs, no agent
 // starts), on a list of their own in a Scope Soup home of their own, then the app on them in this terminal. Ctrl-C (or the
 // app's Quit) quits both projects and the app. Nothing outside the folder is written.
 //

@@ -1,4 +1,4 @@
-// `scopesoup open`: opens Scope Soup's app (decision 174), one address on this computer for every project: a tab per project.
+// `scopesoup open`: opens Scope Soup's app (#382), one address on this computer for every project: a tab per project.
 // When the app does not answer it is started in the background (no console window on Windows, output in `app.log` in Scope
 // Soup's home), and the command waits until it answers. Run in a project's repository (a clone or a worktree), it finds this
 // machine's config (findConfig), has the app run that project (the app runs every project on this machine's list anyway, and

@@ -73,7 +73,7 @@ test("a link, a child and a reopen that would close a ring with what another mac
     assert.equal((await a.post(...blockedBy("A-4", "A-5")))[0], 200);
     assert.deepEqual(await b.post("/api/item/link", { ref: key("A-4"), add: { type: "parent", item: "A-5" } }), [409, "RING"]);
 
-    // The link is allowed while A-3, in the middle, is closed (decision 184): opened again, it closes the ring.
+    // The link is allowed while A-3, in the middle, is closed (#422): opened again, it closes the ring.
     assert.equal((await a.post(...blockedBy("A-6", "A-7")))[0], 200);
     assert.deepEqual(await b.post("/api/item/edit", { ref: key("A-3"), state: "todo" }), [409, "RING"]);
 

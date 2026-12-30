@@ -113,7 +113,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     tone,
     unblocks: turn.unblocks ?? 0,
     decision: { needed: item.needsDecision === true, words: decisionWords(item) },
-    // A draft's Approve or Deny is its one question (decision 173).
+    // A draft's Approve or Deny is its one question (#339).
     questions: [...(item.openQuestions ?? []), ...(draftQuestion(item) ? [draftQuestion(item)!] : [])],
     answers: (snapshot.answers ?? [])
       .filter((answer) => refKey(answer.subject) === key)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approves, guardedFiles, pathMatches, personCriteriaPrompt, personReviewWhy } from "./personReview.ts";
 
-test("path patterns match from the root or at any depth, a file or a folder with everything under it (decision 212)", () => {
+test("path patterns match from the root or at any depth, a file or a folder with everything under it (#462)", () => {
   // No slash, or only a trailing one: at any depth.
   assert.ok(pathMatches("*.sql", "db/migrations/1.sql"));
   assert.ok(pathMatches("billing/", "src/billing/pay.ts"));
@@ -23,7 +23,7 @@ test("path patterns match from the root or at any depth, a file or a folder with
   assert.deepEqual(guardedFiles(["*.sql", "/infra/"], ["a.ts", "x/1.sql", "infra/main.tf", "src/infra/x"]), ["x/1.sql", "infra/main.tf"]);
 });
 
-test("why a person reviews: the label whatever the setting, always, a guarded path, or the reviewer's word on the project's criterion (decision 212)", () => {
+test("why a person reviews: the label whatever the setting, always, a guarded path, or the reviewer's word on the project's criterion (#462)", () => {
   const setting = { personReviews: "never" as const, personPaths: ["/src/billing/"], personCriteria: "production code" };
   assert.deepEqual(personReviewWhy({ setting, files: ["src/billing/a.ts"], labels: [], reviewerSays: "It is." }), [], "never: paths and words ask for nobody");
   assert.deepEqual(personReviewWhy({ setting, files: [], labels: ["Person-Review"] }), ['the Item has the label "person-review"']);
@@ -32,7 +32,7 @@ test("why a person reviews: the label whatever the setting, always, a guarded pa
   // With a criterion in words set, nobody waits only when the reviewer was asked it and said no (it fails closed since the reviewer's review).
   assert.deepEqual(personReviewWhy({ setting: criteria, files: ["README.md"], labels: [], reviewerSays: "no", askedCriterion: "production code" }), []);
   assert.match(personReviewWhy({ setting: criteria, files: ["src/billing/a.ts"], labels: [] })[0] ?? "", /changes src\/billing\/a\.ts/);
-  // The reviewer was asked the criterion as it is now (decision 212): its word decides; "no" is that it does not hold.
+  // The reviewer was asked the criterion as it is now (#462): its word decides; "no" is that it does not hold.
   const asked = { askedCriterion: "production code" };
   assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "It changes production code.", ...asked }), ["the reviewer judged the project's criterion to hold: It changes production code."]);
   assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "No.", ...asked }), []);
@@ -44,7 +44,7 @@ test("why a person reviews: the label whatever the setting, always, a guarded pa
   assert.match(personReviewWhy({ setting: criteria, files: ["src/billing/1.ts", "src/billing/2.ts", "src/billing/3.ts", "src/billing/4.ts"], labels: [] })[0] ?? "", /and 1 more/);
 });
 
-test("the reviewer is asked to judge the criterion only at level 4 with criteria in words (decision 212)", () => {
+test("the reviewer is asked to judge the criterion only at level 4 with criteria in words (#462)", () => {
   const setting = { personReviews: "criteria" as const, personPaths: [], personCriteria: "all <production> code" };
   assert.match(personCriteriaPrompt(setting, 4), /<criterion>all &lt;production> code<\/criterion>/);
   assert.match(personCriteriaPrompt(setting, 4), /set `person` to "no"/);
@@ -53,7 +53,7 @@ test("the reviewer is asked to judge the criterion only at level 4 with criteria
   assert.equal(personCriteriaPrompt({ ...setting, personCriteria: " " }, 4), "");
 });
 
-test("path patterns never under-match quietly: any case, a [...] class, a doubled slash (decision 212)", () => {
+test("path patterns never under-match quietly: any case, a [...] class, a doubled slash (#462)", () => {
   assert.ok(pathMatches("/src/Billing/", "src/billing/Pay.ts"));
   assert.ok(pathMatches("*.SQL", "db/1.sql"));
   assert.ok(pathMatches("db/[0-9]*.sql", "db/1_init.sql"));
@@ -65,7 +65,7 @@ test("path patterns never under-match quietly: any case, a [...] class, a double
   assert.ok(pathMatches("a[b", "a[b"));
 });
 
-test("a pattern with many stars is matched in time, not by backtracking (decision 212)", () => {
+test("a pattern with many stars is matched in time, not by backtracking (#462)", () => {
   const started = Date.now();
   assert.ok(!pathMatches("*a*a*a*a*a*a*a*a*b", "a".repeat(40)));
   assert.ok(!pathMatches(`${"**/".repeat(40)}x`, `${"a/".repeat(60)}y`));
@@ -73,7 +73,7 @@ test("a pattern with many stars is matched in time, not by backtracking (decisio
   assert.ok(Date.now() - started < 200, `${Date.now() - started} ms`);
 });
 
-test("Approve is the option, in any case and with a trailing dot; more words are findings (decision 212)", () => {
+test("Approve is the option, in any case and with a trailing dot; more words are findings (#462)", () => {
   for (const yes of ["Approve", "approve", "APPROVE.", "Approve!", " Approve: into the merge queue ", "approve: into the merge queue."]) assert.ok(approves(yes), yes);
   for (const no of ["Approve: but rename the function", "Approve, but rename it", "Approved with changes", "", undefined, "Do not approve"]) assert.ok(!approves(no), String(no));
 });

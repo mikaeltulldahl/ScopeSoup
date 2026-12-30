@@ -38,7 +38,7 @@ const KEY = /^[A-Za-z][A-Za-z0-9]*$/;
 export interface ItemInput {
   title: string;
   state?: WorkState;
-  /** `backlog`: in Backlog (decision 121); absent: To do. */
+  /** `backlog`: in Backlog (#221); absent: To do. */
   lane?: "backlog";
   labels?: string[];
   parent?: string;
@@ -168,7 +168,7 @@ export interface LineInput {
   at: string;
   by: LineAuthor;
   kind: string;
-  /** The kind's own fields (docs/DESIGN.md). Not `at`, `by` or `kind`. */
+  /** The kind's own fields (docs/META_BRANCH.md). Not `at`, `by` or `kind`. */
   fields?: Record<string, unknown>;
 }
 
@@ -194,7 +194,7 @@ export function serializeLogLine(input: LineInput): string {
   const data: Record<string, unknown> = { at: writerTime(input.at), by: { who, machine, agent }, kind: input.kind };
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue;
-    // Writers write times in UTC (docs/DESIGN.md, the fold, rule 6).
+    // Writers write times in UTC (docs/META_BRANCH.md, the fold, rule 6).
     data[key] = (key === "until" || key === "to") && isLogTime(value) ? writerTime(value) : value;
   }
   const line = JSON.stringify(data);

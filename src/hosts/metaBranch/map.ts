@@ -73,7 +73,7 @@ export { MAX_HISTORY_TEXT };
 export const describeLine = (entry: LogEntry): string => describe(entry);
 
 function history(picture: LogPicture): HistoryLine[] {
-  // A restructuring is begun once; the lines that keep it, note what is done or let it go are for the machines (decision 183).
+  // A restructuring is begun once; the lines that keep it, note what is done or let it go are for the machines (#418).
   return picture.lines.filter((entry) => entry.kind !== "restructuring" || entry.data.follows === undefined).map((entry) => {
     const text = describeLine(entry);
     return { at: entry.at, by: actorOf(entry.by), kind: entry.kind, text: text.length <= MAX_HISTORY_TEXT ? text : `${text.slice(0, MAX_HISTORY_TEXT - 1)}…` };
@@ -195,7 +195,7 @@ function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
     }));
     out.needsDecision = true;
   }
-  // A draft (decision 173): the `created` line names the Item it was proposed from; it is a draft until an `approved` line, while open.
+  // A draft (#339): the `created` line names the Item it was proposed from; it is a draft until an `approved` line, while open.
   // One whose move to GitHub or Jira closed it before the `approved` line was written stays a draft, so Approve can finish it.
   const created = picture.lines.find((entry) => entry.kind === "created");
   const proposed = created ? proposedOf(created.data) : undefined;

@@ -1,6 +1,6 @@
 // Writing the meta ref: each write is one commit made with plumbing and put on the ref only if
 // the ref is still where the write read it; then the ref is shared with the remote, fast-forward
-// only. The rules are in docs/DESIGN.md ("Writing to the meta branch").
+// only. The rules are in docs/META_BRANCH.md ("Writing to the meta branch").
 
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";

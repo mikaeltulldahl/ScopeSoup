@@ -23,6 +23,8 @@ export interface Happening {
 
 const AGENT: Record<string, string> = { triage: "an agent reads it", implement: "an agent writes the change", review: "an agent reviews the change" };
 const agentOn = (card: CardView | undefined): string | undefined => (card?.session?.live && !card.session.chat ? AGENT[card.session.role] : undefined);
+/** Whether the board marks the card in its lane as a person's turn. Your turn also lists Items whose work goes on (decisions to look at). */
+const waitsForPerson = (card: CardView | undefined): boolean => card?.actor === "anyone" || card?.actor === "person";
 const places = (board: BoardView) => new Map(board.lanes.flatMap((lane) => lane.cards.map((card) => [card.key, { card, title: lane.title }] as const)));
 
 /**
@@ -31,8 +33,6 @@ const places = (board: BoardView) => new Map(board.lanes.flatMap((lane) => lane.
  */
 export function happenings(before: BoardView, after: BoardView): Happening[] {
   const old = places(before);
-  const asked = new Set(before.yourTurn.map((card) => card.key));
-  const asks = new Set(after.yourTurn.map((card) => card.key));
   const now = places(after);
   const agents = after.agents ?? [];
   const ended = new Set(agents.map((agent) => agent.key));
@@ -44,7 +44,7 @@ export function happenings(before: BoardView, after: BoardView): Happening[] {
     const was = old.get(card.key);
     // A card whose session ended here has its own line above: its running look is that session's, not a new start.
     const starts = !ended.has(card.key) && agentOn(card) && agentOn(card) !== agentOn(was?.card) ? agentOn(card) : undefined;
-    const words = asks.has(card.key) && !asked.has(card.key) ? "waits for a person"
+    const words = waitsForPerson(card) && !waitsForPerson(was?.card) ? "waits for a person"
       : starts ?? (was?.title !== title ? (was ? `moves to ${title}` : `new in ${title}`) : undefined);
     return words ? [{ key: card.key, what: `${card.label} ${card.title}`, words }] : [];
   })];

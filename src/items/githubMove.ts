@@ -1,4 +1,4 @@
-// The step on GitHub after an import from GitHub Issues (decision 67): leave the issues as they are (the default), or label
+// The step on GitHub after an import from GitHub Issues: leave the issues as they are (the default), or label
 // each open imported issue `moved-to-scopesoup` with a comment naming its Item, or also close it. Only ever done when the person
 // said yes (the CLI asks, or takes `--yes`); this module does not ask, it is only called after the yes. Pull requests are never
 // touched: only issues the import read (which leaves pull requests out) are given here. Safe to run again: the label is added only

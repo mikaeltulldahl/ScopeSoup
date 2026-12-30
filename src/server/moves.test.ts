@@ -36,7 +36,7 @@ describe("the rules", () => {
     assert.equal(moveWhys(input({ item: bot, job: undefined })).triage!.why, "an agent on laptop-b is on it");
     const held = { ...item, holder: { actor: { id: "ana", name: "Ana" } } };
     assert.equal(moveWhys(input({ item: held })).triage!.why, "held by Ana");
-    // Level 0: a person's Triage makes the job (decision 104); it needs the agent program.
+    // Level 0: a person's Triage makes the job (#156); it needs the agent program.
     assert.deepEqual(moveWhys(input({ level: 0, job: undefined })).triage, {});
     assert.equal(moveWhys(input({ level: 0, job: undefined, needs: { triage: "needs Claude Code" } })).triage!.why, "needs Claude Code");
     assert.equal(moveWhys(input({ job: undefined })).triage!.why, "in line for triage already");
@@ -190,7 +190,7 @@ describe("the rules", () => {
     assert.deepEqual([stepAt(none[key]!), pickedFor(none[key], "triage")], ["triage", "Ada"]);
   });
 
-  test("Implement anyway: only over triage's own not-ready verdict, at any level, as the person's ask for the implement step (decision 105)", () => {
+  test("Implement anyway: only over triage's own not-ready verdict, at any level, as the person's ask for the implement step (#159)", () => {
     const verdict = (fields: Partial<Job> = {}) => job({ at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Triage: too large for one change", at: T0, verdict: true } }, ...fields });
     // Not offered without triage's verdict: a person's own stop, another parked state, or no parked state.
     assert.equal(moveWhys(input({ job: job({ at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "A person answered: stop.", at: T0 } } }) })).implement, undefined);
@@ -378,7 +378,7 @@ describe("Implement anyway answers the not-ready question the log holds open", (
   });
 });
 
-describe("a pick for an Item whose work runs on another machine (decision 104)", () => {
+describe("a pick for an Item whose work runs on another machine (#156)", () => {
   const held = { ...item, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2099-01-01T00:00:00Z" } };
   let lines: string[];
   let storeA: Store;
@@ -459,7 +459,7 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     saveJobs(storeA, {});
   });
 
-  test("Backlog is one request, the work dropped then the lane, and nothing changes here (decision 121)", async () => {
+  test("Backlog is one request, the work dropped then the lane, and nothing changes here (#221)", async () => {
     saveJobs(storeB, { [key]: job({ at: atStep("implement", { is: "running", session: "s1" }) }) });
     const before = await pageA();
     const count = lines.length;

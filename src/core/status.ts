@@ -9,7 +9,7 @@ import type { BoardView, QueueView, RunnerView, StatusLine, StatusView } from ".
 import type { Lane } from "./lanes.ts";
 import { LANES, isLive, laneOf } from "./lanes.ts";
 
-/** How long this machine's state may go unshared before the board shows a notice (decision 160); before that the status line says it. */
+/** How long this machine's state may go unshared before the board shows a notice (#347); before that the status line says it. */
 export const UNSHARED_NOTICE_MS = 30 * 60_000;
 
 /** The one notice for this machine once its state has not been shared with the remote for `UNSHARED_NOTICE_MS`, else undefined. */

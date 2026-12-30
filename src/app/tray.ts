@@ -1,4 +1,4 @@
-// The app's tray icon on Windows (decision 174), off unless the person turns it on: a small WinForms program
+// The app's tray icon on Windows (#382), off unless the person turns it on: a small WinForms program
 // (src/app/tray/ScopeSoupTray.cs) with Open Scope Soup, Run on startup and Quit Scope Soup. When turned on it is compiled with
 // the C# compiler of .NET Framework 4.x that is part of Windows (no admin, nothing to install) into `tray/` in Scope Soup's home,
 // once per version of its source. The app starts it with itself and ends it, by its own process id, when it quits or the tray

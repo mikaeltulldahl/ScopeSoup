@@ -239,7 +239,7 @@ test("log: an answer closes its question whichever folds first (the same instant
   assert.deepEqual(two.openQuestions.map((line) => line.question), ["Older?"]);
 });
 
-test("log: a new set of questions from Scope Soup replaces the set still open (decision 1 of #211, #230)", () => {
+test("log: a new set of questions from Scope Soup replaces the set still open (#211, #230)", () => {
   const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
   const t = "2026-11-18T10:00:00Z";
   const picture = fold(jsonl(

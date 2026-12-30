@@ -29,7 +29,7 @@ export interface ActivityInput {
   /** The store's events of `ACTIVITY_EVENTS` kinds, in any order. */
   events: ScopeSoupEvent[];
   settings: SettingsSave[];
-  /** What this machine's sessions used where their plan counts no dollars (decision 209), by session id; from the server. */
+  /** What this machine's sessions used where their plan counts no dollars, by session id; from the server. */
   uses?: ReadonlyMap<string, SessionUse>;
 }
 
@@ -331,7 +331,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
       case "scopesoup.went_back":
         add({ ...base, kind: "upgrade", text: `Went back from Scope Soup ${str(data.from) || "?"} to ${str(data.to) || "?"}` });
         break;
-      // The token may not read who has push rights on GitHub, so replies there count only from people read before (decision 221).
+      // The token may not read who has push rights on GitHub, so replies there count only from people read before (#482).
       case "github.push_rights_refused":
         add({ ...base, kind: "settings", text: `Who has push rights${str(data.repo) ? ` to ${str(data.repo)}` : ""} could not be read on GitHub`, ...(reason ? { detail: clip(reason) } : {}), tone: "bad" });
         break;
@@ -372,7 +372,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         break;
       }
       case "person.moved": {
-        // A first triage asked in Backlog is one triage there, not "again" (decision 120); taking the ask back is a row of its own.
+        // A first triage asked in Backlog is one triage there, not "again" (#211); taking the ask back is a row of its own.
         const triage = data.first === true ? (data.backlog === true ? "Asked for one triage (stays in Backlog)" : "Asked for a triage on the board")
           : `Sent the Item to triage again on the board${data.backlog === true ? " (stays in Backlog)" : ""}`;
         const words: Record<string, string> = { triage, untriage: "Took back the triage ask", todo: "Put the Item back in To do on the board", "in-review": "Started the Item's review on the board", "merge-queue": "Queued the Item for merging on the board", implement: "Overruled triage: Implement anyway, on the board" };
@@ -396,7 +396,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         add({ ...base, kind: "settings", text: `Changed this machine's own settings${fields.length > 0 ? `: ${fields.join(", ")}` : ""}` });
         break;
       }
-      // Draft Items (decision 173): an agent's proposal (the subject is the source Item), and a person's Approve or Deny.
+      // Draft Items (#339): an agent's proposal (the subject is the source Item), and a person's Approve or Deny.
       case "orchestrator.drafts_filed": {
         const drafts = Array.isArray(data.drafts) ? data.drafts.filter((each): each is string => typeof each === "string") : [];
         add({ ...base, kind: "draft", items: [...items, ...drafts.flatMap((key) => link(key))], who: "agent", agent: true, text: `Proposed ${drafts.length === 1 ? "a new Item as a draft" : `${drafts.length} new Items as drafts`}`, ...(reason ? { detail: clip(reason) } : {}) });

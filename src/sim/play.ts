@@ -66,7 +66,7 @@ export function optionsFor(seed: number, long: boolean, steps: number): RunOptio
     long,
     // Every seed of the long run plays a world where triages age and days pass (#217, #264).
     ...(long ? { ageing: true as const } : {}),
-    // A third of the seeds have a person review every approved change before the merge queue (decision 212). Drawn last, so the
+    // A third of the seeds have a person review every approved change before the merge queue (#462). Drawn last, so the
     // draws before it stay as they were.
     ...(rnd.int(3) === 0 ? { personReviews: true as const } : {}),
     // A third of the seeds have two review roles, serial or parallel (#463). Drawn after the others, so those stay as they were.
@@ -137,7 +137,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
   const asking = [...open.filter((i) => parkedOf(jobs[refKey(i.ref)]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);
-  // Drafts agents proposed (decision 173): a person acts on one now and then. No draw while there is none, so runs without stay as they were.
+  // Drafts agents proposed (#339): a person acts on one now and then. No draw while there is none, so runs without stay as they were.
   const drafts = open.filter((i) => i.draft).map((i) => i.ref.id);
   const person = (): Action => {
     if (drafts.length > 0 && rnd.chance(0.3)) return { kind: "draft", item: rnd.pick(drafts)!, v: v() };
@@ -175,7 +175,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       const roll = rnd.int(7);
       if (roll === 0) return { kind: "main-commit", v: v() };
       if (roll === 1) return { kind: "host-down", steps: 1 + rnd.int(3) };
-      // Another machine's agent claims an Item; never a draft, which no agent claims anywhere (decision 173, N1).
+      // Another machine's agent claims an Item; never a draft, which no agent claims anywhere (#339, N1).
       if (roll === 2) return { kind: "foreign-claim", item: rnd.pick(open.filter((i) => !i.draft).map((i) => i.ref.id)) ?? "A-1" };
       if (roll === 3) {
         const which = rnd.int(10);
@@ -189,7 +189,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       return { kind: "main-commit", v: v() };
     }
     case "busy": {
-      // Below level 4 the merge queue is no person's pick (decision 104): now and then they raise the level while such a change waits,
+      // Below level 4 the merge queue is no person's pick (#156): now and then they raise the level while such a change waits,
       // mostly while its review runs again.
       if (approved.length > 0 && world.configNow.level === 3 && rnd.chance(reviewing.length > 0 ? 0.8 : 0.2)) return { kind: "level", to: 4 };
       // Such a change waits while the agents or the merge queue are paused (a restart pauses them): the person resumes them.
@@ -242,7 +242,7 @@ export function fairRound(world: SimWorld, round: number): Action[] {
     const id = item.ref.id;
     const job = jobs[world.key(id)];
     if (item.holder && item.holder.actor.bot !== true) out.push({ kind: "release", item: id });
-    // A draft (decision 173): under Fair a person first pulls it into To do, where it waits six rounds of ticks without being started (N1);
+    // A draft (#339): under Fair a person first pulls it into To do, where it waits six rounds of ticks without being started (N1);
     // then they approve two of three, and deny the rest.
     if (item.draft) {
       const deny = Number(id.split("-").pop()) % 3 === 0;
@@ -289,7 +289,7 @@ export async function play(seed: number, options: RunOptions, given?: Action[], 
   const recent: string[] = [];
   const check = (o: Observation, only?: string): void => {
     for (const each of o.items) waits.add(each.w.kind === "person" ? `person(${each.w.why})` : each.w.kind === "start" ? `start(${each.w.cause})` : each.w.kind);
-    // What decision 133 holds back, so the runs show they reach it: the pace holding a start, and new triage waiting at its cap.
+    // What #223 holds back, so the runs show they reach it: the pace holding a start, and new triage waiting at its cap.
     if (o.tick?.paced) waits.add("tick(paced)");
     for (const capped of o.tick?.capped ?? []) waits.add(capped.startsWith("new triage") ? "tick(triage-capped)" : "tick(work-capped)");
     for (const rule of rules) {

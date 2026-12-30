@@ -59,7 +59,7 @@ test("a stream's tokens are read again once the stream changes, and a missing st
   }
 });
 
-test("the Usage page reads the machine's newest reading and counts the other projects' premium requests in the month (decision 213)", () => {
+test("the Usage page reads the machine's newest reading and counts the other projects' premium requests in the month (#384)", () => {
   const store = openStore(":memory:");
   try {
     const now = new Date("2026-11-25T12:00:00.000Z");
@@ -77,7 +77,7 @@ test("the Usage page reads the machine's newest reading and counts the other pro
   }
 });
 
-test("the Usage page is the account's: another project's sessions and readings count under it, not outside; a person's use is outside (decision 215)", () => {
+test("the Usage page is the account's: another project's sessions and readings count under it, not outside; a person's use is outside (#384)", () => {
   const store = openStore(":memory:");
   try {
     const now = new Date("2026-11-25T12:00:00.000Z");
@@ -105,7 +105,7 @@ test("the Usage page is the account's: another project's sessions and readings c
   }
 });
 
-test("a session's share of the windows is split with the other projects' sessions, as the Usage tab splits it (decision 220)", () => {
+test("a session's share of the windows is split with the other projects' sessions, as the Usage tab splits it", () => {
   const store = openStore(":memory:");
   try {
     const now = new Date("2026-11-25T12:00:00.000Z");
@@ -136,7 +136,7 @@ test("a session's share of the windows is split with the other projects' session
   }
 });
 
-test("with the machine's transcripts, the Usage tab and each session's share split a rise by tokens (decision 228)", async () => {
+test("with the machine's transcripts, the Usage tab and each session's share split a rise by tokens", async () => {
   const store = openStore(":memory:");
   try {
     const now = new Date("2026-11-25T12:00:00.000Z");

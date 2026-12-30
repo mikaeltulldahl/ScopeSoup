@@ -176,7 +176,7 @@ export function withoutIssueLinks(text: string): string {
 }
 
 /**
- * `inertText` for text that moves from one host to another (decision 177): code is moved as it is, the rest is made inert exactly as
+ * `inertText` for text that moves from one host to another (#394): code is moved as it is, the rest is made inert exactly as
  * `inertText` does. `issueLinks: false` also keeps a bare `#12` or `GH-12` from linking to an issue of the new host (GitHub).
  */
 export function inertTextKeepingCode(text: string, options: { issueLinks: boolean } = { issueLinks: true }): string {

@@ -1,7 +1,7 @@
 // Who is at this board. There is no login, and people are equals and trust each other, so the board asks
 // who you are with a picker at the top and remembers it in this browser only. Without storage (a private window, blocked
 // site data) it still works for as long as the page is open. Every request names the person (`X-ScopeSoup-Person`).
-// One pick serves every project: in the app (decision 174) it is made in the app's top bar, and each board in a tab follows it.
+// One pick serves every project: in the app (#382) it is made in the app's top bar, and each board in a tab follows it.
 
 import type { HeldStorage } from "./heldAnswers.ts";
 import { browserStorage } from "./heldAnswers.ts";

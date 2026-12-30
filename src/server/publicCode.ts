@@ -1,4 +1,4 @@
-// The board's and the console's warning about a private tracker beside a public code repository (decision 178). The decision is
+// The board's and the console's warning about a private tracker beside a public code repository (#410). The decision is
 // `publicCodeWarning` (`src/core/publicCode.ts`); this reads the two repositories' visibility, keeps what it read for a while, and
 // keeps what a person put away. Nothing is derived that can be read again: the visibility is not stored, only the pairs put away.
 // A visibility that could not be read is "unknown" and warns of nothing; it is read again sooner than one that was read.

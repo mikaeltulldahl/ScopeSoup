@@ -112,7 +112,7 @@ describe("meta settings", { concurrency: 3 }, () => {
     }
   });
 
-  test("a pick requested of another machine goes through the meta ref; that machine's answer comes back (decision 104)", async () => {
+  test("a pick requested of another machine goes through the meta ref; that machine's answer comes back (#156)", async () => {
     const { origin, a, b } = project();
     const one = metaSettings();
     const two = metaSettings();

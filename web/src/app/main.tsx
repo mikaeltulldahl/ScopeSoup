@@ -1,4 +1,4 @@
-// The app's page (decision 174): a tab per project across the top, like Sourcetree, each showing that project's own board
+// The app's page (#382): a tab per project across the top, like Sourcetree, each showing that project's own board
 // (served by the app under /p/<slug>/), and a "+" tab to start a new project. The bar starts with the logo and ends with who
 // you are, one pick for every project's board. A tab is renamed with a double-click or its right-click menu. The menu turns Run
 // on startup and the tray icon on and off, says how to install the app, and quits Scope Soup. Closing the window quits nothing.

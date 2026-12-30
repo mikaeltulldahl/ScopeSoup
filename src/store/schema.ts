@@ -1,4 +1,4 @@
-// The database's schema version (decision 64). `PRAGMA user_version` holds it: a whole number raised only when the
+// The database's schema version. `PRAGMA user_version` holds it: a whole number raised only when the
 // schema changes. A database without one (user_version 0) is version 0: everything Scope Soup made before the schema version. Version 1
 // is version 0 with the number set; nothing else differs, so the step from 0 to 1 only makes sure every table is there.
 //

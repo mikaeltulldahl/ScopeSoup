@@ -85,11 +85,11 @@ export interface TickReport {
   queued: number;
   /** No agent role is started (paused, or stopped by Stop): no session starts. Running ones may still finish (Pause). */
   paused?: boolean;
-  /** The pace held the next start (decision 133): why. */
+  /** The pace held the next start (#223): why. */
   paced?: string;
   /** The usage check held the next start (at the budget, or one session at a time to get a fresh reading): why. */
   budgetHeld?: string;
-  /** New triage or new work waited for what waits for a person (decision 133): the words, once each. */
+  /** New triage or new work waited for what waits for a person (#223): the words, once each. */
   capped?: string[];
 }
 
@@ -107,7 +107,7 @@ export function allowanceReserve(budgets: Budgets): number {
 /**
  * The usage check for a session of `role`: a role on a provider that counts a monthly allowance is paced by it (`allowance.ts`),
  * every other role by Claude's windows (the stop at the budget; the pace is asked at dispatch, `pacing.ts`). The reading, the budgets,
- * the month's use and the sessions running are the machine's (decision 213): `running` is this project's, and the other projects'
+ * the month's use and the sessions running are the machine's (#384): `running` is this project's, and the other projects'
  * running sessions are added.
  */
 export function usageDecision(store: Store, config: ProjectConfig, role: SessionRole, at: string, running: number, machine?: MachineStore): UsageCheckDecision {
@@ -155,16 +155,16 @@ function sessionNamed(store: Store, id: string | undefined): Session | undefined
 /** The words of a pick in the event that ends a session for it. */
 const PICK_WORDS: Record<PickTo, string> = { triage: "Triage", todo: "To do", "in-review": "In review", "merge-queue": "Merge queue", abandoned: "Abandoned", implement: "Implement anyway", "hand-over": "Try again" };
 
-/** How long the tick waits for a session a pick ended to be over before it gives up waiting (decision 104). */
+/** How long the tick waits for a session a pick ended to be over before it gives up waiting (#156). */
 const INTERRUPT_WAIT_MS = 2 * 60_000;
 
 /**
  * Work whose output would be thrown away is stopped at once: the job's step session is ended the way Stop ends sessions (the runner kills
  * the process tree), and a result it left is not settled. A person's chat turn on the Item is left alone. True while that session is still
  * there (the job waits for it); false once it is over, with the session forgotten. `why`:
- * - `picked`: a person's pick replaced the step that runs on the Item (decision 104, the pick's `ending`). The job waits at most
+ * - `picked`: a person's pick replaced the step that runs on the Item (#156, the pick's `ending`). The job waits at most
  *   `INTERRUPT_WAIT_MS`, and is then left as the pick made it.
- * - `closed`: the job's Item is closed or gone (decision 5). The job waits for the process to exit.
+ * - `closed`: the job's Item is closed or gone (#211). The job waits for the process to exit.
  * - `closed-by-its-work`: as `closed`, but a session that ended already is left to be settled.
  */
 function endStepSession(ctx: Context, key: string, job: Job, item: WorkItem | null, why: "picked" | "closed" | "closed-by-its-work"): boolean {
@@ -220,7 +220,7 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     const job = ctx.jobs[key];
     // A wait whose answer is in the log already goes on at the next tick, here: it keeps the claim (the answer came while its questions
     // or its work could not be pushed yet, #271).
-    // A job whose session or question lines are owed keeps it too: they are written only under its live claim (decision 163).
+    // A job whose session or question lines are owed keeps it too: they are written only under its live claim (#337).
     const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item) || owedJobLine(store, job.item) !== undefined);
     // Work of the Item that this machine owes a push of keeps the claim while the Item is open (#344): no other machine starts it without
     // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item or moved it
@@ -246,7 +246,7 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
 
 /**
  * A job rebuilt from the Item's log whose newest revision main holds already: it merged while no store here knew (the merge queue
- * pushed it before its notice was taken, then the store was lost). It is merged, whoever put it there (decision 129): the merge is
+ * pushed it before its notice was taken, then the store was lost). It is merged, whoever put it there (#238): the merge is
  * written and the Item closed, rather than built and merged again.
  */
 async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
@@ -337,7 +337,7 @@ const CLEAR_EVERY_MS = 30 * 60_000;
  * closed it, #271), and the work branch pushed while it waited. Both go, as the job's close would have taken them, unless work is lost by
  * it (`clearBranches`). What exists is read each time (one read of the remote's Item branches for all closed Items, every 30 minutes),
  * so nothing is remembered per Item: a branch that went is not there to look at again. An abandoned Item's branch follows what a person
- * answered in its log (decision 162, `branchAnswer`), as the job's close does (`closedBranch`): Delete throws it away wherever it is, Keep
+ * answered in its log (#342, `branchAnswer`), as the job's close does (`closedBranch`): Delete throws it away wherever it is, Keep
  * or a question not answered yet leaves it alone, and one with work not on main that nobody was asked about is asked about
  * (`askAboutBranch`) and kept. Without shared claims only a Delete is carried out: the job's close here judged the rest.
  */
@@ -402,7 +402,7 @@ function claimLapsed(ctx: Context, job: Job): boolean {
 }
 
 /**
- * A job that may go on with its Item in Backlog (decision 121): one never seen in To do here (a person's Triage pick in Backlog and
+ * A job that may go on with its Item in Backlog (#221): one never seen in To do here (a person's Triage pick in Backlog and
  * what follows, or work a person put under way whose move to To do the store has not read yet), or a person's Triage pick.
  */
 function mayWorkInBacklog(job: Job): boolean {
@@ -439,8 +439,8 @@ function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)):
 
 /**
  * What holds work under way on `item` back as a blocker does, in words after "is" ("blocked by A-3; waiting for its 1 open child (A-5)"), or null:
- * its open blockers (`openBlockersOf`) and its open children (decision 175: a child added while the parent's work runs holds its next
- * step, as a blocker added then does under decision 130). `works`: the store's Items, read once by the caller.
+ * its open blockers (`openBlockersOf`) and its open children (#386: a child added while the parent's work runs holds its next
+ * step, as a blocker added then does under #243). `works`: the store's Items, read once by the caller.
  */
 function heldBackBy(store: Store, item: WorkItem, works: readonly WorkItem[], owed = loadOutbox(store)): string | null {
   const blockers = openBlockersOf(store, item, owed);
@@ -450,7 +450,7 @@ function heldBackBy(store: Store, item: WorkItem, works: readonly WorkItem[], ow
 }
 
 /**
- * Every Item waiting for open blockers, or for open children (decision 175), is remembered (`KEYS.waitingOn`); the tick that reads one with other blockers, or none, writes
+ * Every Item waiting for open blockers, or for open children (#386), is remembered (`KEYS.waitingOn`); the tick that reads one with other blockers, or none, writes
  * an event about it (a blocker closed, at a sync or by this tick, or a person or triage took the link away). An Item that first waits is said where it is
  * blocked (a person's request, a job's triage), not here.
  */
@@ -580,7 +580,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     if (!job || !item || item.state === "done" || item.state === "abandoned") continue;
     // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`). A wait whose session or
     // question lines are owed keeps and renews it: those lines are written only under a live claim written since they were owed, which
-    // read the remote first (decision 163). So the claim is written again at once, or taken again when nobody holds it.
+    // read the remote first (#337). So the claim is written again at once, or taken again when nobody holds it.
     const owed = owedJobLine(store, job.item);
     if (job.at.kind === "merged" || (waitsForAnswer(job) && owed === undefined)) continue;
     const holder = item.holder;
@@ -693,11 +693,11 @@ export interface ImplementModel {
   steppedUp?: { from: string; sendBacks: number };
 }
 
-/** Review send-backs on one Item after which the implementor's model steps up once (decision 105). */
+/** Review send-backs on one Item after which the implementor's model steps up once (#159). */
 export const STEP_UP_AFTER = 2;
 
 /**
- * The implement step's model (decision 105). Without `modelBySize` it is the role's model, as before. With it, the model the
+ * The implement step's model (#159). Without `modelBySize` it is the role's model, as before. With it, the model the
  * triage's size names (no size counts as medium; a size left out takes the role's model); after `STEP_UP_AFTER` send-backs by
  * review on the Item, the next stronger model of the provider's known names, when that model is known and a stronger one exists.
  */
@@ -736,7 +736,7 @@ export function finishText(config: ProjectConfig, job: Job): string {
 
 /** Every variable a role template may use (the Item, where the session works, and the commands it may run). */
 export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, children: readonly WorkItem[] = [], hierarchy: Hierarchy | null = null): Record<string, string> {
-  // What earlier sessions on the Item did, with the answers given since (decision 112); the answers it shows are not listed twice.
+  // What earlier sessions on the Item did, with the answers given since (#176); the answers it shows are not listed twice.
   // Review roles that run "parallel" (#463) each see only the Item and the diff: no earlier sessions.
   const alone = stepAt(job) === "review" && parallelReviewers(config);
   const earlier = alone ? { text: "", shown: [] } : earlierText(item.log ?? item.hostRecord?.log ?? [], answers, { role: stepAt(job) });
@@ -761,9 +761,9 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     setup: setupPromptLine(config),
     // The decisions the implementor recorded, for the reviewer to check.
     decisions: decisionsPromptText(job),
-    // The implementor committed nothing (decision 175): the reviewer checks that nothing is left.
+    // The implementor committed nothing (#386): the reviewer checks that nothing is left.
     nothingCommitted: nothingCommittedText(job),
-    // The project's criterion in words for a person's review, which the reviewer judges (decision 212).
+    // The project's criterion in words for a person's review, which the reviewer judges (#462).
     personReview: personCriteriaPrompt(reviewSettings(config), config.level),
     // What changed since the triage before, when the triage is taken again.
     recheck: recheckPromptText(job),
@@ -779,7 +779,7 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
 }
 
 /**
- * What triage is told about a parent whose children are done (decision 175): their work is on main, so it sizes what is left, not the
+ * What triage is told about a parent whose children are done (#386): their work is on main, so it sizes what is left, not the
  * whole story again. Empty while none is closed. Titles are data.
  */
 export function childrenPromptText(item: WorkItem, children: readonly WorkItem[]): string {
@@ -813,7 +813,7 @@ export function decisionsPromptText(job: Job): string {
 }
 
 /**
- * What the reviewer is told when the implementor committed nothing (decision 175): there is no diff, so it judges whether anything of the
+ * What the reviewer is told when the implementor committed nothing (#386): there is no diff, so it judges whether anything of the
  * Item is left. Empty otherwise. The implementor's words are data from an agent.
  */
 export function nothingCommittedText(job: Job): string {
@@ -949,7 +949,7 @@ async function closeJob(ctx: Context, key: string, job: Job, item: WorkItem | nu
   // The worktree goes first (what it had uncommitted is kept in its patch), so the branch it had checked out may be judged or deleted.
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   if (failed) owePush(ctx, job, failed.text, `${job.item.id} is ${item?.state ?? "gone from the store"}, and its work on ${job.branch} could not be pushed`);
-  // An abandoned Item's branch with work not on main stays until a person answers whether to delete it (decision 162).
+  // An abandoned Item's branch with work not on main stays until a person answers whether to delete it (#342).
   const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : item?.state === "abandoned" ? await closedBranch(ctx, item, job.branch) : item?.state === "done" ? await keptDone(ctx, job, await mergedHeads(ctx, job)) : keepsBranch ? { kept: await keptBranch(ctx, job) } : { kept: null };
   const kept = judged.kept;
   const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
@@ -987,11 +987,11 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // A merged Item reopened on GitHub is work again: its merged job is over too. So is one closed with nothing to change (the store has
   // its close at once) that is open now: it was reopened.
   const over = !item || item.state === "done" || item.state === "abandoned" || (job.at.kind === "merged" && (item.merged?.reopened !== undefined || job.nothingLeft !== undefined));
-  // Closing an Item ends everything it owns (decision 5): its step session is stopped at once and its result not taken; the job
+  // Closing an Item ends everything it owns (#211): its step session is stopped at once and its result not taken; the job
   // closes below, once that session is gone. Done at the implement step is the usual end (the session merged, and the host closed
   // the Item): when that session is over already, what it said (drafts, questions about other Items) is still taken.
   if (over && endStepSession(ctx, key, job, item, item?.state === "done" && stepAt(job) === "implement" ? "closed-by-its-work" : "closed")) return "running";
-  // A person's pick replaced the step that runs: its session is ended, and its result is not settled (decision 104).
+  // A person's pick replaced the step that runs: its session is ended, and its result is not settled (#156).
   if (job.pick?.ending) {
     // An implement session over before the pick reached it may have merged untold: that is escalated, not hidden by the pick (#485).
     const own = sessionNamed(store, sessionIdOf(job));
@@ -1009,7 +1009,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // A person put the Item back in To do on the board (src/server/moves.ts): once its session is over (its result is not
   // taken), the job goes with this machine's claim and workspace. The branch stays; the Item starts again at triage.
   // So too once this machine reads, at a fetch or a claim, that another machine's person moved the Item to Backlog (#243): given up as
-  // a move to Backlog here drops it (decision 121). A person's Triage pick there stays.
+  // a move to Backlog here drops it (#221). A person's Triage pick there stays.
   if (!over && (pickedFor(job, "todo") || (item && readInBacklog(job, item)))) {
     const session = sessionNamed(store, sessionIdOf(job) ?? wrapUpOf(job));
     if (session && isLive(session)) return "running";
@@ -1017,9 +1017,9 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     return "not-running";
   }
   // Questions other Items' agents asked made this job, a person answered them otherwise than recommended, and the Item is in Backlog:
-  // its triage does not run again there (decision 121), as `afterRewrite` closes it after answers that keep the recommendations.
+  // its triage does not run again there (#221), as `afterRewrite` closes it after answers that keep the recommendations.
   if (item && !over && item.backlog && job.othersAsked && !pickedFor(job, "triage") && waitingStep(phaseOf(job)) === "triage" && settledOf(job) === undefined) {
-    // What is only here goes first, before its worktree (decision 139): a job these questions made may have built work since.
+    // What is only here goes first, before its worktree (#271): a job these questions made may have built work since.
     await pushBeforeGoing(ctx, job, `${item.ref.id} is in Backlog`);
     if (!still()) return "not-running";
     delete jobs[key];
@@ -1076,7 +1076,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     await handOver(ctx, key, job, item, claimHere);
     return "not-running";
   }
-  // A duplicate question parked here about a pair a person settled on the other Item is withdrawn (decision 119).
+  // A duplicate question parked here about a pair a person settled on the other Item is withdrawn (#209).
   if (item && item.state !== "done" && item.state !== "abandoned" && (await withdrawSettledDuplicates(ctx, job))) return "not-running";
   // Another machine's Scope Soup won the claim the withdrawal needed and goes on: the job here is gone.
   if (!still()) return "not-running";
@@ -1146,7 +1146,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   } catch (error) {
     log.say("orchestrator.reconcile_failed", `Could not check the running sessions: ${errorText(error)}`);
   }
-  // The other projects on this machine pace with this one's reading and running sessions (decision 213), whatever this tick does next.
+  // The other projects on this machine pace with this one's reading and running sessions (#384), whatever this tick does next.
   setPending(store);
   shareWithMachine(store, deps.machine, at);
 
@@ -1162,7 +1162,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     return report;
   }
 
-  // A job an older Scope Soup stored is dropped with its event, not read (decision 136).
+  // A job an older Scope Soup stored is dropped with its event, not read (#211).
   store.tx(() => dropUnreadable(store, at));
   jobs = loadJobs(store);
   const ctx: Context = {
@@ -1222,7 +1222,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       ctx.commit("orchestrator.push_owed", `${rebuilt.item.id}, rebuilt from its log, has work on ${rebuilt.branch} found only here: it is pushed before the claim goes.`, key);
     }
   }
-  // A person handed an item back with a branch: the cycle goes on from the review (docs/PEOPLE.md).
+  // A person handed an item back with a branch: the cycle goes on from the review.
   const handbacksWaiting = await adoptHandbacks(ctx, items, store.list<Change>("change"));
 
   // Below level 4 the merge queue finishes what level 4 began and lets every change go (levels 2 and 3, where the implementor merges).
@@ -1285,7 +1285,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stale = outOfDate(ctx, job, read);
     if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
   }
-  // Lines a job owes are written under a claim written since they were owed (decision 163): one the renewal just wrote lets them go now,
+  // Lines a job owes are written under a claim written since they were owed (#337): one the renewal just wrote lets them go now,
   // after the jobs it found moved to Backlog or out of date went, which takes their questions with them.
   if (Object.values(ctx.jobs).some((job) => owedJobLine(store, job.item) !== undefined)) await flushOutbox(ctx);
 
@@ -1307,7 +1307,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // The roles paused (or stopped) at this level, and how many steps wait for each: named first in the idle reason.
   const off: SessionRole[] = [];
   const waitsFor: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
-  // The pace and what waits for a person (decision 133): the pace is read once per tick, what waits again before each new start (#485);
+  // The pace and what waits for a person (#223): the pace is read once per tick, what waits again before each new start (#485);
   // both are kept for the Usage tab when the tick ends.
   const pace = pacer(store, config, at, deps.machine);
   let waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
@@ -1344,7 +1344,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // A paused role's running sessions finish their step and are settled above; nothing new of that role starts, the others
   // go on. A stopped role (the stop switch, not resumed since) has its running sessions ended too.
   const level = config.level;
-  // A triage, review or implement step a person picked (decisions 104, 105) runs whatever the level, held only by the switches a
+  // A triage, review or implement step a person picked (#156, #159) runs whatever the level, held only by the switches a
   // person can see.
   const personAsked = (job: Job | null | undefined, step: SessionRole): boolean =>
     pickedFor(job, STEP_PICK[step]) !== undefined && switchOnFor(store, step, level);
@@ -1387,9 +1387,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!job) continue;
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
-    // A draft (decision 173) gets no session, whatever its job asked for (a pick made before it was read as one).
+    // A draft (#339) gets no session, whatever its job asked for (a pick made before it was read as one).
     if (!item || item.draft || waitingStep(phaseOf(job)) === null) continue;
-    // Closed by this tick's settle (an approving review with nothing to change, decision 175): the next tick closes the job.
+    // Closed by this tick's settle (an approving review with nothing to change, #386): the next tick closes the job.
     const latest = store.get<WorkItem>(item.ref);
     if (latest && (latest.state === "done" || latest.state === "abandoned")) continue;
     // A drop that waits for its work to be pushed (#271): nothing more starts on it.
@@ -1401,7 +1401,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       reasons.push(`${item.ref.id} waits: a person is talking to one of its sessions`);
       continue;
     }
-    // A person took the item (docs/PEOPLE.md): Scope Soup leaves it alone until it is handed back or released.
+    // A person took the item: Scope Soup leaves it alone until it is handed back or released.
     if (item.holder && !item.holder.actor.bot && holdStands(item.holder, Date.parse(at))) {
       reasons.push(`${item.ref.id} is held by ${item.holder.actor.name}`);
       // Implement anyway meant "now": a person who took the Item since has it, and after their release the level decides again.
@@ -1412,14 +1412,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       }
       continue;
     }
-    // Backlog is no work (decision 121): a person's moves take an Item with work under way to To do. Left is a person's one-off
+    // Backlog is no work (#221): a person's moves take an Item with work under way to To do. Left is a person's one-off
     // triage there, whose implement step waits for To do; work begun (a revision, an implementor's result or session, something to
     // resume, a failed attempt, an approval to merge) never waits, as the board's W says (`firstImplement`, #271).
     if (item.backlog && firstImplement(phaseOf(job)) && pickedFor(job, "implement") === undefined) {
       reasons.push(`${item.ref.id} ${BACKLOG_REASON} before its ${stepAt(job)} step`);
       continue;
     }
-    // An open blocker holds the next step of work under way, as it holds a new Item (decision 3): a person may have added it, or a
+    // An open blocker holds the next step of work under way, as it holds a new Item (#211): a person may have added it, or a
     // person's Triage pick looked at a blocked Item and found it ready. Only that pick runs on a blocked Item (#243).
     if (!(stepAt(job) === "triage" && pickedFor(job, "triage") !== undefined)) {
       // Read now: what it waited for may have closed in this tick (the queue merged it, say).
@@ -1429,7 +1429,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         continue;
       }
     }
-    // The review agreed that nothing is left (decision 175): no session, the Item is closed. A person's In review pick looks again instead.
+    // The review agreed that nothing is left (#386): no session, the Item is closed. A person's In review pick looks again instead.
     if (job.nothingLeft?.approved && stepAt(job) === "review" && pickedFor(job, "in-review") === undefined) {
       if (level >= 3) await closeNothingLeft(ctx, job, item);
       continue;
@@ -1484,7 +1484,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // Nor is one whose job here was dropped in this tick, as another machine went on with it: the next tick reads in its log where it stands (#437).
   const logRead = logsRead(store);
   const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref)) && logRead(each)).sort(compare);
-  // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.
+  // Agents start only from To do (#221): with it empty they are idle, and the status line says so.
   const heldInTodo = readiness.held.filter((held) => !held.item.backlog);
   if (waiting.length + fresh.length === 0 && readiness.ready.length === 0 && heldInTodo.length === 0) {
     const inBacklog = readiness.held.length;
@@ -1563,7 +1563,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (decision.resumeAt && (!report.wakeAt || decision.resumeAt < report.wakeAt)) report.wakeAt = decision.resumeAt;
       break;
     }
-    // The pace (decision 133): one more session only while the windows stay under their pace lines by its end. Work under way is
+    // The pace (#223): one more session only while the windows stay under their pace lines by its end. Work under way is
     // first in line, so a refusal holds what comes after it too. The line rises with time: a later tick may start it.
     const paced = pace.check(step);
     if (!paced.allow) {
@@ -1581,7 +1581,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       startRecheck(ctx, entry.job, entry.retriage, retriageShare?.reason ?? "");
       again = entry.retriage.reasons.join("; ");
     }
-    // Implement anyway (decision 105) goes with triage's notes as they are: no triage again first.
+    // Implement anyway (#159) goes with triage's notes as they are: no triage again first.
     if (entry.job && step === "implement" && awaitsImplement(entry.job) && pickedFor(entry.job, "implement") === undefined) {
       const recheck = await staleTriage(ctx, entry.job, entry.item, items);
       // Its triage is taken again first, and triage is paused: it waits for triage.
@@ -1611,7 +1611,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       }
     }
 
-    // Don't outrun the person (decision 133): new triage, and new work (a first implement step), wait while too much waits for a person.
+    // Don't outrun the person (#223): new triage, and new work (a first implement step), wait while too much waits for a person.
     // Work under way, its fix rounds, the steps an answer resumes and a person's own pick go on; the next entry may start.
     const newKind = personAsked(entry.job, step) ? null : !entry.job ? (step === "triage" ? "triage" : "work") : step === "implement" && firstImplement(phaseOf(entry.job)) ? "work" : null;
     // Counted again: a claim earlier in this tick may have read an Item that waits for a person now (#485).
@@ -1680,7 +1680,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         continue;
       }
       // Never a review of an empty change: the item's work must be on its branch. Only the check that nothing is left, after the
-      // implementor committed nothing (decision 175), reviews an empty branch.
+      // implementor committed nothing (#386), reviews an empty branch.
       if (step === "review" && !job.nothingLeft) {
         const empty = await emptyBranch(ctx, job);
         if (empty) {
@@ -1779,14 +1779,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           }
           continue;
         }
-        // A person picked a state for the Item while its start was prepared (decision 104): their pick stands, and nothing starts.
+        // A person picked a state for the Item while its start was prepared (#156): their pick stands, and nothing starts.
         if (changedMeanwhile(store, jobs, key, entry.job ?? undefined) === "picked") {
           reasons.push(`${entry.item.ref.id} waits: a person changed it while its ${step} step was prepared`);
           continue;
         }
         chosen = step === "implement" ? implementModel(config, job, logOf(entry.item)) : undefined;
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
-        // What the reviewer is asked to judge for a person's review is kept with its review (decision 212).
+        // What the reviewer is asked to judge for a person's review is kept with its review (#462).
         if (step === "review") {
           const asked = criterionAsked(reviewSettings(config), config.level);
           if (asked === undefined) delete job.personAsked;

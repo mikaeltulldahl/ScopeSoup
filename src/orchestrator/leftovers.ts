@@ -1,5 +1,5 @@
 // Leftovers in the project's repository of a pool clone: listing them, recording them on the
-// laptop, and discarding exactly what was listed and recorded (decision 34).
+// laptop, and discarding exactly what was listed and recorded.
 //
 // Only workspaces.ts calls this, and only once it has checked that the item holds the clone and a
 // session of the item ran there. Nothing here decides whether a discard may happen; it decides what

@@ -1,4 +1,4 @@
-// What other people and machines change that no issue listing shows (#413, decision 180): relationships changed on GitHub, and records from
+// What other people and machines change that no issue listing shows (#413): relationships changed on GitHub, and records from
 // another machine. Each on two machines' stores, polled every 20 seconds. All names are synthetic.
 
 import assert from "node:assert/strict";
@@ -176,7 +176,7 @@ describe("a record from another machine is applied at the next poll, also while 
       sync.start();
       while (!next) await new Promise((done) => setImmediate(done));
       for (let each = 0; each < 5; each++) await poll();
-      // The failing part is asked at every poll (decision 180) but written once, not at every poll (#416).
+      // The failing part is asked at every poll (#413) but written once, not at every poll (#416).
       assert.ok(tried >= 5);
       assert.equal(store.eventsOfKinds(["sync.failed"], 10).length, 1);
       await other.votes!.setVotes([{ item, vote: 2.5 }], "Ada");

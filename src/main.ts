@@ -7,7 +7,7 @@
 //   SCOPESOUP_PORT           port (default 0: one the system picks, written to scopesoup.server.json in the data folder)
 //   SCOPESOUP_APP_CHILD      "1" when the app runs it: a line "quit" on the input, or the input closing, stops it
 //   SCOPESOUP_ALLOW_LAN      "1" to allow an address other than loopback; there is no login yet
-//   SCOPESOUP_META_REPO      a git repository (path) whose meta ref holds the items (docs/DESIGN.md,
+//   SCOPESOUP_META_REPO      a git repository (path) whose meta ref holds the items (docs/META_BRANCH.md,
 //                         "Items on a meta branch"); read straight from its object store; fetched and
 //                         written only with SCOPESOUP_META_WRITE=1 ("Writing to the meta branch")
 //   SCOPESOUP_META_WRITE     "1" to let Scope Soup create and edit items, append to their logs, and fetch and push the meta ref
@@ -155,7 +155,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  // The machine's store (decision 213): the budgets, and every project's readings and running sessions, in Scope Soup's home (with
+  // The machine's store (#384): the budgets, and every project's readings and running sessions, in Scope Soup's home (with
   // no home, a development checkout, in this project's data folder: then it is this project's alone).
   const machineStore = openMachineStore(installHome(env), dataDir, found.ok ? configFile : null);
   const storePath = join(dataDir, "scopesoup.sqlite");
@@ -167,13 +167,13 @@ async function main(): Promise<void> {
   }
   store.appendEvent({ kind: "scopesoup.started", actor: "scopesoup", data: { pid: process.pid, version } }, iso());
   // The other projects on this machine count this one's running sessions only while its file is fresh: written every minute, whatever
-  // the tick is waiting for (decision 213).
+  // the tick is waiting for (#384).
   setInterval(() => shareWithMachine(store, machineStore, iso()), HEARTBEAT_MS).unref();
-  // Every agent session's tokens on this machine, for splitting the windows' rises (decision 228).
+  // Every agent session's tokens on this machine, for splitting the windows' rises.
   watchLocalLogs(env, () => new Set(store.list<Session>("session").flatMap((session) => (isLive(session) && session.agentSessionId ? [session.agentSessionId] : []))));
-  // This version's folder stays while this runs, whatever another project's upgrade cleans up (decision 174).
+  // This version's folder stays while this runs, whatever another project's upgrade cleans up (#382).
   if (home) markInUse(home, basename(root));
-  // Jobs an older Scope Soup stored go now, each with its event, before the board can make a job at the same Item (decision 137).
+  // Jobs an older Scope Soup stored go now, each with its event, before the board can make a job at the same Item (#211).
   store.tx(() => dropUnreadable(store, iso()));
   console.log(`Scope Soup ${version}${checkout ? " (development checkout)" : home ? ` from ${home}` : ""}.`);
   if (store.format.migratedFrom !== null) {
@@ -197,7 +197,7 @@ async function main(): Promise<void> {
       // Only for the board; the next round sets it again.
     }
     if (report.problem) console.log(`Fetching the shared settings (refs/scopesoup/meta): ${report.problem}`);
-    // The picks other boards requested of this machine came with the fetch (decision 104).
+    // The picks other boards requested of this machine came with the fetch (#156).
     await server?.carryOutRequests().catch((error: unknown) => console.log(`Carrying out the picks requested of this machine: ${error instanceof Error ? error.message : String(error)}`));
   };
   /** Set below; the fetch carries out the picks requested of this machine once it is there. */
@@ -210,7 +210,7 @@ async function main(): Promise<void> {
   if (first && !first.config) throw new Error(`${configFile}: ${first.error ?? "could not be read"}`);
   const hostSet = hostSettings(first?.config ?? null, env, (path) => resolve(path));
   // What this machine lacks for the project's host (a token, the Jira Cloud email): the board asks for it ("Set up this machine"),
-  // and until it is there the host is not read and no agent starts (decision 98).
+  // and until it is there the host is not read and no agent starts (#127).
   const setup = machineSetup(first?.config ?? null, env);
   if (setup) {
     delete hostSet.github;
@@ -226,8 +226,8 @@ async function main(): Promise<void> {
   const ignored = ignoredVariables(hostSet, env);
   if (ignored.length > 0) console.log(`The configuration file has a host, so these are not read: ${ignored.join(", ")}.`);
   if (env.SCOPESOUP_MACHINE !== undefined) console.log("SCOPESOUP_MACHINE is no longer read: the configuration file's machineName names this machine.");
-  // A GitHub or Jira project's meta branch beside its host: agents' drafts (decision 173), read into the store with only those, and
-  // Scope Soup's records of the issues (decision 176).
+  // A GitHub or Jira project's meta branch beside its host: agents' drafts (#339), read into the store with only those, and
+  // Scope Soup's records of the issues (#399).
   const beside = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? metaBeside(first.config, configFile, multiplayer) : undefined;
   if (beside?.records) hostSet.records = beside.records;
   // What Scope Soup makes outside its config folder goes on the manifest, for offboarding.
@@ -262,7 +262,7 @@ async function main(): Promise<void> {
     await draftsAt?.writer?.share().catch(() => undefined);
     return (await draftsAt?.work.getWork(ref)) ?? null;
   };
-  // The store holds only the project's host as the settings now have it (decision 182): what an earlier host left is dropped here, on every
+  // The store holds only the project's host as the settings now have it (#415): what an earlier host left is dropped here, on every
   // machine at its start, and each host's Items are read again from it when it returns. Not while this machine lacks what the host needs: then
   // no host is read, and the settings say nothing about which Items are the project's.
   if (configured.length > 0 || beside) {
@@ -366,7 +366,7 @@ async function main(): Promise<void> {
     });
     keepAwake = awake;
     const answerWaitHook = answerWaitTickHook(store, desktopNotify(), () => loadSnapshot(store, new Date().toISOString(), claimantOf(writable?.info.machine)));
-    // Several machines share the main branch: only the one that holds the merge queue lease merges (decision 31). SCOPESOUP_MERGE_QUEUE=off leaves it out.
+    // Several machines share the main branch: only the one that holds the merge queue lease merges. SCOPESOUP_MERGE_QUEUE=off leaves it out.
     const machine = writable?.info.machine;
     mergeQueue = machine && env.SCOPESOUP_MERGE_QUEUE !== "off" ? createMergeQueue({ git: realGit, repo: first.config.repoPath, remote: first.config.remote, machine, alone: () => !multiplayer() }) : undefined;
     if (mergeQueue) console.log(multiplayer() ? `Merging waits for the merge queue lease on ${first.config.remote} (this machine: ${machine}).` : "Singleplayer: the merge queue lease is a local ref, never pushed.");
@@ -429,7 +429,7 @@ async function main(): Promise<void> {
     if (repo) return { name: repo.split("/").pop() ?? repo, repository: repo, github: githubPage(repo), remote: repo, folders: {} };
     return null;
   };
-  // The other projects' Usage tabs split the account's history by project (decision 215): this one's sessions and readings, now and then.
+  // The other projects' Usage tabs split the account's history by project (#384): this one's sessions and readings, now and then.
   const projectName = (): string => {
     try {
       return project()?.name ?? basename(dirname(resolve(dataDir)));
@@ -488,7 +488,7 @@ async function main(): Promise<void> {
     })
     : undefined;
 
-  // The warning for a private tracker beside a public code repository (decision 178): read at start without holding anything up, then
+  // The warning for a private tracker beside a public code repository (#410): read at start without holding anything up, then
   // every ten minutes (the reader keeps what it read for an hour, a failed read for ten minutes), and said in the console once per wording.
   const publicCode = createPublicCode({
     tracker: () => {
@@ -728,7 +728,7 @@ async function main(): Promise<void> {
 }
 
 /**
- * The project's GitHub or Jira host as one Approve of a draft moves it there (decision 173): new instances, as a Connect makes them, so
+ * The project's GitHub or Jira host as one Approve of a draft moves it there (#339): new instances, as a Connect makes them, so
  * the move's full listing leaves the sync's host (its cursor and caches) alone. On Jira with a filter an earlier Approve's issue is
  * looked for without it, and a new issue outside it stops the move before the draft is closed.
  */
@@ -747,7 +747,7 @@ function draftMoveTarget(hostSet: HostSettings, env: Record<string, string | und
 }
 
 /**
- * The picks' requests on the meta ref (decision 104), where this machine's private file says the repository is; the shared
+ * The picks' requests on the meta ref (#156), where this machine's private file says the repository is; the shared
  * settings' writer writes and pushes them (singleplayer: kept here, where the only machine reads them).
  */
 function pickRequests(shared: ReturnType<typeof metaSettings>, configFile: string, machine: string): PickRequestPort {

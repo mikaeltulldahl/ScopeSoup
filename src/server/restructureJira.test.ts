@@ -1,4 +1,4 @@
-// A proposed restructuring of a Jira Item (decision 179): the project's issue types say which parents it may have, so one that does not fit
+// A proposed restructuring of a Jira Item (#395): the project's issue types say which parents it may have, so one that does not fit
 // is told to triage, shown on the page and refused at Accept, with Jira's reason; the rest is written through the real adapter on the fake
 // Jira. Synthetic data.
 

@@ -1,7 +1,7 @@
 // The project's shared settings on the meta ref, next to the Items: `settings/settings.json` (the settings, one JSON
 // object) and `settings/log.jsonl` (one line per save: who changed what). The meta ref's name is fixed, so finding the
 // settings needs no setting. Pure: how the files are named, how a save's changes are described, and how two saves made on
-// two machines at once are merged when one is put on top of the other (docs/DESIGN.md, "Items on a meta branch").
+// two machines at once are merged when one is put on top of the other (docs/META_BRANCH.md, "Items on a meta branch").
 
 import { isDeepStrictEqual } from "node:util";
 

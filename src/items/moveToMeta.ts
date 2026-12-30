@@ -1,5 +1,5 @@
-// Moving Items from GitHub Issues or Jira back to the meta branch, from Settings' "Move back to the meta branch" (#134,
-// decision 99): the reverse of `moveToHost.ts`, with its safety rules. Only the issues a person ticked move, so a run that stops
+// Moving Items from GitHub Issues or Jira back to the meta branch, from Settings' "Move back to the meta branch" (#134):
+// the reverse of `moveToHost.ts`, with its safety rules. Only the issues a person ticked move, so a run that stops
 // anywhere is finished by the next:
 //   1. every ticked issue becomes a meta-branch Item, all in one meta commit (`Writer.createItems`): title, description and
 //      verification made inert, references between the moved issues (`#12`, `owner/name#12`, a Jira key) rewritten to the new ids
@@ -49,7 +49,7 @@ export interface SourceItem {
   history: string[];
   /** GitHub's labels on the issue, for its step there. */
   hostLabels?: string[];
-  /** In Backlog where it was (decision 121): it stays there on the meta branch. */
+  /** In Backlog where it was (#221): it stays there on the meta branch. */
   backlog?: true;
 }
 

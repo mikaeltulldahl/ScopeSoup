@@ -44,7 +44,7 @@ function sharedPart(raw: Obj): Obj {
   const shared: Obj = {};
   for (const [key, value] of Object.entries(raw)) {
     if (key === "settings") {
-      // The budgets were this machine's file's (the migration still writes them there, where they are ignored: decision 213).
+      // The budgets were this machine's file's (the migration still writes them there, where they are ignored: #384).
       const ours = Object.entries(value as Obj).filter(([name]) => !PRIVATE_SETTINGS.includes(name) && !RETIRED_PRIVATE_SETTINGS.includes(name));
       if (ours.length > 0) shared.settings = Object.fromEntries(ours);
     } else if (SHARED_KEYS.includes(key)) shared[key] = value;

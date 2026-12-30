@@ -39,7 +39,7 @@ export interface JiraScope {
   /** The link types of Related and Duplicate of (#368); absent, those links are not read. */
   relatesLink?: string;
   duplicateLink?: string;
-  /** The status (category To Do) that is Backlog (decision 121): `transitions.backlog` in the config. Default "Backlog". */
+  /** The status (category To Do) that is Backlog (#221): `transitions.backlog` in the config. Default "Backlog". */
   backlogStatus?: string;
 }
 

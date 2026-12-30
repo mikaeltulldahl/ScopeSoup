@@ -66,7 +66,7 @@ test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has 
   assert.deepEqual(busyElsewhere([issue], {}, NOW, "scopesoup@laptop-a"), [{ item: issue.ref, paths: ["web/b.ts"], triagedAt: triage.at }]);
 });
 
-test("a parent waits on its open children as on blockers, then is ready like any Item; nothing waits for a person to close it (decision 175)", () => {
+test("a parent waits on its open children as on blockers, then is ready like any Item; nothing waits for a person to close it (#386)", () => {
   const free = { holder: undefined };
   const parent = item("A-1", free);
   const child = item("A-2", { ...free, parent: parent.ref });

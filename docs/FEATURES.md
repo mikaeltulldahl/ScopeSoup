@@ -20,7 +20,7 @@ Names below are the Default theme's; the theme picker changes board words.
 - **Rewind**: replays the Overview from meta branch history; "Clean view" hides names for screen recording.
 - **Commits**: main and Item-branch commits in a graph; a main commit links to the Item that merged it.
 - **Stop** and per-lane **Pause / Resume**: Stop pauses everything and ends running sessions; a lane's Pause lets running sessions finish. Starts paused after every start-up, with a "Resume all" banner.
-- **Desktop notification** when everything ready is waiting for an answer (Windows, macOS, Linux).
+- **Desktop notification** when something waits for you and no session is running (Windows, macOS, Linux).
 - **Progress bars**: running steps and checks against earlier runs, with a "likely stuck" tag.
 - **Restart safety**: after a restart or lost local database, jobs are rebuilt from each Item's log and git.
 - **Keep the machine awake** (Windows, `keepAwake`, default true): no sleep while sessions run or work waits.
@@ -52,8 +52,7 @@ Names below are the Default theme's; the theme picker changes board words.
 - **Implement anyway**: overrules a "not ready" triage at any level; History records who.
 - **Proposed restructuring**: triage may propose new Items, edits, links and closes as one list; you Accept, Edit, Reject or stop it, and nothing is written before.
 - **Triage: rewrite of the description**: shown as a diff to Accept, Edit or Reject.
-- **The fence**: before review, the change is compared with triage's paths and size (300, 1000 or 3000 changed lines; 5 files outside the paths); one well beyond stops and asks. People's changes are not fenced.
-- **Decided by the implementor**: cheap decisions the implementor took are listed to Accept or Overturn.
+- **Decided by the implementor**: cheap decisions the implementor took are listed to Accept or Overturn, and the Item is in Your turn until you do or it is done.
 - **Triage again**: redone when what it read changed, within a share of usage (default 5 %) and before work starts.
 - **Models: Triage, Implement, Review** (Settings): a model per role (defaults opus, sonnet, opus), "Effort", and "By size" implementor models that step up one model after two send-backs.
 - **Draft Items**: separate work an agent found becomes a draft in Backlog; on GitHub or Jira nothing reaches the host before you press Approve.

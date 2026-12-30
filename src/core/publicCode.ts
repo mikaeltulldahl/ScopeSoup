@@ -1,5 +1,5 @@
-// The warning for a private tracker beside a public code repository (decision 178). Scope Soup's records of the tracker's issues are
-// on the code repository's meta branch (decision 176), and its commits and branch names carry text based on the issues:
+// The warning for a private tracker beside a public code repository (#410). Scope Soup's records of the tracker's issues are
+// on the code repository's meta branch (#399), and its commits and branch names carry text based on the issues:
 // with a public code repository, anyone can read that. Only a warning: nothing is blocked. One pure decision; reading the visibility
 // is `src/hosts/github/visibility.ts`.
 
@@ -8,7 +8,7 @@ import type { Visibility } from "../model/types.ts";
 /** Where the issues are. A Jira project is never known to be public. */
 export type Tracker = { kind: "github"; repo: string } | { kind: "jira"; site: string; project: string };
 
-/** Singleplayer keeps Scope Soup's records on this machine (decision 93); multiplayer pushes them with the meta branch. */
+/** Singleplayer keeps Scope Soup's records on this machine (#125); multiplayer pushes them with the meta branch. */
 export type Mode = "singleplayer" | "multiplayer";
 
 export interface PublicCodeCase {

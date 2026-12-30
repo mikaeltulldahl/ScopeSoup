@@ -35,7 +35,7 @@ const LIMIT_S = 60;
 /** Who writes on GitHub besides the token's login: a collaborator, who is the board's person too, and someone who may only comment. */
 export const MEMBER = "ada-gh";
 export const STRANGER = "passer-by";
-/** Without push rights, though GitHub calls them a member: a read-only member of the organisation (decision 221). */
+/** Without push rights, though GitHub calls them a member: a read-only member of the organisation (#482). */
 export const READER = "reads-only";
 /** An app's account, with write access: it is no person, so it does not answer either. */
 export const BOT = "helper[bot]";
@@ -386,7 +386,7 @@ export class SimGithub {
         this.reply(id, MEMBER, answer);
         break;
       case "stranger": {
-        // Someone without push rights: a passer-by, a read-only member or an app. None of them answers (decision 221).
+        // Someone without push rights: a passer-by, a read-only member or an app. None of them answers (#482).
         const who = r.pick([STRANGER, READER, BOT])!;
         this.reply(id, who, named(asked, answer));
         return who === STRANGER ? way : who === READER ? "reader" : "bot";

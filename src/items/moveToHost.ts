@@ -1,5 +1,5 @@
-// Moving Items from the meta branch to GitHub Issues or Jira, when the project connects to that host from Settings (#127,
-// decision 98). Only the Items a person ticked move, in four rounds, so a run that stops anywhere is finished by the next:
+// Moving Items from the meta branch to GitHub Issues or Jira, when the project connects to that host from Settings (#127).
+// Only the Items a person ticked move, in four rounds, so a run that stops anywhere is finished by the next:
 //   1. each becomes a new issue (title, description, verification, made inert) whose text ends with a marker line naming the old
 //      id; an issue an earlier run made is found by that marker (on Jira through an unfiltered look at the project) and reused;
 //      one that falls outside the host's filter stops the move before any old Item is touched;
@@ -7,13 +7,13 @@
 //      the text of every moved Item whose text names one; code and addresses are left alone;
 //   3. each Item's history goes to its new issue as one comment, and the old Item gets a `moved` log line naming it;
 //   4. only then, after `beforeClose` says nothing got in the way, the old Items are closed (abandoned).
-// Relationships (decision 177) go with them: a child is made under its parent's new issue (parents first), and once every issue exists
+// Relationships (#394) go with them: a child is made under its parent's new issue (parents first), and once every issue exists
 // each Item's parent is checked by reading it back, its blockers and other links are written, and Jira's "relates to" is added to a
 // parent it could only keep in Scope Soup's record. What points to an Item that is not moved is left out and named in the report.
 // What Scope Soup kept of an Item and the host has no field for (its vote, a person's size and paths) goes in the new issue's record in one commit
 // with a `carried` line (`carryOver`); a rerun writes nothing, and no vote or size already there is overwritten. Moved text keeps code as it is,
 // and on GitHub a bare `#12` links to nothing (`movedText`).
-// Priority and labels (decision 189) are given to the issue as it is made (`keptOf`), so an issue found again has them already; what the host
+// Priority and labels (#430) are given to the issue as it is made (`keptOf`), so an issue found again has them already; what the host
 // cannot hold is named in the row, on a rerun too.
 // A history comment can be posted twice if a run stops between it and its `moved` line.
 // (`githubMove.ts` is the other way: GitHub issues imported into the meta branch.)
@@ -42,7 +42,7 @@ export function inertMoved(text: string): string {
 }
 
 /**
- * Item text on its way to a new host (decision 177): code spans and fenced blocks are moved as they are, everything else is made inert as
+ * Item text on its way to a new host (#394): code spans and fenced blocks are moved as they are, everything else is made inert as
  * `inertMoved` does (also where a code span is malformed or unclosed: it is not code then), and on GitHub a bare `#12` links to nothing.
  * Marker lines and Scope Soup's hidden marks are broken everywhere, in code too, since what reads the text on the host does not know code.
  */
@@ -206,7 +206,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const items = [...options.items].sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }));
   const facts = new Map(items.flatMap((item) => { const own = carriedFacts(item, options.by); return own ? [[item.ref.id, own] as const] : []; }));
   if (facts.size > 0 && !write.carryOver) throw new Error("Scope Soup has nowhere to keep its own records of the new issues, so Items cannot be moved: their votes and sizes would be lost.");
-  // Priority and labels (decision 189) go with the issue when it is made; what the host cannot hold is said in the row. The host's own
+  // Priority and labels (#430) go with the issue when it is made; what the host cannot hold is said in the row. The host's own
   // labels and priorities are read once; a host that cannot say is not a reason to stop.
   const holds = await write.holds?.().catch(() => undefined);
   const keeps = new Map<string, Kept>(items.map((item) => [item.ref.id, keptOf(kind, item, holds)]));

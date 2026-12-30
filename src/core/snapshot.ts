@@ -62,7 +62,7 @@ export interface Snapshot {
   usage: UsageSample | null;
   /** Recent readings, for the forecast. Absent when only the latest is known. */
   usageHistory?: UsageSample[];
-  /** Usage pacing holds the next session back (the orchestrator's last tick, decision 133). */
+  /** Usage pacing holds the next session back (the orchestrator's last tick, #223). */
   paced?: PaceHold;
   /** No agent role is started (paused or stopped): no new session starts. */
   paused: boolean;
@@ -98,7 +98,7 @@ export interface Snapshot {
   /** Work of jobs that went that this machine could not push yet (#271), not while a job here owns the branch: a notice each. Absent when none. */
   /** `letGo`: a person's start over let go of the claim kept for it (#344). */
   owedPushes?: { id: string; branch: string; error: string; since: string; letGo?: true }[];
-  /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (decision 110). Absent when none. */
+  /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (#171). Absent when none. */
   proposedRewrites?: ProposedRewriteView[];
 }
 
@@ -114,7 +114,7 @@ export interface JobStage {
   step: Step;
   /** Where the job is: the lane, the card's wait and its timed waits are read from it. */
   phase: Phase;
-  /** A person picked the step that runs next (decision 104): below the level that shows its switch, no switch holds it. */
+  /** A person picked the step that runs next (#156): below the level that shows its switch, no switch holds it. */
   picked?: true;
   /** Its work could not be pushed for a while (#271): since when, and the last error. A person's turn on the board until it goes through. */
   push?: { since: string; error: string };
@@ -159,7 +159,7 @@ export interface Index {
   mergedWork: Set<string>;
   /** Where each item's job is, by item key. */
   jobByWork: Map<string, JobStage>;
-  /** The Items under each parent, by the parent's key (decision 175: a parent waits on its open children). */
+  /** The Items under each parent, by the parent's key (#386: a parent waits on its open children). */
   children: Map<string, WorkItem[]>;
 }
 

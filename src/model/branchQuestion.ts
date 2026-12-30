@@ -1,4 +1,4 @@
-// The one question Scope Soup asks on a closed Item before it throws away work (#342, decision 162): delete the work on its branch, or
+// The one question Scope Soup asks on a closed Item before it throws away work (#342): delete the work on its branch, or
 // keep it. The answer is read from the Item's record (the meta branch's log, or GitHub's question and answer comments), which every
 // machine reads the same; nothing else keeps it. Pure.
 

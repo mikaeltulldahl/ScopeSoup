@@ -174,7 +174,7 @@ function parkedAsk(job: Job, item: WorkItem | null): ParkedAsk {
   }
 }
 
-/** Where a job is, for the board (decision 2: a person's wait shows in the lane of the stage its work is at). */
+/** Where a job is, for the board (#211: a person's wait shows in the lane of the stage its work is at). */
 export function jobStage(job: Job, now: string): JobStage {
   const phase = phaseOf(job);
   const stage: JobStage["stage"] = phase.at === "queued" ? "queue" : stepAt(job) === "review" || job.reviewedHead ? "review" : job.head || (stepAt(job) === "implement" && job.implement) ? "implement" : "start";

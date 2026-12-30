@@ -170,7 +170,7 @@ describe("questions and answers as comments", () => {
     fresh.close();
   });
 
-  test("a reply whose author's push rights could not be read counts at a later poll once they may be asked again, though no comment changed (decision 221)", async () => {
+  test("a reply whose author's push rights could not be read counts at a later poll once they may be asked again, though no comment changed (#482)", async () => {
     await actions.askQuestions!(ref("6"), [asking[0]!]);
     let clock = Date.parse(at);
     const host = hostOf(() => clock);
@@ -195,7 +195,7 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(fourth.items.find((each) => each.ref.id === "6")?.answers?.map((each) => [each.answer, each.by]), [["down", "mender"]]);
   });
 
-  test("an issue deleted while a reply's push rights could not be read leaves the board, and the polls go on (decision 221)", async () => {
+  test("an issue deleted while a reply's push rights could not be read leaves the board, and the polls go on (#482)", async () => {
     await actions.askQuestions!(ref("7"), [asking[0]!]);
     let clock = Date.parse(at);
     const host = hostOf(() => clock);
@@ -216,7 +216,7 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(fake.calls.filter((call) => call.includes(`${R}/7`)), []);
   });
 
-  test("while GitHub refuses to say who has push rights, the polls do not ask again for the while, and it is said once (decision 221)", async () => {
+  test("while GitHub refuses to say who has push rights, the polls do not ask again for the while, and it is said once (#482)", async () => {
     await actions.askQuestions!(ref("8"), [asking[0]!]);
     let clock = Date.parse(at);
     const warned: string[] = [];
@@ -234,7 +234,7 @@ describe("questions and answers as comments", () => {
     assert.equal(warned.length, 1);
   });
 
-  test("a board answer or a withdrawal is not written over a reply whose author's push rights could not be read now: it is tried again later (decision 221)", async () => {
+  test("a board answer or a withdrawal is not written over a reply whose author's push rights could not be read now: it is tried again later (#482)", async () => {
     const asked = await actions.askQuestions!(ref("9"), [asking[0]!]);
     let clock = Date.parse(at);
     const write = hostOf(() => clock).write!;
@@ -255,7 +255,7 @@ describe("questions and answers as comments", () => {
     assert.equal(posts(), before);
   });
 
-  test("an issue with no question, read again for a reply's push rights that could not be read, leaves the board once deleted (decision 221)", async () => {
+  test("an issue with no question, read again for a reply's push rights that could not be read, leaves the board once deleted (#482)", async () => {
     let clock = Date.parse(at);
     const host = hostOf(() => clock);
     const first = await host.work.listWork();
@@ -270,7 +270,7 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(third.removed?.filter((each) => each.id === "10").map((each) => each.id), ["10"]);
   });
 
-  test("after a refusal of someone's push rights, an issue with no question is not read again for it (decision 221)", async () => {
+  test("after a refusal of someone's push rights, an issue with no question is not read again for it (#482)", async () => {
     let clock = Date.parse(at);
     const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => clock, onRightsRefused: () => undefined });
     const first = await host.work.listWork();
@@ -306,7 +306,7 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(fourth.items.find((each) => each.ref.id === "12")?.answers?.map((each) => [each.answer, each.by, each.proposal]), [["Accept", "skipper", "accepted"]]);
   });
 
-  test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (decision 221)", async () => {
+  test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (#482)", async () => {
     await actions.askQuestions!(ref("5"), [asking[0]!]);
     fake.permissions.set("reader", "read");
     fake.permissions.set("sorter", "triage");
@@ -333,7 +333,7 @@ describe("questions and answers as comments", () => {
     assert.ok(!asked.some((call) => call.includes("helper")));
   });
 
-  test("a person's review answered on the board while the push fails: the answer is on GitHub, and the job goes on from it once the push went through (decision 221)", async () => {
+  test("a person's review answered on the board while the push fails: the answer is on GitHub, and the job goes on from it once the push went through (#482)", async () => {
     const head = "4".repeat(40);
     const reason = "The reviewer approved scopesoup/4. A person reviews it before the merge queue.";
     const asked = await actions.askQuestions!(ref("4"), [{ ...reviewQuestion(reason), parked: "needs-review", step: "review" }]);

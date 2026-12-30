@@ -1,4 +1,4 @@
-// Opening Scope Soup's window (decision 174): the installed app's own window when Chrome or Edge installed it, else a tab of
+// Opening Scope Soup's window (#382): the installed app's own window when Chrome or Edge installed it, else a tab of
 // the default browser. An installed web app has a shortcut in the person's Start menu that the browser made (Chrome:
 // "Chrome Apps\Scope Soup.lnk"; Edge: "Scope Soup.lnk"), whose target is the browser's proxy with `--app-id=...`; starting
 // that shortcut opens the app's window. The page then shows the tab the app was asked for (`/app/api/status`, `shown`).

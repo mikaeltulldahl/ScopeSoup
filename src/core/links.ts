@@ -1,5 +1,5 @@
-// The links between Items a person sees and edits on the Item page (#368), the parent among them (decision 175), and the loop and
-// ring checks (#365, decision 106). An Item's links are read from both sides: its own blockers, parent and the links its host keeps, the
+// The links between Items a person sees and edits on the Item page (#368), the parent among them (#386), and the loop and
+// ring checks (#365, #168). An Item's links are read from both sides: its own blockers, parent and the links its host keeps, the
 // other Items' blockers, parents and links that name it, and the links only Scope Soup keeps (its record, on hosts that cannot keep a
 // type). A parent waits on its open children as an Item waits on its blockers. Pure.
 
@@ -13,11 +13,11 @@ export const LINK_WORDS: Record<LinkType, string> = { blockedBy: "blocked by", b
 
 /**
  * How a link reads from one Item: `blocks` is the other side of `blockedBy`, `duplicatedBy` of `duplicateOf`, `child` of `parent`
- * (decision 175).
+ * (#386).
  */
 export type LinkSide = "blockedBy" | "blocks" | "related" | "duplicateOf" | "duplicatedBy" | "conflictsWith" | "parent" | "child";
 
-/** The parent link as a person adds it on the Item page (decision 175): this Item's parent, or one of its children. */
+/** The parent link as a person adds it on the Item page (#386): this Item's parent, or one of its children. */
 export type ParentLinkType = "parent" | "child";
 export const PARENT_LINK_TYPES: readonly ParentLinkType[] = ["parent", "child"];
 export const PARENT_WORDS: Record<ParentLinkType, string> = { parent: "child of", child: "parent of" };
@@ -54,12 +54,12 @@ export function keptAs(subject: Ref, type: LinkType, other: Ref): { from: Ref; t
   return type === "blocks" ? { from: other, type: "blockedBy", to: subject } : { from: subject, type, to: other };
 }
 
-/** Who made a draft's link to the Item it was proposed from (decision 173). */
+/** Who made a draft's link to the Item it was proposed from (#339). */
 export const proposedWords = (role: string): string => `the ${role}, which proposed this draft`;
 
 /**
  * The links an Item keeps itself on its host: its blockers, its `links`, a close as a duplicate, and a draft's Related link to the Item
- * it was proposed from (decision 173, kept in its log's `created` line, on any host).
+ * it was proposed from (#339, kept in its log's `created` line, on any host).
  */
 function ownLinks(work: WorkItem): { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept; by?: string }[] {
   const links: { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept; by?: string }[] = [
@@ -106,7 +106,7 @@ export function refOf(key: string): Ref {
   return { host, kind: kind as Ref["kind"], id: rest.join(":") };
 }
 
-/** The Items `item` is linked to with `conflictsWith`, from either side (its first implement step waits while one is busy, decision 115). */
+/** The Items `item` is linked to with `conflictsWith`, from either side (its first implement step waits while one is busy, #187). */
 export function conflictsOf(item: WorkItem, works: readonly WorkItem[], stored: readonly StoredLink[]): Ref[] {
   return linksOf(item, works, stored).filter((link) => link.side === "conflictsWith").map((link) => link.other);
 }
@@ -119,7 +119,7 @@ export function hasLink(item: WorkItem, type: LinkType, other: Ref, works: reado
 
 const isOpen = (work: WorkItem | undefined): boolean => !!work && work.state !== "done" && work.state !== "abandoned";
 
-/** One wait between two Items: `item` is blocked by `on`, or has `on` as an open child (decision 175). */
+/** One wait between two Items: `item` is blocked by `on`, or has `on` as an open child (#386). */
 export interface WaitLink {
   item: Ref;
   as: "blockedBy" | "child";
@@ -161,8 +161,8 @@ function waitPath(from: WorkItem, target: Ref, { work, children }: WaitGraph): W
 }
 
 /**
- * Whether `from` already waits on `target`, directly or through other open Items' blockers and open children (decision 106; a parent
- * waits on its open children, decision 175). A blocker of `target` on `from`, or `from` made a child of `target`, would then make a
+ * Whether `from` already waits on `target`, directly or through other open Items' blockers and open children (#168; a parent
+ * waits on its open children, #386). A blocker of `target` on `from`, or `from` made a child of `target`, would then make a
  * ring of waits.
  */
 export function waitsThrough(from: WorkItem, target: Ref, works: readonly WorkItem[]): boolean {
@@ -170,7 +170,7 @@ export function waitsThrough(from: WorkItem, target: Ref, works: readonly WorkIt
 }
 
 /**
- * The ring of waits `item` is in, or would be in once opened (decision 184); null when there is none. It starts at the ring's first
+ * The ring of waits `item` is in, or would be in once opened (#422); null when there is none. It starts at the ring's first
  * Item by id, so every Item of a ring is told the same.
  */
 export function ringOf(item: WorkItem, waits: WaitGraph | readonly WorkItem[]): WaitLink[] | null {
@@ -227,7 +227,7 @@ export function childMap(works: readonly WorkItem[]): Map<string, WorkItem[]> {
 }
 
 /**
- * The open children `item` waits on (decision 175): those the store has (`children`, from `childMap`, or `works`), and how many in all.
+ * The open children `item` waits on (#386): those the store has (`children`, from `childMap`, or `works`), and how many in all.
  * When the store has as many children as the host counts, open or done, the store says (it reads each child's own close, where the
  * parent's count may be older); else the host's open count when it says more (GitHub's sub-issue summary, Jira's sub-tasks: children
  * the store does not have).
@@ -235,7 +235,7 @@ export function childMap(works: readonly WorkItem[]): Map<string, WorkItem[]> {
 export function openChildrenOf(item: WorkItem, children: ReadonlyMap<string, readonly WorkItem[]> | readonly WorkItem[]): { known: WorkItem[]; count: number } {
   const listed = Array.isArray(children) ? childrenOf(item.ref, children as readonly WorkItem[]) : ((children as ReadonlyMap<string, readonly WorkItem[]>).get(refKey(item.ref)) ?? []);
   const known = listed.filter(isOpen);
-  // A child whose parent is only in its log is not one the host counts (decision 175).
+  // A child whose parent is only in its log is not one the host counts (#386).
   const onHost = (list: readonly WorkItem[]): number => list.filter((child) => !child.parentInLog).length;
   const all = onHost(listed) >= (item.children ?? item.openChildren);
   return { known, count: all ? known.length : known.length - onHost(known) + Math.max(onHost(known), item.openChildren) };

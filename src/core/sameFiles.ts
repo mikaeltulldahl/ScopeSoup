@@ -95,7 +95,7 @@ export function pathsOverlap(a: readonly string[], b: readonly string[]): boolea
 }
 
 /**
- * Whether an Item waits on `target` through the blockers and children of open Items (`items`, decision 175: a parent waits on its open
+ * Whether an Item waits on `target` through the blockers and children of open Items (`items`, #386: a parent waits on its open
  * children), by its ref: `target` is among its open blockers or children, or among theirs, and so on. A busy Item that does holds `target` back from nothing (`sameFilesWait`): else the two wait on each other
  * for good. False for an Item not in `items`.
  */

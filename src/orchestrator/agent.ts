@@ -1,7 +1,7 @@
 // The one interface between Scope Soup and an agent provider: the agent CLI Scope Soup starts for a session.
 // Everything that depends on which CLI runs sits behind it, in `providers/<name>/`: starting a session, reading its events,
 // resuming it, limiting its commands, reading usage, and asking for an answer that fits a schema. The runner, the cycle and
-// the board use only this. `docs/research/providers.md` is what it was shaped from.
+// the board use only this.
 
 import type { LocalRequest } from "../core/localTokens.ts";
 import type { ProjectConfig } from "../config/types.ts";
@@ -67,7 +67,7 @@ export interface AgentResult {
   /** Present only when the run produced an answer that fits the schema. */
   structuredOutput?: unknown;
   hasStructuredOutput: boolean;
-  /** Dollars the session was billed, only when it ran on an API key; a plan's sessions cost a share of its windows instead (decision 209). */
+  /** Dollars the session was billed, only when it ran on an API key; a plan's sessions cost a share of its windows instead. */
   costUsd?: number;
   /** Premium requests the agent's session used so far, for a plan that counts them. */
   premiumRequests?: number;
@@ -135,7 +135,7 @@ export interface AllowanceBudget extends AllowanceWords {
 }
 
 /**
- * The requests an agent CLI logged on this machine, read incrementally (decision 228): only each request's time, agent session id,
+ * The requests an agent CLI logged on this machine, read incrementally: only each request's time, agent session id,
  * model and token counts are read, and only the time, the session and a price-weighted sum are kept.
  */
 export interface LocalLog {
@@ -159,7 +159,7 @@ export interface AgentProvider {
   readonly advice: ProgramAdvice;
   /**
    * The models it knows by name, weakest first: the choices of the implementor's model per size on Settings, and the order the
-   * step-up after review's send-backs follows (decision 105). Absent: none known, so no step-up.
+   * step-up after review's send-backs follows (#159). Absent: none known, so no step-up.
    */
   readonly models?: readonly string[];
   /** Environment variables that carry the provider's API key: never passed to a project's setup command (`setup.ts`). */
@@ -199,7 +199,7 @@ export interface AgentProvider {
   readUsage?(config: ProjectConfig, env: Env): Promise<UsageSample | null>;
   /**
    * The CLI's own logs of every session on this machine (Scope Soup's and a person's own), for splitting the windows' rises by
-   * tokens (decision 228). Absent: the CLI keeps none that say tokens per session.
+   * tokens. Absent: the CLI keeps none that say tokens per session.
    */
   localLog?(env: Env): LocalLog;
 

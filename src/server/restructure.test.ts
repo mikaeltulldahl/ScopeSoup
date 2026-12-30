@@ -1,4 +1,4 @@
-// A proposed restructuring from triage, decided on the item page (`POST /api/proposal`, decision 179): the list is checked against the
+// A proposed restructuring from triage, decided on the item page (`POST /api/proposal`, #395): the list is checked against the
 // Items as they are, then carried out; a failure at any write, or a store lost there, does nothing twice and loses nothing. Names are
 // synthetic.
 

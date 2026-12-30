@@ -1,5 +1,5 @@
 // `items/<id>/log.jsonl`: one JSON object per line, append-only. Pure parsing, and the fold of a
-// log into the item's current picture. The format is in docs/DESIGN.md ("Items on a meta branch").
+// log into the item's current picture. The format is in docs/META_BRANCH.md ("Items on a meta branch").
 //
 // Nothing here is fatal: a line that cannot be read, or a known kind with fields that do not fit,
 // is kept with its problem and counted; a kind Scope Soup does not know is kept and counted.
@@ -190,7 +190,7 @@ export interface LogPicture {
   entries: number;
   /** Every readable line once, in fold order: the item's history. */
   lines: LogEntry[];
-  /** The restructurings begun (decision 183). */
+  /** The restructurings begun (#418). */
   restructurings: BegunRestructuring[];
   /** Entries of a kind Scope Soup does not know: kept, counted, otherwise ignored. */
   unknown: LogEntry[];
@@ -406,7 +406,7 @@ export function foldLog(log: ParsedLog): LogPicture {
           // answers it any more, so it is not an open question and the item is not held by it.
           else if (reason && (text(fields.description) || text(fields.verification))) break;
         }
-        // A new set of questions from the same writer replaces the set still open (decision 1 of #211).
+        // A new set of questions from the same writer replaces the set still open (#211).
         if (set) picture.openQuestions = picture.openQuestions.filter((open) => !(open.set !== undefined && open.set !== set && sameActor(open.by, by)));
         // An answer naming this question may fold before it: the same instant from a machine that sorts earlier, or another clock.
         const early = earlyAnswers.findIndex((answer) => answer.to === Date.parse(at) && (answer.toBy === undefined || sameActor(by, answer.toBy)) && (answer.toQuestion === undefined || answer.toQuestion === question) && (answer.toSet === undefined || set === undefined || answer.toSet === set));
@@ -514,8 +514,8 @@ export function foldLog(log: ParsedLog): LogPicture {
         break;
       case "blocked": {
         // Scope Soup's own blockers (a triage's, or a person's hold): the newest line says them all, and an empty `on` clears them.
-        // The newest is the one with the greatest `after` (how many blocked lines its writer had read), as for restarts (decision
-        // 140): a line decided earlier and written late, or folded late by a fast clock, loses to one decided after reading it.
+        // The newest is the one with the greatest `after` (how many blocked lines its writer had read), as for restarts
+        // (#277): a line decided earlier and written late, or folded late by a fast clock, loses to one decided after reading it.
         const on = data.on;
         const after = data.after;
         if (!Array.isArray(on) || !on.every((id) => typeof id === "string" && isItemId(id))) bad("a blocked line needs `on`, a list of item ids");
@@ -529,10 +529,10 @@ export function foldLog(log: ParsedLog): LogPicture {
         break;
       }
       case "created":
-      // A person approved a draft, or began to (its move to GitHub or Jira, decision 173); read by `toWork` (map.ts).
+      // A person approved a draft, or began to (its move to GitHub or Jira, #339); read by `toWork` (map.ts).
       case "approving":
       case "approved":
-      // A person began to decide on a restructuring (decision 183); read by `toWork`, in the file's order.
+      // A person began to decide on a restructuring (#418); read by `toWork`, in the file's order.
       case "restructuring":
       case "session":
       // One review role's verdict (#463); the round's own `review` line is the one that counts.

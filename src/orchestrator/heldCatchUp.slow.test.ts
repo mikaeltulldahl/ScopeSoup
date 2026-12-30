@@ -274,7 +274,7 @@ for (const pooled of [false, true]) {
   const kind = pooled ? "a pool clone" : "a worktree";
   const place = (w: World, workspace = "fake_work_1"): string => (pooled ? join(w.dir, "pool", "one") : slotPathFor(w.store, w.config, workspace)!);
 
-  test(`whether the Item's workspace holds work (decision 175), in ${kind}: null only for an empty branch, checked out and clean; else what is there`, async () => {
+  test(`whether the Item's workspace holds work (#386), in ${kind}: null only for an empty branch, checked out and clean; else what is there`, async () => {
     const w = world(pooled);
     const runner = w.runner();
     await run(runner, request());
@@ -304,7 +304,7 @@ for (const pooled of [false, true]) {
     assert.match((await runner.workHeld!(BRANCH, "fake_work_3")) ?? "", /is gone/);
   });
 
-  test(`work the session switched away from and back (decision 175, #412), in ${kind}: a commit on another branch, on a detached HEAD, and a stash are found; what reached main is not`, async () => {
+  test(`work the session switched away from and back (#386, #412), in ${kind}: a commit on another branch, on a detached HEAD, and a stash are found; what reached main is not`, async () => {
     const w = world(pooled);
     const runner = w.runner();
     await run(runner, request());
@@ -356,7 +356,7 @@ for (const pooled of [false, true]) {
     assert.equal(await runner2.workHeld!(BRANCH, "fake_work_1"), null, "no stash left");
   });
 
-  test(`stashes and commits that are not this Item's (decision 175, #412), in ${kind}: another worktree's stash, another Item's earlier work`, async () => {
+  test(`stashes and commits that are not this Item's (#386, #412), in ${kind}: another worktree's stash, another Item's earlier work`, async () => {
     const w = world(pooled);
     const runner = w.runner("first.txt");
     // Earlier work in the same workspace, by an Item that is done with it: a commit, and a stash on its branch.
@@ -390,7 +390,7 @@ for (const pooled of [false, true]) {
     assert.match((await empty.workHeld!(OTHER, "fake_work_2")) ?? "", /mine.* on mine-elsewhere/);
   });
 
-  test(`an Item no session built on (decision 179), with ${kind}s: nothing is there, or a branch left in any repository of this machine, pushed, or not readable`, async () => {
+  test(`an Item no session built on (#395), with ${kind}s: nothing is there, or a branch left in any repository of this machine, pushed, or not readable`, async () => {
     const w = world(pooled);
     const runner = w.runner();
     const held = (): Promise<string | null> => runner.workHeld!(OTHER, "fake_work_2", false);

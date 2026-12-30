@@ -38,7 +38,7 @@ const SAFE: Record<string, true | ((value: unknown, err: (message: string) => vo
   // Numbers; validation holds them within their bounds. No reason is asked for.
   settings: (value, err) => nested(value, "settings", SETTING_NAMES, ["value"], err),
   // The model per role (null or "" removes it, so the role runs on its default model). allowedTools, permissionMode and maxTurns govern what a session may do.
-  // The implementor's model per size (decision 105) is saved whole; a null or empty one is "same as the role's model".
+  // The implementor's model per size (#159) is saved whole; a null or empty one is "same as the role's model".
   roles: (value, err) => nested(value, "roles", ROLE_NAMES, ["model", "effort", "modelBySize"], err),
   // What level 4 needs, saved together with `level: 4` (refused below it); validation checks their form.
   checkCommand: true,
@@ -51,13 +51,13 @@ const SAFE: Record<string, true | ((value: unknown, err: (message: string) => vo
   sharedResources: true,
   // Agents' images: pushed to the remote or not, and how long a closed Item's are kept (validation checks the form).
   media: true,
-  // What a reviewer's `should` findings on an approved change do: "fix" or "draft" (decision 95).
+  // What a reviewer's `should` findings on an approved change do: "fix" or "draft" (#126).
   review: true,
-  // The label on Items an AI made or rewrote: false, true or a name (decision 97).
+  // The label on Items an AI made or rewrote: false, true or a name (#129).
   labels: true,
   // The prompt cache lifetime of the sessions Scope Soup starts: "5m" or "1h" (#338).
   promptCacheTtl: true,
-  // Singleplayer (false) or multiplayer (true): this machine's, in its private file (decision 93).
+  // Singleplayer (false) or multiplayer (true): this machine's, in its private file (#125).
   multiplayer: true,
   // A Jira host's filter and the components of new Items (#141); null or empty removes one. Everything else of the host changes
   // only through Connect.
@@ -338,7 +338,7 @@ export async function editConfig(file: string, change: unknown, options: EditOpt
 
   const read = readFiles(file, options);
   if (!read.ok) return { ok: false, status: 500, errors: read.errors };
-  // Singleplayer to multiplayer: the remote's shared settings first (decision 98). Joining them is checked against them, and
+  // Singleplayer to multiplayer: the remote's shared settings first (#127). Joining them is checked against them, and
   // done only after every other check, just before this machine's file is written.
   let join: { commit: string; raw: Obj; backup: string } | undefined;
   if (change.multiplayer === true && read.files.raw.multiplayer === false) {
@@ -468,7 +468,7 @@ export async function connectHost(file: string, connection: HostConnection, opti
     const old = isObj(current.host) && current.host.kind === connection.host.kind ? Object.fromEntries(Object.entries(current.host).filter(([key]) => !CONNECT_KEYS.includes(key))) : {};
     return { ...current, host: { ...old, ...connection.host } };
   };
-  // This machine's part of each host stays side by side (`meta`, `jira`): only the active host's is read (decision 98).
+  // This machine's part of each host stays side by side (`meta`, `jira`): only the active host's is read (#127).
   const nextOwn: Obj = { ...migrated.raw };
   if (connection.email !== undefined) nextOwn.jira = { ...(isObj(nextOwn.jira) ? nextOwn.jira : {}), email: connection.email };
   if (connection.meta !== undefined) nextOwn.meta = { ...(isObj(nextOwn.meta) ? nextOwn.meta : {}), ...connection.meta };
@@ -497,7 +497,7 @@ export async function connectHost(file: string, connection: HostConnection, opti
  */
 export type ConfigView =
   | { present: false }
-  | { present: true; file: string; raw: unknown; config: ProjectConfig | null; errors: string[]; safeFields: string[]; sharedFields: string[]; defaultModels: Readonly<Record<string, string>>; setupWatchDefault: readonly string[]; levels: LevelChoice[]; mergeQueue: MergeQueueSetup | null; /** The implement role's provider's known models, weakest first: the choices per size (decision 105). */ implementModels?: readonly string[] };
+  | { present: true; file: string; raw: unknown; config: ProjectConfig | null; errors: string[]; safeFields: string[]; sharedFields: string[]; defaultModels: Readonly<Record<string, string>>; setupWatchDefault: readonly string[]; levels: LevelChoice[]; mergeQueue: MergeQueueSetup | null; /** The implement role's provider's known models, weakest first: the choices per size (#159). */ implementModels?: readonly string[] };
 
 export function readConfigView(file: string | undefined, options: EditOptions = {}): ConfigView {
   if (file === undefined) return { present: false };

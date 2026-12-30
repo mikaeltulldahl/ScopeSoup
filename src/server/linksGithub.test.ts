@@ -1,5 +1,5 @@
 // A GitHub Item's links that GitHub has no link for (#368): Related, Conflicts with and Duplicate of on an open issue go in Scope Soup's
-// records of the issue, the full list of each in a `links` line, so another machine reads them too (decision 115's wait for a
+// records of the issue, the full list of each in a `links` line, so another machine reads them too (#187's wait for a
 // conflict crosses machines). The real adapter with its conventions on a fake GitHub; nothing reaches the network. Synthetic names.
 
 import assert from "node:assert/strict";
@@ -199,7 +199,7 @@ test("an Edit is checked whole before it writes: blockers with labels change not
   }
 });
 
-test("an issue reopened on GitHub that closes a ring of waits: the board says the Items wait on each other and which link to remove, until it is removed (decision 184)", async () => {
+test("an issue reopened on GitHub that closes a ring of waits: the board says the Items wait on each other and which link to remove, until it is removed (#422)", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const store = openStore(":memory:");

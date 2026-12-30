@@ -78,7 +78,7 @@ it("random runs on GitHub keep the rules, apart from the known failures, and rea
   // The runs reach what the rules are about.
   if (ONE === undefined) {
     for (const what of WANTED) assert.ok((seen.get(what) ?? 0) > 0, `the runs never reached ${what}`);
-    // Alternatives with "|": a reply from someone without push rights is one of three (decision 221).
+    // Alternatives with "|": a reply from someone without push rights is one of three (#482).
     if (LONG) for (const what of WANTED_LONG) assert.ok(what.split("|").some((each) => (seen.get(each) ?? 0) > 0), `the long runs never reached ${what}`);
   }
 });

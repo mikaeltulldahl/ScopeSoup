@@ -35,7 +35,7 @@ export interface HostSettings {
    * name. Absent only without a configuration file, and then nothing may be written.
    */
   machine?: string;
-  /** Scope Soup's records of the GitHub or Jira issues (decision 176); absent, the ones on `meta` when that is there too. */
+  /** Scope Soup's records of the GitHub or Jira issues (#399); absent, the ones on `meta` when that is there too. */
   records?: Records;
   /** For a command that only reads: the meta branch is fetched and never pushed. */
   fetchOnly?: boolean;
@@ -88,8 +88,8 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
 }
 
 /**
- * The meta branch beside a GitHub or Jira project's host, in the project's clone, with writes on: its drafts (decision 173) and Scope
- * Soup's records of its issues (decision 176). Its commits are by the author `meta` in this machine's file names, else by Scope Soup, and
+ * The meta branch beside a GitHub or Jira project's host, in the project's clone, with writes on: its drafts (#339) and Scope
+ * Soup's records of its issues (#399). Its commits are by the author `meta` in this machine's file names, else by Scope Soup, and
  * a draft's id has its prefix, else one made from the machine's name. Singleplayer (`shares`): this machine's meta ref only.
  */
 export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean, fetchOnly = false): MetaBranchHost {
@@ -183,7 +183,7 @@ export function describeHosts(settings: HostSettings): string {
   return `Syncing ${names.join(" and ")} (host from the ${settings.from === "file" ? "configuration file" : "environment"}).`;
 }
 
-/** What this machine still needs for the project's host, before it starts agents (decision 98). */
+/** What this machine still needs for the project's host, before it starts agents (#127). */
 export interface MachineSetup {
   kind: "github" | "jira" | "metaBranch";
   /** In words, each with where it goes: `jira.email` (this machine's file), `SCOPESOUP_JIRA_TOKEN` (the environment). */

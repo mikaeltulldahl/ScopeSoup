@@ -1,4 +1,4 @@
-// What a move keeps of an Item's priority and labels (decision 189), and what it says it cannot. Pure: no host is called here; what a
+// What a move keeps of an Item's priority and labels (#430), and what it says it cannot. Pure: no host is called here; what a
 // host has now (`HostHolds`) is given. Used by the move itself and by the preview before it, so both say the same.
 
 import type { Priority, WorkItem } from "../model/types.ts";

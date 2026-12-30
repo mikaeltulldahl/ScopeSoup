@@ -198,7 +198,7 @@ describe("chat", { concurrency: 4 }, () => {
     assert.equal(existsSync(join(cwd, ".git")), true);
   });
 
-  test("an implementor's session on its size's model (decision 105) keeps that model for a chat turn", async () => {
+  test("an implementor's session on its size's model (#159) keeps that model for a chat turn", async () => {
     const w = world();
     step(w.store, "s8", "implement", "agent-up", "2026-11-18T09:30:00.000Z", { model: "opus" });
     writeFileSync(w.hold, "");
@@ -295,7 +295,7 @@ describe("chat", { concurrency: 4 }, () => {
   });
 });
 
-test("a message is refused while the approved change waits for a person's review: a turn could commit what the person did not see (decision 212)", async () => {
+test("a message is refused while the approved change waits for a person's review: a turn could commit what the person did not see (#462)", async () => {
   const w = world({ at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "A person reviews it before the merge queue.", at: "2026-11-18T09:30:00.000Z" } } });
   assert.match(w.chat.view(KEY).blocked ?? "", /waits for a person's review/);
   const sent = await w.chat.send(KEY, "agent-impl", "Hello?");

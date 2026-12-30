@@ -50,7 +50,7 @@ export interface GitHubConfig {
   records?: Records;
   /** Told the name of each label Scope Soup created (not one that existed), for offboarding's manifest. */
   onLabelCreated?: (name: string) => void;
-  /** Told once when the token may not read who has push rights (decision 221), for the person to see. Default `console.warn`. */
+  /** Told once when the token may not read who has push rights (#482), for the person to see. Default `console.warn`. */
   onRightsRefused?: (line: string) => void;
 }
 
@@ -248,7 +248,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
   };
 
-  // Who may answer: people with push rights, asked of GitHub and kept a while (decision 221).
+  // Who may answer: people with push rights, asked of GitHub and kept a while (#482).
   const rights = pushRights(client, now, config.onRightsRefused ?? ((line: string) => console.warn(line)));
   const commented = config.conventions
     ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
@@ -671,7 +671,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       await client.send("PATCH", r(`/issues/${work.id}`), { state: "closed", state_reason: "completed" });
       const after = await reread(work);
       failIf(work, after.state === "closed" ? [] : ["state not closed"]);
-      // To do is a lane of open issues only (decision 121): a closed one keeps no `scopesoup:todo`.
+      // To do is a lane of open issues only (#221): a closed one keeps no `scopesoup:todo`.
       const todo = hasLabel(labelNames(after.labels ?? []), TODO_LABEL);
       if (todo) {
         await removeLabels(work, [todo]);
@@ -709,7 +709,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     /** A new issue. The priority is the label `priority:<name>`, as everywhere on GitHub. */
     async createWork(input) {
       const labels = [...(input.labels ?? []), ...(input.priority ? [`priority:${input.priority}`] : []), ...(input.lane === "todo" ? [TODO_LABEL] : [])];
-      // New Items land in Backlog (decision 121): only a person's pick of To do gives the issue the label.
+      // New Items land in Backlog (#221): only a person's pick of To do gives the issue the label.
       for (const name of labels) await ensureLabel(name, true);
       // GitHub has no verification field: it is the body's `## Verification` section.
       const body = input.verification?.trim() ? spliceBody(input.body ?? "", { verification: input.verification }) : input.body;
@@ -770,7 +770,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
           if (!open) Object.assign(fields, { state: "open", state_reason: "reopened" });
         }
       }
-      // To do is a lane of open issues only (decision 121): a close takes `scopesoup:todo` off, and a reopen puts the issue in To do,
+      // To do is a lane of open issues only (#221): a close takes `scopesoup:todo` off, and a reopen puts the issue in To do,
       // as on the meta branch (whose `lane` line goes when the state leaves todo), unless the patch picks Backlog.
       // A close that is done again (its label write failed before) still takes the label.
       const closing = patch.state === "done" || patch.state === "abandoned";

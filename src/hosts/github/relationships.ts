@@ -1,4 +1,4 @@
-// The relationships of every open issue in one listing (decision 180). GitHub leaves `updated_at` as it was on both issues when a parent,
+// The relationships of every open issue in one listing (#413). GitHub leaves `updated_at` as it was on both issues when a parent,
 // sub-issue or blocker is added or removed, and on the issue that waits when the one it waits on is closed or reopened, so the issue
 // listing with `since` shows none of it. REST would need a request for each blocked issue; GraphQL gives 100 issues in one.
 

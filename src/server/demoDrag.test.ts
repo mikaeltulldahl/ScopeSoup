@@ -96,7 +96,7 @@ test("the demo's To do: every slot the drag offers each card is where the server
     const start = await todo();
     const keys = start.map((card) => card.key);
     // The owner's board: a divider with cards below it, every card with a band, rising down the lane. The parent #55 waits on its open
-    // children in Blocked (decision 175), not in To do.
+    // children in Blocked (#386), not in To do.
     assert.ok(start.some((card) => card.band! >= 32) && start.some((card) => card.band! < 32), keys.join(" "));
     assert.ok(!start.some((card) => card.label === "#55"));
     const bands = start.map((card) => card.band!);

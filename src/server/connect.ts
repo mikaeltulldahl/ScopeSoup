@@ -1,4 +1,4 @@
-// Settings' "Connect to GitHub Issues" and "Connect to Jira" (#127, decision 98): what the dialog sent, read into the shared
+// Settings' "Connect to GitHub Issues" and "Connect to Jira" (#127): what the dialog sent, read into the shared
 // `host` (and Jira Cloud's email for this machine), then one look at the host with the token from the environment, so the dialog
 // can say what connecting would do before anything is written. The token is only read from the environment: never asked for,
 // shown or kept. The Items a person ticks move with `src/items/moveToHost.ts`; the rest stay on the meta branch. The same dialog
@@ -50,7 +50,7 @@ export function hostFor(kind: ConnectKind, connection: HostConnection, token: st
 }
 
 /**
- * What the preview says of the priority and labels of the Items that would move to the host (decision 189): what goes along, which labels
+ * What the preview says of the priority and labels of the Items that would move to the host (#430): what goes along, which labels
  * are new there, and what is not kept. The host is read for its labels and priorities; one that cannot be read leaves that out, and says so.
  */
 export async function keepPreview(kind: ConnectKind, connection: HostConnection, deps: ConnectDeps, records: Records | undefined, moving: readonly WorkItem[]): Promise<string[]> {

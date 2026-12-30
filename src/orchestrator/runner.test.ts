@@ -141,7 +141,7 @@ test("a session gets the token its item commands need on the project's host, and
   assert.deepEqual(await given({ kind: "jira", site: "https://jira.example.test", project: "DEMO", deployment: "datacenter", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_JIRA_TOKEN"]);
 });
 
-test("a session signed in to a plan keeps no dollars: its cost figure bills nothing (decision 209)", async () => {
+test("a session signed in to a plan keeps no dollars: its cost figure bills nothing", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
   const session = await w.runner.finished((await w.runner.start(request())).ref.id);
   assert.equal(session.status, "succeeded");
@@ -150,7 +150,7 @@ test("a session signed in to a plan keeps no dollars: its cost figure bills noth
   await w.runner.releaseWorkspace(workspaceKey(ITEM));
 });
 
-test("a model in place of the role's (the implementor's by size, decision 105) goes to the CLI and on the session", async () => {
+test("a model in place of the role's (the implementor's by size, #159) goes to the CLI and on the session", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
   const session = await w.runner.finished((await w.runner.start(request({ model: "opus" }))).ref.id);
   assert.equal(session.model, "opus");
@@ -891,7 +891,7 @@ test("closed Items' branches: a done Item's head within a revision that merged g
   assert.notEqual(g(remote, "branch", "--list", "scopesoup/6"), "");
 });
 
-// A person answered Delete about the branch (decision 162): this clone's copy holds work found nowhere else, and still goes. Without that
+// A person answered Delete about the branch (#342): this clone's copy holds work found nowhere else, and still goes. Without that
 // answer it is kept, and its commits beyond main counted for the question.
 test("closed Items' branches: a branch a person said to delete goes even with work found nowhere else (#337, #342)", async () => {
   const w = world("success");

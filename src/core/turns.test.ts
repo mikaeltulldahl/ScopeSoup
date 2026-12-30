@@ -85,7 +85,7 @@ test("a ready Item whose next step is implement says only \"ready\" when no impl
   assert.equal(turnWith(snap, 2, ["demo:work:1"]).reason, "ready; waiting for a free agent slot");
 });
 
-test("a parent waits in Blocked on its open children, named when the store has them, then is ready like any Item (decision 175)", () => {
+test("a parent waits in Blocked on its open children, named when the store has them, then is ready like any Item (#386)", () => {
   const children = [work(2, { parent: ref("work", 1) }), work(3, { parent: ref("work", 1), state: "done" }), work(4, { parent: ref("work", 1) })];
   const snap = snapshot({ works: [work(1, { openChildren: 2, children: 3 }), ...children] });
   const index = buildIndex(snap);
@@ -211,6 +211,25 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });
 
+test("an owed hand-over below level 4 says it waits for the level or the implementors, not for a claim or a written description", () => {
+  const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: at(60) };
+  const item = work(2, { holder, body: "Old text." });
+  const text = { from: itemTextHash(item), at: at(-1) };
+  const owed = snapshot({
+    works: [item],
+    changes: [change(20, [2], { verdicts: [verdict("review", "pass")] })],
+    jobs: [{ subject: ref("work", 2), stage: "review", step: "review", phase: { at: "hand-over" } }],
+  });
+  assert.deepEqual([turnOf({ ...owed, level: 1 }, 2).actor, turnOf({ ...owed, level: 1 }, 2).reason], ["nobody", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)"]);
+  for (const level of [2, 3]) assert.equal(turnOf({ ...owed, level, implement: "paused" }, 2).reason, "its change is not merged, and implementors are paused (Resume on In progress)");
+  assert.equal(turnOf({ ...owed, works: [{ ...item, holder: undefined }], level: 3 }, 2).reason, "Scope Soup looks next whether its change is merged");
+  const away = { ...owed, level: 1, jobs: [{ ...owed.jobs![0]!, elsewhere: { head: "1234567890", since: at(-9) } }] };
+  assert.match(turnOf(away, 2).reason, /^its work \(revision 1234567\) is on another machine and not pushed yet/);
+  // The step that follows it does wait for the text.
+  const next = { ...owed, level: 3, jobs: [{ ...owed.jobs![0]!, phase: { at: "review" as const, run: { is: "waiting" as const, text } } }] };
+  assert.match(turnOf(next, 2).reason, /^waits until the description written at a person's Accept is read back/);
+});
+
 test("a pull request Scope Soup will not review says who it waits for", () => {
   const person = { id: "ada", name: "ada" };
   const snap = snapshot({
@@ -226,6 +245,29 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
   assert.equal(turnOf(snap, 2).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 3).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
+});
+
+test("an approved change its implementor still works on, or that is reviewed again, is not in the queue; the next one is first in line (#530)", () => {
+  const approved = { verdicts: [verdict("review", "pass")] };
+  const running = { is: "running" as const, session: "s1" };
+  const base = snapshot({ works: [work(1, { state: "doing" }), work(2, { state: "doing" })], changes: [change(10, [1], { ...approved, updatedAt: at(-9) }), change(20, [2], { ...approved, updatedAt: at(-5) })] });
+  const queued = { subject: ref("work", 2), stage: "queue" as const, step: "review" as const, phase: { at: "queued" as const } };
+  const listed = (phase: NonNullable<typeof base.jobs>[number]["phase"]) => {
+    const snap = { ...base, level: 4, mergeQueue: "started" as const, jobs: [{ subject: ref("work", 1), stage: phase.at === "queued" ? "queue" as const : "review" as const, step: "implement" as const, phase }, queued] };
+    return [waitingQueue(buildIndex(snap)).map((each) => each.ref.id), turnOf(snap, 2).reason];
+  };
+  const alone = [["20"], "approved; waiting in the queue (position 1 of 1)"];
+  assert.deepEqual(listed({ at: "implement", why: "again", run: running }), alone);
+  assert.deepEqual(listed({ at: "implement", why: "again", run: { is: "waiting" } }), alone);
+  assert.deepEqual(listed({ at: "review", run: running }), alone);
+  // Owed to the queue, it is next in line; given to it, it is in it.
+  assert.deepEqual(listed({ at: "hand-over" })[0], ["10", "20"]);
+  assert.deepEqual(listed({ at: "queued" }), [["10", "20"], "approved; waiting in the queue (position 2 of 2)"]);
+  // Closed by a person while the queue has it: its card is in Done until the next tick drops the job.
+  const closed = { ...base, level: 4, works: [work(1, { state: "done", hostState: "closed" }), base.works[1]!], jobs: [{ ...queued, subject: ref("work", 1) }, queued] };
+  assert.deepEqual(waitingQueue(buildIndex(closed)).map((each) => each.ref.id), ["20"]);
+  // Another machine's work, with no job here: its card is not in the queue's lane, and it is not in the list either.
+  assert.deepEqual(waitingQueue(buildIndex({ ...base, level: 4, jobs: [queued] })).map((each) => each.ref.id), ["20"]);
 });
 
 test("queue reasons: position, paused, forming, cannot merge", () => {
@@ -429,7 +471,7 @@ test("a close that waits for the remote says so, and asks nobody (#424)", () => 
   assert.match(waiting.reason, /nothing is left to do, and it is closed as done once the remote can be read.*origin could not be read/);
 });
 
-test("with a job, the lane and the reason follow what the Item waits for (decisions 2 and 3, #230)", () => {
+test("with a job, the lane and the reason follow what the Item waits for (#211, #230)", () => {
   const laneOf = (s: Snapshot, id: number) => situate(s.works.find((each) => each.ref.id === String(id))!, buildIndex(s)).lane;
   const subject = ref("work", 1);
   // A review runs before the store has read the change: In review.
@@ -449,7 +491,7 @@ test("with a job, the lane and the reason follow what the Item waits for (decisi
   // Past their moment they say nothing; nor does a text read back already.
   assert.equal(timed(timer(at(-1))), "ready; waiting for a free agent slot");
   assert.equal(timed({ text: { from: "another text", at: at(-10) } }), "ready; waiting for a free agent slot");
-  // A step a person picked runs whatever the switches below the level that shows its switch (decision 104): its timer is said, not
+  // A step a person picked runs whatever the switches below the level that shows its switch (#156): its timer is said, not
   // that agents are paused (#268). At the level that shows the switch, the switch holds it.
   const picked = (level: number) => turnOf({ ...snapshot({ works: [work(1)], jobs: [{ subject, stage: "start", step: "implement", picked: true, phase: { at: "implement", run: { is: "waiting", ...timer(at(1)) }, why: "first" } }] }), paused: true, implement: "paused", level }, 1).reason;
   assert.equal(picked(1), "its implement step starts in 1 min");
@@ -476,7 +518,7 @@ test("with a job, the lane and the reason follow what the Item waits for (decisi
   assert.match(backlogTriage, /read back from demo/);
 });
 
-// A person's Triage pick runs on a blocked Item (decision 104), also while it waits for its retry after a session that hit a limit: the
+// A person's Triage pick runs on a blocked Item (#156), also while it waits for its retry after a session that hit a limit: the
 // card is in To do with the retry's words, not in Blocked (the long simulator's seed 2, A1).
 test("a picked triage that waits for its retry is not held in Blocked by the Item's blockers", () => {
   const blocked = work(2, { blockedBy: [ref("work", 1)] });

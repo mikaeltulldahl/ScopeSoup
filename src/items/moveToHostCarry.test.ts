@@ -1,4 +1,4 @@
-// What a move keeps of an Item's own (vote, size, paths), and how its text is moved (decision 177, #414). Synthetic names; GitHub is the fake one.
+// What a move keeps of an Item's own (vote, size, paths), and how its text is moved (#394, #414). Synthetic names; GitHub is the fake one.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";

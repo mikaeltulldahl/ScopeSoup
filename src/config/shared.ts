@@ -40,7 +40,7 @@ export const SHARED_SETTINGS: readonly string[] = [
 ];
 /** Shared settings no Scope Soup reads any more: ignored where the shared settings still have them (they are not versioned). */
 export const RETIRED_SHARED_SETTINGS: readonly string[] = ["triageMaxAgeDays", "questionHoldMinutes"];
-/** This machine's settings no Scope Soup reads from the file any more: ignored where it still has them. The budgets are the machine's store's (decision 213). */
+/** This machine's settings no Scope Soup reads from the file any more: ignored where it still has them. The budgets are the machine's store's (#384). */
 export const RETIRED_PRIVATE_SETTINGS: readonly string[] = ["budgetFiveHour", "budgetSevenDay"];
 /** A meta branch host's keys that belong to one machine or person: in the private file as `meta.<key>`, never in the shared `host`. */
 export const META_KEYS: readonly string[] = ["authorName", "authorEmail", "prefix"];
@@ -91,7 +91,7 @@ export function combineFiles(privateRaw: Obj, sharedRaw: Obj): { combined: Obj; 
   for (const [key, value] of Object.entries(privateRaw)) if (key !== "meta" && key !== "jira" && key !== "settings") combined[key] = value;
   for (const [key, value] of Object.entries(sharedRaw)) if (key !== "settings" && !Object.hasOwn(combined, key)) combined[key] = value;
   if (isObj(host) && host.kind === "metaBranch" && isObj(meta)) combined.host = { ...host, ...meta };
-  // Each host's part of this machine stays side by side (decision 98): only the active host's is used, and a leftover one is ignored.
+  // Each host's part of this machine stays side by side (#127): only the active host's is used, and a leftover one is ignored.
   if (isObj(host) && host.kind === "jira" && host.deployment !== "datacenter" && isObj(jira)) combined.host = { ...host, ...Object.fromEntries(Object.entries(jira).filter(([key]) => JIRA_PRIVATE_KEYS.includes(key))) };
   if (privateRaw.settings !== undefined || sharedRaw.settings !== undefined) {
     if (privateRaw.settings !== undefined && !isObj(privateRaw.settings)) errors.push(`settings in ${PRIVATE_NAME} must be an object.`);
@@ -177,8 +177,8 @@ export interface SharedSettings {
   /** Shares what waits on the meta ref now (the switch to multiplayer): whether anything was pushed, and how it went (`sharing`: the round's report). */
   share?(repoPath: string, remote: string, machine: string): Promise<{ pushed: boolean; state: "local" | "shared" | "pending"; problem?: string; sharing?: SharingReport }>;
   /**
-   * The remote's shared settings, fetched without touching this clone's meta ref: what a switch to multiplayer would join (decision
-   * 95). `raw` null: the remote has no meta ref (or no settings on it).
+   * The remote's shared settings, fetched without touching this clone's meta ref: what a switch to multiplayer would join
+   * (#125). `raw` null: the remote has no meta ref (or no settings on it).
    */
   remote?(repoPath: string, remote: string): Promise<{ ok: true; raw: Record<string, unknown> | null; commit: string | null } | { ok: false; error: string }>;
   /**

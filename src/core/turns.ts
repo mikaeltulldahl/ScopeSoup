@@ -7,7 +7,7 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, owesQueue, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
+import { currentVerdicts, isApproved, isLive, laneOf, openBlockers, openChildren, owesQueue, pickedTriage, situate } from "./lanes.ts";
 import { childMap, openChildrenWords, ringOf, ringWords } from "./links.ts";
 import type { Index, JobStage } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
@@ -67,6 +67,11 @@ function isOpen(item: WorkItem): boolean {
   return item.state !== "done" && item.state !== "abandoned";
 }
 
+/** How many decisions the item's implementor made itself that no person has accepted or overturned yet. */
+export function openDecisions(item: Pick<WorkItem, "assumptions">): number {
+  return (item.assumptions ?? []).filter((each) => !each.settled).length;
+}
+
 /** For each open item: how many open items are transitively blocked behind it. */
 export function computeUnblocks(works: readonly WorkItem[]): Map<string, number> {
   const open = works.filter(isOpen);
@@ -74,7 +79,7 @@ export function computeUnblocks(works: readonly WorkItem[]): Map<string, number>
   const dependents = new Map<string, string[]>();
   const children = childMap(open);
   for (const item of open) {
-    // A child holds its parent back as a blocker does (decision 175).
+    // A child holds its parent back as a blocker does (#386).
     for (const blocker of [...item.blockedBy, ...(children.get(refKey(item.ref)) ?? []).map((child) => child.ref)]) {
       const key = refKey(blocker);
       if (!keys.has(key)) continue;
@@ -99,12 +104,19 @@ export function computeUnblocks(works: readonly WorkItem[]): Map<string, number>
   return result;
 }
 
-/** Approved changes that are in no batch yet, longest-waiting first. */
+/**
+ * Approved changes that wait in the merge queue and are in no batch yet, longest-waiting first: those of the Items in the Queued lane. An
+ * approval alone is not enough: with `should` findings the change goes back to its implementor and is reviewed again first (#530).
+ */
 export function waitingQueue(index: Index): Change[] {
+  const queued = (work: Ref): boolean => {
+    const item = index.work.get(refKey(work));
+    return !item || laneOf(item, index) === "queued";
+  };
   return index.snapshot.changes
     .filter((change) => {
       if (!isApproved(change, index)) return false;
-      if (change.works.some((work) => parkedForPerson(work, index))) return false;
+      if (change.works.length > 0 && !change.works.some(queued)) return false;
       const sha = change.revisions[change.revisions.length - 1]?.sha;
       // The merge queue names a member by its Item, a host's queue by its change: either is this change's.
       const keys = new Set([refKey(change.ref), ...change.works.map(refKey)]);
@@ -141,7 +153,7 @@ function resetWords(ctx: TurnContext): string {
 }
 
 /**
- * Words for a step that waits for a session while usage pacing holds every start back (decision 133; the tick's own reading, kept in
+ * Words for a step that waits for a session while usage pacing holds every start back (#223; the tick's own reading, kept in
  * the snapshot), or undefined: the step waits for a slot then. A time that has passed is not told.
  */
 function pacedWords(ctx: TurnContext): string | undefined {
@@ -217,7 +229,7 @@ function sessionTurn(session: Session, ctx: TurnContext): Draft {
   return { actor: "agent", tone: "moving", since: session.startedAt, reason: `${session.role} session running for ${since(session.startedAt, ctx.now)}${who}${doing}` };
 }
 
-/** In Backlog (decision 121): nothing starts it; a session there is a triage a person asked for. */
+/** In Backlog (#221): nothing starts it; a session there is a triage a person asked for. */
 function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
   const { item, session } = situation;
   if (session && isLive(session)) return sessionTurn(session, ctx);
@@ -233,7 +245,7 @@ function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
 /** A triage a person asked for in Backlog that has not started: why not yet, as a To do card's triage says it (the card's "Triage asked"). */
 function askedTriageTurn(ctx: TurnContext): Draft {
   const { snapshot } = ctx.index;
-  // A pick runs whatever the switches below the level that shows the triage switch (decision 104).
+  // A pick runs whatever the switches below the level that shows the triage switch (#156).
   const switches = (snapshot.level ?? STEP_LEVEL.triage) >= STEP_LEVEL.triage;
   if (snapshot.paused && switches) return { actor: "nobody", tone: "blocked", reason: "triage asked; agents are paused (press Resume all)" };
   if (snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `triage asked; the usage limit is reached${resetWords(ctx)}` };
@@ -246,7 +258,7 @@ function todoTurn(situation: Situation, ctx: TurnContext): Draft {
   if (session && isLive(session)) return sessionTurn(session, ctx);
   if (item.state === "waiting") return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   const job = ctx.index.jobByWork.get(refKey(item.ref));
-  // A step a person picked runs whatever the switches, below the level that shows its switch (decision 104): no switch words then. But
+  // A step a person picked runs whatever the switches, below the level that shows its switch (#156): no switch words then. But
   // not after Stop (every switch stopped), as the tick has it (`switchOnFor`, #482): it waits for Resume all.
   const level = ctx.index.snapshot.level;
   const { snapshot } = ctx.index;
@@ -285,7 +297,7 @@ function textWaitTurn(situation: Situation, ctx: TurnContext): Draft | null {
 }
 
 /**
- * The last three causes of decision 3, after the lane's own switch, level and usage words: the retry timer, a claim by an agent (another
+ * The last three causes of #211, after the lane's own switch, level and usage words: the retry timer, a claim by an agent (another
  * machine's, or Scope Soup's own left over), then `slot`, the words for a free agent slot.
  */
 function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draft {
@@ -356,11 +368,26 @@ function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Dra
   return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: slotWords(ctx, "waiting for a reviewer session") });
 }
 
+/** Below level 2 nothing is built or merged: a change made before waits for the level. */
+const belowBuildTurn = (level: number, since: string): Draft => ({ actor: "nobody", tone: "blocked", since, reason: `its change is not merged, and at level ${level} nothing is built or merged (raise the level to go on)` });
+
 /** A change not merged below level 3, where nobody reviews: at level 2 its implementor merges it; below that nothing is built or merged. */
 function belowReviewTurn(change: Change, level: number, ctx: TurnContext): Draft {
-  if (level < 2) return { actor: "nobody", tone: "blocked", since: change.updatedAt, reason: `its change is not merged, and at level ${level} nothing is built or merged (raise the level to go on)` };
+  if (level < 2) return belowBuildTurn(level, change.updatedAt);
   const paused = ctx.index.snapshot.implement !== "started" ? ", but implementors are paused (Resume on In progress)" : "";
   return { actor: "agent", tone: paused ? "blocked" : "waiting", since: change.updatedAt, reason: `its change is not merged; nobody reviews at level 2: its implementor merges it${paused}` };
+}
+
+/**
+ * An owed hand-over below level 4, where there is no merge queue: a tick looks whether the change is merged, and resumes its implementor
+ * if not. It waits for the level or the implementors' switch, as the tick has it, and for no description to be read back.
+ */
+function owedTurn(situation: Situation, ctx: TurnContext): Draft {
+  const { snapshot } = ctx.index;
+  const since = situation.change?.updatedAt ?? situation.item.updatedAt;
+  if (snapshot.level !== undefined && snapshot.level < 2) return belowBuildTurn(snapshot.level, since);
+  if (snapshot.implement !== "started") return { actor: "agent", tone: "blocked", since, reason: "its change is not merged, and implementors are paused (Resume on In progress)" };
+  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since, reason: "Scope Soup looks next whether its change is merged" });
 }
 
 function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnContext): Draft {
@@ -433,7 +460,7 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     case "posting":
       return { actor: "nobody", tone: "waiting", since, reason };
     case "question": {
-      // A person's review of the approved change (decision 212): Approve, or findings in their own words.
+      // A person's review of the approved change (#462): Approve, or findings in their own words.
       if (as === "needs-review") return { ...base, waits: "a review", reason: `Review the change: ${reason}` };
       // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
       const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
@@ -487,7 +514,7 @@ function openAsks(ask: ParkedAsk): string {
 }
 
 /**
- * The card's reason. Where several causes hold, the first wins (decision 3): a person's hold; a running session; parked for a person;
+ * The card's reason. Where several causes hold, the first wins (#211): a person's hold; a running session; parked for a person;
  * blocker; the written text; same files or conflict; then the lane's own words for its switch, level and usage, and `nextStepTurn` for the
  * retry timer, a claim and the slot.
  */
@@ -525,25 +552,27 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
   if (item.needsDecision && !(situation.session && isLive(situation.session)) && !textWaitTurn(situation, ctx) && !settledAsks(situation, ctx)) return { actor: "anyone", tone: "yours", waits: "1 question", reason: "Answer the question: the item needs a decision" };
-  // Another Item's triage proposed a rewrite of the description (decision 110): a person's turn while nothing else runs on the Item.
+  // Another Item's triage proposed a rewrite of the description (#171): a person's turn while nothing else runs on the Item.
   const proposed = (lane === "backlog" || lane === "todo" || lane === "blocked") && !situation.session ? ctx.index.snapshot.proposedRewrites?.find((each) => refKey(each.subject) === refKey(item.ref)) : undefined;
   if (proposed) return { actor: "anyone", tone: "yours", since: proposed.at, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description by ${proposed.askedBy}` };
-  // A draft an agent proposed (decision 173): its question, Approve or Deny, is anyone's to answer; no agent starts it meanwhile.
+  // A draft an agent proposed (#339): its question, Approve or Deny, is anyone's to answer; no agent starts it meanwhile.
   const draftAsk = draftQuestion(item);
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
-  // Its open blockers and its open children hold it alike (decision 175); a person's Triage pick runs anyway (decision 104).
+  // Its open blockers and its open children hold it alike (#386); a person's Triage pick runs anyway (#156).
   const picked = pickedTriage(ctx.index.jobByWork.get(key));
   const blockers = picked ? [] : openBlockers(item, ctx.index);
   const children = picked ? { known: [], count: 0 } : openChildren(item, ctx.index);
   if ((blockers.length > 0 || children.count > 0) && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
-    // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (decision 184): only a person ends that.
+    // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (#422): only a person ends that.
     const ring = ringOf(item, ctx.index);
     if (ring) return { actor: "anyone", tone: "yours", waits: "a link to remove", reason: `${ringWords(ring, false, refLabel)}.` };
     const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
     const waits = [...(words.length > 0 ? [`blocked by ${list(words)}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children, refLabel)}`] : [])];
     return { actor: "nobody", tone: "blocked", reason: waits.join("; ") };
   }
+  const job = ctx.index.jobByWork.get(key);
+  if (job?.phase.at === "hand-over" && !owesQueue(job, ctx.index)) return elsewhereTurn(job) ?? owedTurn(situation, ctx);
   const textWait = textWaitTurn(situation, ctx);
   if (textWait) return textWait;
   // Triaged, and its paths overlap those of a busy Item, or it may conflict with one: it waits for that one, not for a slot.
@@ -593,9 +622,27 @@ export function isMyTurn(turn: Pick<Turn, "actor" | "person">, self?: Self): boo
   return !self?.person || isSelfPerson(turn.person, self);
 }
 
-/** The viewer's list: everyone's turns and the viewer's own, most unblocking first, then longest waiting. */
-export function yourTurn<T extends { turn: Turn }>(assessments: readonly T[], self?: Self): T[] {
-  return assessments
-    .filter((assessment) => isMyTurn(assessment.turn, self))
-    .sort((a, b) => (b.turn.unblocks ?? 0) - (a.turn.unblocks ?? 0) || (a.turn.since ?? "").localeCompare(b.turn.since ?? ""));
+/**
+ * The decisions to look at on an open Item, as an entry of Your turn. Its card in the lane keeps its own turn: the work goes on meanwhile.
+ * They are listed because they count as waiting for a person (`countWaiting`), and stop doing so once the Item is closed.
+ */
+function decisionsEntry(assessment: Assessment): Assessment | null {
+  const { item } = assessment.situation;
+  const open = isOpen(item) ? openDecisions(item) : 0;
+  if (open === 0) return null;
+  const { person: _person, ...turn } = assessment.turn;
+  const since = (item.assumptions ?? []).filter((each) => !each.settled).map((each) => each.at).sort()[0]!;
+  const count = `${open} decision${open === 1 ? "" : "s"}`;
+  return { ...assessment, tone: "yours", turn: { ...turn, actor: "anyone", since, waits: `${count} to look at`, reason: `Accept or overturn ${count} its implementor made without asking; the work goes on meanwhile` } };
+}
+
+/**
+ * The viewer's list: everyone's turns and the viewer's own, most unblocking first, then longest waiting; after them, in the same order,
+ * the other Items with decisions to look at.
+ */
+export function yourTurn(assessments: readonly Assessment[], self?: Self): Assessment[] {
+  const order = (a: Assessment, b: Assessment): number => (b.turn.unblocks ?? 0) - (a.turn.unblocks ?? 0) || (a.turn.since ?? "").localeCompare(b.turn.since ?? "");
+  const mine = assessments.filter((assessment) => isMyTurn(assessment.turn, self));
+  const decisions = assessments.filter((assessment) => !isMyTurn(assessment.turn, self)).map(decisionsEntry).filter((entry) => entry !== null);
+  return [...mine.sort(order), ...decisions.sort(order)];
 }

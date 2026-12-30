@@ -15,7 +15,7 @@ export function defaultSettings(): Settings {
     sessionTimeoutMinutes: { value: 60, reason: GUESS },
     waitingCapTriage: { value: 2, reason: "New triage stops first, so an implementor's questions are not crowded out." },
     waitingCapWork: { value: 5, reason: "No more new work than a person can answer for." },
-    retriageShare: { value: 0.05, reason: "A twentieth of what Scope Soup uses keeps To do's triages fresh, however long the list (#217)." },
+    retriageShare: { value: 0.05, reason: "A twentieth of what Scope Soup uses keeps To do's triages fresh, however long the list." },
     persistence: { value: 3, reason: "The middle position: 3 attempts and 2 review rounds, as before the slider existed." },
     retryBackoffCapSeconds: { value: 300, reason: GUESS },
     checkTimeoutMinutes: { value: 60, reason: "The check is expected to take about 10 minutes; the limit is well above that." },

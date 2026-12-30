@@ -1,5 +1,5 @@
 // An Overturn while the change has not merged goes into the running work. The answer is kept here until the
-// cycle hands it to the implementor's own session, the way review findings go back (decision 57); only once the change has
+// cycle hands it to the implementor's own session, the way review findings go back; only once the change has
 // merged does an Overturn file a new Item. Kept apart from the jobs, so a person's press never races the tick's save
 // of a job it is settling.
 

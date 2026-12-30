@@ -55,7 +55,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.deepEqual((await page(b, "DEMO-3")).canLink?.keeps, ["blockedBy", "blocks", "related", "duplicateOf", "conflictsWith"]);
         // DEMO-1 and DEMO-2 are related already on Jira.
         assert.deepEqual(await links(b, "DEMO-1"), ["related DEMO-2 host"]);
-        // The parent field is a link too (decision 175).
+        // The parent field is a link too (#386).
         assert.deepEqual((await page(b, "DEMO-5")).links.filter((link) => link.side === "parent").map((link) => link.item.ref.id), ["DEMO-1"]);
         const added = await post(b, { ref: "jira:work:DEMO-3", add: { type: "related", item: "DEMO-5" } });
         assert.equal(added.status, 200, added.message);
@@ -94,7 +94,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.equal((await post(b, { ref: "jira:work:DEMO-5", add: { type: "conflictsWith", item: "DEMO-3" } })).status, 200);
         assert.equal(b.w.records.of(b.w.ref("DEMO-5")).filter((line) => line.kind === "links").length, 1);
         assert.equal(b.w.fake.comments["DEMO-5"], undefined);
-        // Another machine, with a store of its own, reads it: its first implement step waits the same (decision 115).
+        // Another machine, with a store of its own, reads it: its first implement step waits the same (#187).
         const other = openStore(":memory:");
         try {
           await createSync({ store: other, hosts: [b.w.another("laptop-b")], intervalMs: 60_000, now: () => new Date(b.w.clock.ms), setTimer: () => () => {} }).refreshNow();
@@ -112,7 +112,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       }
     });
 
-    test("a parent Jira cannot keep is in the records (decision 175): set, changed, removed; the parent waits on it, and an Item never has two", async () => {
+    test("a parent Jira cannot keep is in the records (#386): set, changed, removed; the parent waits on it, and an Item never has two", async () => {
       const b = await board(deployment);
       const { fake } = b.w;
       const parent = async (id: string): Promise<string[]> => (await page(b, id)).links.filter((link) => link.side === "parent").map((link) => `${link.item.ref.id} ${link.kept}`);

@@ -112,7 +112,7 @@ function actionOf(event: Obj, root?: string): string | undefined {
 /**
  * The `apiKeySource` values of the init line that mean the session ran on an API key, so its `total_cost_usd` is money billed
  * (at list prices, Claude Code's own estimate). "none" is a sign-in without a key: a Claude plan, whose cost figure is what the
- * session would have cost at API prices and bills nothing (decision 209).
+ * session would have cost at API prices and bills nothing.
  */
 const KEY_SOURCES: ReadonlySet<string> = new Set(["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"]);
 

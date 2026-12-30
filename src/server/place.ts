@@ -1,5 +1,5 @@
 // A drop on the board at a place in a lane's order (#222): the vote that puts the Item right above another one (or last), in one
-// step instead of pressing Vote up or Vote down place by place. The order is the score order (decision 79, `scoreItems`): the vote
+// step instead of pressing Vote up or Vote down place by place. The order is the score order (`scoreItems`): the vote
 // is a score offset, so the Item's score is set between the two Items it lands between, as one press does for its neighbours. It
 // stays within its group (the Items that had a triage, or not; a blocker among blockers): a drop past the edge of the group lands
 // at that edge, and the answer says so. When no vote of its own fits (neighbours with one score), the Items just above it go up a

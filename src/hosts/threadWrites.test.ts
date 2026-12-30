@@ -57,7 +57,7 @@ export const SITUATIONS: Situation[] = [
     ],
   },
   {
-    name: "a person's review: a reply approves it on GitHub, from someone with push rights; on Jira only the board's answer does (decision 221)",
+    name: "a person's review: a reply approves it on GitHub, from someone with push rights; on Jira only the board's answer does (#482)",
     async play(w) {
       const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [{ ...QUESTION, question: "Review the change.", options: ["Approve"], recommendation: "Approve", parked: "needs-review", step: "review", keeps: [] }]));
       await w.says("robin", "A1: Approve");
@@ -197,7 +197,7 @@ export const SITUATIONS: Situation[] = [
       "keep again: done",
       "  read comments",
       // The kept answers in the order they were given (the rewrite accepted with c2's answer, robin's reply after), as a read before
-      // the comments went listed them (decision 221).
+      // the comments went listed them (#482).
       "shows 3 comments, labelled; c2 = \"down\" by Ada; c1 = \"Accepted.\" by Ada (accepted); c3 = \"feet\" by <robin>",
       "answer the kept one again: AlreadyAnswered: Question c3 on <item> has an answer already.",
       "  read comments",

@@ -29,7 +29,7 @@ import { loadRole, renderTemplate } from "./roles.ts";
 import { focusText, roleKey } from "./reviewers.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
 import { workOutsideBranch } from "./workLog.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, fetchWork, remoteBranch, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
+import { baseRef, changedPaths, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, fetchWork, remoteBranch, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -790,7 +790,7 @@ export function createRunner(deps: RunnerDeps): Runner {
           // Pushed work that did not land: a done Item's (closed by hand, or pushed beyond what merged) stays where it can be found, and an
           // abandoned Item's is asked about first (#342).
           if (safe && there !== undefined && !(await landed(here[0]?.repo ?? repos[0]!, there))) safe = false;
-          // A person threw the work away (said Delete, decision 162): it goes, here and pushed, safe or not.
+          // A person threw the work away (said Delete, #342): it goes, here and pushed, safe or not.
           if (!safe && !discard) {
             kept.push(branch);
             if (!done) {
@@ -851,12 +851,6 @@ export function createRunner(deps: RunnerDeps): Runner {
       const config = deps.config();
       const repo = repoOf(config, branch);
       return changedPaths(git, repo, config.mainBranch, config.remote, branch);
-    },
-
-    async changeStat(branch) {
-      const config = deps.config();
-      const repo = repoOf(config, branch);
-      return changeStat(git, repo, config.mainBranch, config.remote, branch);
     },
 
     async commitsAhead(branch) {

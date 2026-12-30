@@ -1,4 +1,4 @@
-// Scope Soup's tray icon (decision 174, src/app/tray.ts). The app starts it with itself and ends it when it quits; it also
+// Scope Soup's tray icon (#382, src/app/tray.ts). The app starts it with itself and ends it when it quits; it also
 // ends when the app's process is gone. It talks only to the app on 127.0.0.1, with the app's own requests:
 //
 //   ScopeSoupTray.exe <app address> <icon file> <app process id>
