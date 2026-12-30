@@ -119,6 +119,8 @@ interface FakeRunner extends AgentRunner {
   attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
+  /** The remote's branch cannot be read (`pushedHead`). */
+  remoteUnread?: boolean;
   deleted: string[];
   stops: string[];
   paths: string[];
@@ -223,6 +225,10 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     },
     async unpushed() {
       return runner.aheadOfRemote ?? true;
+    },
+    async pushedHead() {
+      if (runner.remoteUnread) throw new Error("the remote did not answer");
+      return runner.aheadOfRemote === false ? (runner.headSha ?? HEAD) : null;
     },
     async start(request) {
       const session: Session = {
@@ -1541,10 +1547,59 @@ test("a session that said done but did not merge and named no pull request: a pe
   const said = w.reasons("orchestrator.escalated")[0] ?? "";
   assert.match(said, /does not contain scopesoup\/1/);
   assert.match(said, /no pull request/);
-  assert.match(said, /in the clone [^ ]*clone\./);
-  assert.match(said, /git -C "[^"]*clone" push origin scopesoup\/1/);
+  // Nothing pushes it here (claims are not shared), and the remote does not have it.
+  assert.match(said, /origin did not have the work, which was only on laptop-a, in the clone [^ ]*clone\. To get it merged, first, on laptop-a, run: git -C "[^"]*clone" push origin scopesoup\/1 Then open a pull request/);
   assert.equal(w.reasons("orchestrator.merged").length, 0);
   assert.equal(w.reasons("orchestrator.handed_over").length, 0);
+});
+
+test("the escalation of a branch not merged says where the branch is: on the remote, only on this machine, or not known (#598)", async () => {
+  const told = async (set: (w: World) => void) => {
+    const w = world(config({ rules: STAGE1 }), [item("1")]);
+    w.runner.merges = false;
+    set(w);
+    await toHandOver(w);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    const said = w.reasons("orchestrator.escalated")[0] ?? "";
+    // The host is told the same words, which every machine's board shows.
+    assert.ok(w.hostWrites.some((text) => text.includes(said)), said);
+    return { w, said: said.slice(said.indexOf("The change is not lost: ")) };
+  };
+
+  // Scope Soup pushes it before a person is told, so no path of this machine is named.
+  const shared = await told((w) => { w.claims = true; });
+  assert.ok(shared.w.runner.saved.includes("push scopesoup/1"));
+  assert.match(shared.said, /^The change is not lost: scopesoup\/1 is on origin\. To get it merged, open a pull request from it, or merge it by hand\. Answer here/);
+  assert.equal(shared.w.job("1")?.unpushed, undefined);
+  assert.ok(shared.w.runner.released.length > 0, "its worktree is free");
+
+  // A hook refuses the commit: the push is owed, the words name the machine, and that a push alone would leave something behind.
+  const failing = await told((w) => { w.claims = true; w.runner.saveFails = true; });
+  assert.match(failing.said, /origin did not have the work, which was only on laptop-a, in the clone \S+\. Some of it is not committed, as the commit was refused: commit it there first\. Scope Soup there tries again to push it\. To get it merged, first, on laptop-a, run: git -C/);
+  assert.ok(failing.w.job("1")?.unpushed);
+  assert.equal(failing.w.runner.attempts, 2, "once in the tick that parks it, and once in the one after");
+
+  // The remote stopped answering at the push: what it has is not known.
+  const gone = await told((w) => { w.claims = true; w.runner.pushBranch = async () => { throw new Error("no route to host"); }; w.runner.remoteUnread = true; });
+  assert.match(gone.said, /Whether it is on origin too could not be read when this was written\. Scope Soup there tries again/);
+  assert.doesNotMatch(gone.said, /did not have|commit was refused/);
+
+  // Another machine pushed commits that conflict: the remote has the branch, and a plain push of this one is refused.
+  const apart = await told((w) => {
+    w.claims = true;
+    w.runner.pushBranch = async () => { throw new MergeConflict("origin's scopesoup/1 has commits this one lacks"); };
+    w.runner.pushedHead = async () => "9".repeat(40);
+  });
+  assert.match(apart.said, /origin had commits on scopesoup\/1 that the work on laptop-a, in the clone \S+, does not have, so a plain push of it is refused\. To get it merged, bring the two together there/);
+  assert.doesNotMatch(apart.said, /git -C|tries again/);
+
+  // Nothing pushes it (singleplayer), but the session did.
+  const byHand = await told((w) => { w.runner.aheadOfRemote = false; });
+  assert.match(byHand.said, /scopesoup\/1 is on origin\./);
+  assert.deepEqual(byHand.w.runner.saved, []);
+
+  const unread = await told((w) => { w.runner.remoteUnread = true; });
+  assert.match(unread.said, /The branch is on laptop-a, in the clone \S+\. Whether it is on origin too could not be read/);
 });
 
 test("a failed setup parks the Item for a person with the setup's reason, not counted as a failed attempt; its output never reaches the host", async () => {
