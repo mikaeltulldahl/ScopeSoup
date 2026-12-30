@@ -9003,6 +9003,30 @@ test("a step whose work cannot be looked for, as the remote cannot be read, says
   assert.equal(w.events("orchestrator.remote_read").length, 1);
 });
 
+test("an owed hand-over whose switch is off says so, not that the remote it could not read before is still away (#542)", async () => {
+  for (const level of [4, 2] as const) {
+    const w = world(config(level === 4 ? { level, ...MERGES } : { level }), [reviewedOnB()]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.main = MAIN_MERGED;
+    const looks = branchAway(w, { has: true });
+    const fetchWork = w.runner.fetchWork!;
+    w.runner.fetchWork = async () => {
+      throw new Error("origin could not be read");
+    };
+    const reason = () => buildBoard({ ...loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), level }, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
+    await w.run();
+    assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/, `level ${level}`);
+    // The remote is back, but nothing looks while the switch is off.
+    w.runner.fetchWork = fetchWork;
+    applyControl(w.store, level === 4 ? "mergeQueue.pause" : "implement.pause", new Date(w.clock.ms).toISOString(), "test");
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.deepEqual(looks, []);
+    assert.match(reason(), level === 4 ? /merge queue, which is paused \(Resume on Merge queue\)/ : /implementors are paused \(Resume on In progress\)/, `level ${level}`);
+  }
+});
+
 test("a step whose log revision the remote does not have does not start until it arrives, or a person moves it to To do (#344)", async () => {
   for (const ending of ["arrives", "todo"] as const) {
     const w = world(config(), [sentBackOnB()]);

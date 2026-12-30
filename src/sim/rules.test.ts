@@ -140,6 +140,20 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A1", owed(1, "started", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)")), null);
     assert.match(fires("A1", owed(2, "paused", claimed)) ?? "", /owes a hand-over at level 2 \(implementors paused\)/);
     assert.equal(fires("A1", owed(2, "paused", "its change is not merged, and implementors are paused (Resume on In progress)")), null);
+    // A remote that could not be read before the pause is not looked at now, nor at level 4 with the merge queue paused (#542).
+    const unread = "waits until the git remote can be read again, to look for its work there; it tries again by itself (no route to host)";
+    assert.match(fires("A1", owed(2, "paused", unread)) ?? "", /owes a hand-over at level 2/);
+    const four = (mergeQueue: "started" | "paused") => {
+      const o = owed(4, "started", unread);
+      return fires("A1", { ...o, switches: { ...o.switches, mergeQueue }, items: o.items.map((each) => ({ ...each, card: card("A-1", { lane: "queued", actor: "nobody", reason: unread }) })) });
+    };
+    assert.match(four("paused") ?? "", /owes a hand-over and the merge queue is paused/);
+    assert.equal(four("started"), null);
+  });
+  it("A1", "an Item in Backlog with nothing under way whose card promises that the next tick goes on with it (#542)", () => {
+    const put = (reason: string) => fires("A1", obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "not-started" }, { item: { ...item("A-1", { kind: "not-started" }).item, backlog: true }, card: card("A-1", { lane: "in-review", actor: "nobody", reason }) })] }));
+    assert.match(put("the next tick goes on with it") ?? "", /is in Backlog with nothing under way/);
+    assert.equal(put("in Backlog: waits for a person to move it to To do"), null);
   });
   it("A1", "a card that calls an Item ready while its triage is next, with a job or with none yet (#517)", () => {
     const waits = (reason: string, over: Partial<ItemObs> = {}, w: W = { kind: "not-started" }) => obs({ action: { kind: "tick" }, items: [item("A-1", w, { card: card("A-1", { lane: "todo", reason }), ...over })] });

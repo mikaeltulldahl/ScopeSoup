@@ -189,6 +189,9 @@ function cardWait(situation: Situation, ctx: TurnContext): Wait {
   const on = (state: string): string => (snapshot.paused && state === "started" ? "paused" : state);
   // Without a job the change says which step is next. With no project configuration the divider says whether a triage is still to come.
   const next = job || !change || startsOver(situation, ctx) ? undefined : lane === "in-review" && !currentVerdicts(change).some((verdict) => verdict.value === "fail") ? "review" : "implement";
+  // An owed hand-over's work is looked for only while the switch it waits for is on (the implementors' below level 4): a remote that
+  // could not be read before a pause holds nothing now.
+  const looksForWork = job?.phase.at !== "hand-over" || (owesQueue(job, ctx.index) ? mergeQueue === "started" : (snapshot.level ?? 4) >= 2 && on(implement) === "started");
   return boardWait(item, ctx.index, {
     now: ctx.now.toISOString(),
     switches: { triage: on(triage), implement: on(implement), review: on(review), mergeQueue },
@@ -196,7 +199,7 @@ function cardWait(situation: Situation, ctx: TurnContext): Wait {
     usageHolds: (role) => snapshot.usage?.status === "rejected" || budgetHold(role, ctx) !== undefined,
     paceHolds: () => pacedWords(ctx) !== undefined,
     claimedElsewhere: !!item.holder?.actor.bot && holdStands(item.holder, now) && !(job && item.holder.actor.id === snapshot.claimant),
-    workElsewhere: !!job?.elsewhere || !!job?.remoteUnread,
+    workElsewhere: !!job?.elsewhere || (!!job?.remoteUnread && looksForWork),
     ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}),
   }, { ...(next ? { next } : {}), ...(snapshot.level === undefined ? { skipsTriage: !ctx.notTriaged?.has(key) } : {}) });
 }
@@ -620,6 +623,8 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   const w = cardWait(situation, ctx);
   if (lane === "backlog") return waitsInBacklogTurn(situation, w, ctx);
+  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221).
+  if (w.kind === "not-started" && item.backlog) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
   // Its open blockers and its open children hold it alike (#386).
   if (w.kind === "blocker" && lane !== "queued" && lane !== "checking") {
     // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (#422): only a person ends that.
