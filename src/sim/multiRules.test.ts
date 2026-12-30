@@ -393,4 +393,11 @@ describe("on GitHub, the rules across machines read what a person did there, and
     assert.match(fires(first, after({ rewrite: true }, { jobs: {} }), both) ?? "", /laptop-b went on after the last person's input on it \(step 3\), and laptop-a started a triage session on it too, at step 5/);
   });
 
+  it("M1: only one machine still has an answer whose comment a person deleted from a closed issue", () => {
+    const has = (state: "done" | "todo", answers: string[]) => (name: string) => gh({ name, items: [{ ...issue, state }], answers: answers.map((answer) => ({ subject: issue.ref, answer })) as unknown as MachineObs["answers"] });
+    const end = (state: "done" | "todo", stands: boolean): string | null => firesOf("M1", on([has(state, ["yes 0"])("laptop-a"), has(state, [])("laptop-b")], [], 9, { final: true, answerStands: () => stands }));
+    assert.equal(end("done", false), null);
+    assert.match(end("done", true) ?? "", /act on different answers on A-1: only laptop-a has \["yes 0"\], only laptop-b \[\]/, "its comment stands: laptop-b missed it");
+    assert.match(end("todo", false) ?? "", /act on different answers on A-1/, "an open issue is read again");
+  });
 });

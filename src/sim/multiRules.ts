@@ -169,8 +169,11 @@ export const MULTI_RULES: MultiRule[] = [
           }
           const x = answers(first, key);
           const y = answers(other, key);
+          // GitHub does not say that a comment of a closed issue was deleted, so a machine that read the answer before keeps it (as P1 allows).
+          const kept = (answer: string): boolean => o.host === "github" && (a.state === "done" || a.state === "abandoned") && !(o.answerStands?.({ item: key, text: answer }) ?? true);
           const more = (these: string[], those: string[]): string[] => those.reduce((left, each) => (left.includes(each) ? left.toSpliced(left.indexOf(each), 1) : left), these);
-          if (JSON.stringify(x) !== JSON.stringify(y)) return `the machines act on different answers on ${idOf(key)}: only ${first.name} has ${JSON.stringify(more(x, y).map((each) => each.slice(0, 120)))}, only ${other.name} ${JSON.stringify(more(y, x).map((each) => each.slice(0, 120)))}`;
+          const [onlyX, onlyY] = [more(x, y), more(y, x)].map((only) => only.filter((answer) => !kept(answer)));
+          if (onlyX!.length + onlyY!.length > 0) return `the machines act on different answers on ${idOf(key)}: only ${first.name} has ${JSON.stringify(onlyX!.map((each) => each.slice(0, 120)))}, only ${other.name} ${JSON.stringify(onlyY!.map((each) => each.slice(0, 120)))}`;
         }
       }
       return null;
