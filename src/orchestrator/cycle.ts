@@ -1216,8 +1216,12 @@ async function headOf(ctx: Context, job: Job): Promise<string | null> {
   }
 }
 
-/** Whether the remote's branch holds the work: `pushed`, `here` (only this machine has it; `retried`: Scope Soup tries the push again), or `unread`. */
-export type BranchStanding = { is: "pushed" } | { is: "unread" } | { is: "here"; retried: boolean };
+/**
+ * Whether the remote's branch holds the work: `pushed`, `here` (only this machine has it), `apart` (the remote's branch has commits this
+ * one lacks, so a plain push is refused), or `unread`. `uncommitted`: the commit of what the worktree held was refused. `retried`: Scope
+ * Soup tries the push again.
+ */
+export type BranchStanding = { is: "pushed" | "here" | "apart" | "unread"; uncommitted?: true; retried?: true };
 
 /**
  * Where a branch handed to a person is, and what they do to merge it (#598). Every machine's board shows it, so a path names its machine,
@@ -1229,8 +1233,10 @@ export function whereIsIt(standing: BranchStanding, on: { remote: string; branch
   if (standing.is === "pushed") return `${branch} is on ${remote}. To get it merged, ${merge}`;
   const at = `on ${machine}, ${repo ? `in the clone ${repo}` : "in one of the pool's clones (the Item's record there says which)"}`;
   const push = `on ${machine}, ${repo ? `run: git -C "${repo}" push ${remote} ${branch}` : `run in that clone: git push ${remote} ${branch}`}`;
-  if (standing.is === "unread") return `The branch is ${at}. Whether it is on ${remote} too could not be read when this was written. To get it merged, ${merge} If ${remote} does not have it, first, ${push}`;
-  return `When this was written the branch was not on ${remote}, only ${at}.${standing.retried ? ` Scope Soup there tries again to push it.` : ""} To get it merged, first, ${push} Then ${merge}`;
+  const more = `${standing.uncommitted ? " Some of it is not committed, as the commit was refused: commit it there first." : ""}${standing.retried ? " Scope Soup there tries again to push it." : ""}`;
+  if (standing.is === "apart") return `When this was written ${remote} had commits on ${branch} that the work ${at}, does not have, so a plain push of it is refused.${more} To get it merged, bring the two together there and push the branch. Then ${merge}`;
+  if (standing.is === "unread") return `The branch is ${at}. Whether it is on ${remote} too could not be read when this was written.${more} To get it merged, ${merge} If ${remote} does not have it, first, ${push}`;
+  return `When this was written ${remote} did not have the work, which was only ${at}.${more} To get it merged, first, ${push} Then ${merge}`;
 }
 
 /**
@@ -1238,18 +1244,23 @@ export function whereIsIt(standing: BranchStanding, on: { remote: string; branch
  * pushed first, so that the words are true when they are read (`park` pushes only after it has told).
  */
 async function branchStanding(ctx: Context, job: Job): Promise<BranchStanding> {
+  const more: Omit<BranchStanding, "is"> = {};
   if (!changedSince(ctx, job) && (await hasLocalWork(ctx, job))) {
     job.unpushed ??= { owed: true };
     const failed = await saveWork(ctx, job, keptMessage(job));
-    if (failed) return { is: "here", retried: !failed.final };
+    if (failed?.text.startsWith(COMMIT_REFUSED)) more.uncommitted = true;
+    if (failed && !failed.final) more.retried = true;
   }
   const { runner } = ctx.deps;
   try {
-    if (!runner.pushedHead) return { is: "unread" };
+    if (!runner.pushedHead) return { is: "unread", ...more };
     const there = await runner.pushedHead(job.branch);
-    return there !== null && (await runner.contains(job.branch, await runner.head(job.branch), there)) === true ? { is: "pushed" } : { is: "here", retried: false };
+    if (there === null) return { is: "here", ...more };
+    const here = await runner.head(job.branch);
+    if ((await runner.contains(job.branch, here, there)) === true) return more.uncommitted ? { is: "here", ...more } : { is: "pushed" };
+    return { is: (await runner.contains(job.branch, there, here)) === true ? "here" : "apart", ...more };
   } catch {
-    return { is: "unread" };
+    return { is: "unread", ...more };
   }
 }
 
