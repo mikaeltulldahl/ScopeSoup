@@ -220,6 +220,13 @@ describe("M6: answers travel", () => {
     assert.match(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement()] })], []), {}) ?? "", /not told the answer "This one."/);
     assert.equal(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement({ resume: "agent-1", message: WRAP_UP })] })], []), {}), null);
   });
+
+  it("reads an answer with quotation marks in it as the session does", () => {
+    const quoted = ledger({ answers: [{ step: 2, item: KEY, text: 'Accept\n\n> It is related to A-2 "Item 2".' }] });
+    const told = (history: string): string | null => rule.check(obs([machine("laptop-a", { ledger: quoted }), machine("laptop-b", { started: [implement({ vars: { history } })] })], []), {});
+    assert.equal(told('A person answered: Accept > It is related to A-2 "Item 2".'), null);
+    assert.match(told('A person answered: Accept > It is related to A-2 "Item 3".') ?? "", /not told the answer/);
+  });
 });
 
 describe("M12: a move goes to the machine that holds the Item (#281)", () => {

@@ -59,6 +59,8 @@ const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
+/** What a session is told, as it reads it. */
+export const told = (request: { vars: Record<string, string>; message?: string }): string => [...Object.values(request.vars), request.message ?? ""].join("\n");
 /** The card says that its step waits only for a free slot. */
 const saysSlot = (reason: string): boolean => /(waiting|waits) for (a free agent slot|an implementor session|a reviewer session)/.test(reason);
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
@@ -516,7 +518,7 @@ export const RULES: Rule[] = [
       return first(o.started, (s) => {
         // Line breaks aside: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
         const flat = (text: string): string => text.replace(/\\[nrt]|\s/g, " ").replace(/ +/g, " ");
-        const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
+        const prompt = flat(told(s.request));
         const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)));
         return missing ? `the ${s.role} session on ${s.item.split(":").pop()} is not told the answer "${missing.text}" (step ${missing.step})` : null;
       });

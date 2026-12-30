@@ -328,6 +328,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const o = obs({ step: 5, answers, ledger: ledger({ answers: [{ step: 2, item: key("A-1"), text: "metres" }] }), started: [started("A-1", "triage")] });
     assert.match(fires("B1", o) ?? "", /not told the answer "metres"/);
     assert.match(fires("B1", obs({ ledger: ledger({ answers: [{ step: 0, item: key("A-1"), text: "metres" }] }) })) ?? "", /not in the store's answers/);
+    // A reply on GitHub that quotes a question with a title in it.
+    const reply = 'Accept\n\n> It is related to A-2 "Item 2".';
+    const quoted = (history: string): string | null => fires("B1", obs({ step: 5, answers: [{ ...answers[0]!, answer: reply }], ledger: ledger({ answers: [{ step: 2, item: key("A-1"), text: reply }] }), started: [started("A-1", "triage", { vars: { history } })] }));
+    assert.equal(quoted('A person answered "Is it?": Accept > It is related to A-2 "Item 2".'), null);
+    assert.match(quoted('A person answered "Is it?": Accept > It is related to A-2 "Item 3".') ?? "", /not told the answer "Accept/);
   });
   it("B2", "the description on the host is not the last a person wrote", () => {
     const o = obs({ items: [item("A-1", NOTHING, { host: workItem("A-1", { body: "Old text." }) })], ledger: ledger({ texts: new Map([[key("A-1"), { title: "Item A-1", body: "New text." }]]) }) });

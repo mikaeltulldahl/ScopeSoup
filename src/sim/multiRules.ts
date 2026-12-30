@@ -15,6 +15,7 @@ import { answeredInLog, askOf, keepsOf, parkedOf } from "../orchestrator/jobs.ts
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
+import { told } from "./rules.ts";
 import { recordOf } from "./waits.ts";
 import type { Ledger } from "./world.ts";
 
@@ -290,7 +291,7 @@ export const MULTI_RULES: MultiRule[] = [
           const key = refKey(s.request.subject);
           // Line breaks aside, as B1: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
           const flat = (text: string): string => squash(text.replace(/\\[nrt]/g, " "));
-          const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
+          const prompt = flat(told(s.request));
           for (const other of o.machines) {
             if (other === m) continue;
             const missing = other.ledger.answers.find((a) => a.item === key && a.step < s.step && !prompt.includes(flat(a.text)) && (o.answerStands?.(a) ?? true));
