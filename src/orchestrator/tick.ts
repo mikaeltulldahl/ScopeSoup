@@ -1366,12 +1366,15 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stopped = runner.stopAll("Stopped: a person pressed Stop.", stoppedRoles.length === ROLES.length ? undefined : stoppedRoles);
     if (stopped > 0) ctx.commit("orchestrator.stopped", `Stop was pressed. Ended ${plural(stopped, "running session")}.`);
   }
+  const watching = `the project is at ${levelName(0)}: Scope Soup shows the work and starts nothing (raise the level to let it work)`;
   // Only the roles this level uses are named (at level 0 none runs anyway).
   const used = ROLES.filter((role) => STEP_LEVEL[role] <= Math.max(level, 1));
   if ((level > 0 || stoppedRoles.length === ROLES.length) && ROLES.every((role) => control[role] !== "started") && !personWork) {
     const names = used.map((role) => SWITCH_WORDS[role]);
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
-    if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
+    // At level 0 the board shows no switch and no Resume all: only raising the level lets anything go on.
+    if (level === 0) reasons.push("Stop was pressed", watching);
+    else if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
     else reasons.push(`${list} ${names.length > 1 ? "are" : "is"} paused (press Resume all to go on)${running > 0 ? `; ${plural(running, "running session")} ${running === 1 ? "finishes its" : "finish their"} step` : ""}`);
     report.paused = true;
     return finish();
@@ -1380,7 +1383,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // 3b. The level. Level 0 (Watch) starts no session and merges nothing; the board still syncs, outside the tick.
   if (level === 0) {
-    reasons.push(`the project is at ${levelName(0)}: Scope Soup shows the work and starts nothing (raise the level to let it work)`);
+    reasons.push(watching);
     if (!personWork) return finish();
   }
 

@@ -15,6 +15,7 @@ import type { Change, LogRecord, ScopeSoupEvent, Ref, Session, SessionStatus, Us
 import type { RestructureOp } from "../model/restructure.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { branchQuestion } from "../model/branchQuestion.ts";
+import { clock as clockWords } from "../core/forecast.ts";
 import { buildBoard } from "../core/board.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
@@ -512,6 +513,9 @@ test("level 0 (Watch): no session starts, nothing is handed over, and the idle l
   // Paused, as after every start-up: Resume starts nothing at level 0, so the reason is still the level (#536).
   press(w, "pause");
   assert.equal((await w.run()).idle, report.idle);
+  // After Stop too: the board has no Resume all at level 0.
+  press(w, "stop");
+  assert.equal((await w.run()).idle, "Nothing was started because Stop was pressed; the project is at level 0 (Watch): Scope Soup shows the work and starts nothing (raise the level to let it work).");
   assert.deepEqual([w.events("orchestrator.would").length, roles(w)], [0, []]);
 });
 
@@ -1961,7 +1965,8 @@ test("a session cut off by the limit is resumed after the reset, not counted as 
   w.store.addUsageSample({ at: new Date(T0).toISOString(), status: "rejected", windows: [{ kind: "five_hour", resetsAt: resumeAt }] });
   const report = await w.run();
   assert.equal(report.wakeAt, resumeAt);
-  assert.match(w.reasons("orchestrator.limit")[0] ?? "", /cut off by the usage limit\. It is resumed after 2026-11-18T11:00:00.000Z/);
+  // As a time of this machine's clock, like the status line's.
+  assert.equal(w.reasons("orchestrator.limit")[0], `The triage session was cut off by the usage limit. It is resumed after ${clockWords(new Date(resumeAt), new Date(T0))}.`);
   w.clock.ms += 3599_000;
   assert.equal((await w.run()).started.length, 0);
   w.clock.ms += 1000;
