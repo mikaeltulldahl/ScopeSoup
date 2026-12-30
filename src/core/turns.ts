@@ -196,7 +196,7 @@ function cardWait(situation: Situation, ctx: TurnContext): Wait {
     usageHolds: (role) => snapshot.usage?.status === "rejected" || budgetHold(role, ctx) !== undefined,
     paceHolds: () => pacedWords(ctx) !== undefined,
     claimedElsewhere: !!item.holder?.actor.bot && holdStands(item.holder, now) && !(job && item.holder.actor.id === snapshot.claimant),
-    workElsewhere: !!job?.elsewhere,
+    workElsewhere: !!job?.elsewhere || !!job?.remoteUnread,
     ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}),
   }, { ...(next ? { next } : {}), ...(snapshot.level === undefined ? { skipsTriage: !ctx.notTriaged?.has(key) } : {}) });
 }
@@ -373,9 +373,11 @@ function textWaitTurn(situation: Situation, ctx: TurnContext): Draft | null {
   return textLeft > 0 ? { actor: "nobody", tone: "waiting", reason: `waits until the description written at a person's Accept is read back from ${item.ref.host} (at most ${durationWords(textLeft)} more)` } : null;
 }
 
-/** Its work is on another machine and not pushed yet (#344): nobody is asked; it goes on once that machine pushes it. */
+/** Its work is on another machine and not pushed yet (#344), or the remote could not be read to look for it: nobody is asked; it goes on once that is over. */
 function elsewhereTurn(job: JobStage | undefined): Draft | undefined {
   const away = job?.elsewhere;
+  const unread = job?.remoteUnread;
+  if (!away && unread) return { actor: "nobody", tone: "blocked", since: unread.since, reason: `waits until the git remote can be read again, to look for its work there; it tries again by itself (${unread.why})` };
   return away ? { actor: "nobody", tone: "blocked", since: away.since, reason: `its work (revision ${away.head.slice(0, 7)}) is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` } : undefined;
 }
 
@@ -406,7 +408,11 @@ function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnCont
   if (w.kind !== "start") return { actor: "agent", tone: "waiting", since, reason: "the next tick goes on with it" };
   const { level } = ctx.index.snapshot;
   // What only the host's change says goes before the causes that are Scope Soup's own, but not before a wait of the job itself.
-  const own = w.cause === "text" || w.cause === "timer" || w.cause === "claim" || w.cause === "elsewhere" || session?.status === "limit";
+  // Usage and pacing come before a timer of the job (#211), and hide no wait of its own.
+  const job = ctx.index.jobByWork.get(refKey(situation.item.ref));
+  const timer = job && waitingRun(job.phase)?.timer;
+  const timed = (w.cause === "usage" || w.cause === "pace") && timer !== undefined && Date.parse(timer.time) > ctx.now.getTime();
+  const own = timed || w.cause === "text" || w.cause === "timer" || w.cause === "claim" || w.cause === "elsewhere" || session?.status === "limit";
   // Approved below level 4, where there is no merge queue: its implementor or a person merges it.
   if (situation.approved && level !== undefined && level < 4 && !own) return queueTurn(situation, change, ctx);
   const failed = currentVerdicts(change).filter((verdict) => verdict.value === "fail");

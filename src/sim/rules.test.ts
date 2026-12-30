@@ -174,6 +174,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     }
     assert.equal(fires("A1", at("slot", "its implement step waits for a free agent slot")), null);
     assert.equal(fires("A1", at("switch", "its implement step is next, but implementors are paused (Resume on In progress)")), null);
+    // Words of pacing stand for a timer or a cap only while the product has such a hold.
+    for (const cause of ["timer", "cap"] as const) {
+      const held = at(cause, "its implement step is next; held back by usage pacing");
+      assert.match(fires("A1", held) ?? "", /but the card says/);
+      assert.equal(fires("A1", { ...held, paced: true }), null);
+    }
   });
   it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
     const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
