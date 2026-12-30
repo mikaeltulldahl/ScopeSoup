@@ -86,16 +86,16 @@ export function answerStands(github: Pick<GithubObs, "asked" | "posted"> | undef
   return (github?.posted ?? []).some((each) => each.deleted === undefined && String(each.issue) === id && readMarker(each.comment.body)?.data.to === null && squash(each.comment.body ?? "").includes(squash(a.text)));
 }
 
-/** Whether a comment with an answer was on GitHub and is deleted, or the question it names is: not one that was never posted. */
+/** Whether a comment that is this answer was on GitHub and is deleted, or the question it names is: not one that was never posted. */
 export function answerDeleted(posted: GithubObs["posted"], a: { item: string; text: string }): boolean {
   const there = posted.filter((each) => String(each.issue) === a.item.split(":").pop());
   const gone = new Set<unknown>(there.filter((each) => each.deleted !== undefined).map((each) => each.comment.id));
   return there.some((each) => {
-    if (!squash(each.comment.body ?? "").includes(squash(a.text))) return false;
-    // One comment may answer several questions.
-    const data = readMarker(each.comment.body)?.data as { to?: unknown; answers?: { to?: unknown; answer?: string }[] } | undefined;
-    const to = data?.answers ? data.answers.filter((one) => squash(one.answer ?? "") === squash(a.text)).map((one) => one.to) : [data?.to];
-    return gone.has(each.comment.id) || to.some((id) => gone.has(id));
+    // A person's reply is its whole text; of Scope Soup's comments only an answer is one, and it may answer several questions.
+    const marker = readMarker(each.comment.body);
+    const data = marker?.data as { to?: unknown; answer?: string; answers?: { to?: unknown; answer?: string }[] } | undefined;
+    const answers = marker ? (marker.kind === "answer" ? data!.answers ?? [data!] : []) : [{ to: undefined, answer: each.comment.body ?? "" }];
+    return answers.some((one) => squash(one.answer ?? "") === squash(a.text) && (gone.has(each.comment.id) || gone.has(one.to)));
   });
 }
 
@@ -157,17 +157,25 @@ const READINGS: Record<string, Reading> = {
       const read = new Set(o.items.filter((i) => shut.length === 2 && shut[0]![i.key] === false && shut[1]![i.key] === true).map((i) => i.key));
       shut.push(Object.fromEntries(o.items.map((i) => [i.key, closed(i)])));
       if (shut.length > 2) shut.shift();
-      const ends = (e: { kind: string; subject?: string }): boolean => (e.kind === "orchestrator.stopped" || e.kind === "orchestrator.job_closed") && read.has(e.subject ?? "");
+      // Its job is closed and its claim released once, and as many sessions are stopped as it had.
+      const ran = (memo.ran ?? {}) as Record<string, number>;
+      memo.ran = Object.fromEntries(o.items.map((i) => [i.key, i.live.length]));
+      const count: Record<string, number> = {};
+      const ending = new Set(o.events.filter((e) => {
+        const key = e.subject ?? "";
+        const most = !read.has(key) ? 0 : e.kind === "orchestrator.stopped" ? ran[key] ?? 0 : ["orchestrator.job_closed", "orchestrator.claim_released"].includes(e.kind) ? 1 : 0;
+        return (count[`${e.kind} ${key}`] = (count[`${e.kind} ${key}`] ?? 0) + 1) <= most;
+      }));
       // Each session it stops frees a slot, in which the same tick may start another.
-      const freed = o.events.filter((e) => e.kind === "orchestrator.stopped" && ends(e)).length;
+      const freed = [...ending].filter((e) => e.kind === "orchestrator.stopped").length;
       const fills = new Set(o.started.slice(0, freed).map((s) => s.item));
       // Of an Item that starts so, the one start: its session, and what says it.
       const starts = new Set([...fills].flatMap((key) => ["session.created", "orchestrator.started"].map((kind) => `${kind} ${key}`)));
       const follows = (e: Observation["events"][number]): boolean => {
         const its = e.kind === "session.created" ? (e.data as { subject?: ItemObs["item"]["ref"] } | undefined)?.subject : undefined;
-        return ends(e) || starts.delete(`${e.kind} ${its ? refKey(its) : (e.subject ?? "")}`);
+        return ending.has(e) || starts.delete(`${e.kind} ${its ? refKey(its) : (e.subject ?? "")}`);
       };
-      return before ? { ...o, action: { kind: "sync" } } : { ...o, events: o.events.filter((e) => !follows(e)), items: o.items.filter((i) => !(fills.has(i.key) && i.live.length > 0) && !o.events.some((e) => ends(e) && e.subject === i.key)) };
+      return before ? { ...o, action: { kind: "sync" } } : { ...o, events: o.events.filter((e) => !follows(e)), items: o.items.filter((i) => !(fills.has(i.key) && i.live.length > 0) && ![...ending].some((e) => e.subject === i.key)) };
     },
   },
   B12: {
@@ -200,31 +208,44 @@ const READINGS: Record<string, Reading> = {
       const made = (memo.made ??= {}) as Record<string, true>;
       // Those that closed a ring as they were made: one that Scope Soup closed after a person's link is Scope Soup's.
       const closing = (memo.closing ??= {}) as Record<string, true>;
-      const waitsOn = new Map(o.items.filter((i) => !closed(i)).map((i) => [i.id, [...(i.host ?? i.item).blockedBy.map((each) => each.id), ...o.items.filter((child) => !closed(child) && (child.host ?? child.item).parent?.id === i.id).map((child) => child.id)]]));
-      const reaches = (from: string, to: string): boolean => {
+      const reaches = (from: string, to: string, items = o.items): boolean => {
         const met = new Set([from]);
-        for (const id of met) for (const next of waitsOn.get(id) ?? []) met.add(next);
+        for (const id of met) for (const i of items) {
+          if (i.id === id) for (const each of (i.host ?? i.item).blockedBy) met.add(each.id);
+          if ((i.host ?? i.item).parent?.id === id) met.add(i.id);
+        }
         return met.has(to);
       };
+      // Once the link is gone, whoever removed it, or the ring is, one that comes later is not that person's.
+      for (const each of Object.keys(made)) {
+        const [id, on] = each.split(" ") as [string, string];
+        const i = o.items.find((one) => one.id === id);
+        const there = !i?.host || i.host.blockedBy.some((one) => one.id === on);
+        if (!there) delete made[each];
+        if (!there || !reaches(on, id)) delete closing[each];
+      }
+      const open = o.items.filter((i) => !closed(i));
       for (const r of o.requests) {
         if (!r.onGithub || r.path !== "/api/item/link") continue;
         const add = r.body.add as { type?: string; item?: string } | undefined;
         const remove = r.body.remove as { type?: string; item?: string } | undefined;
         if (add?.type === "blockedBy") {
           made[`${r.item} ${add.item}`] = true;
-          if (r.item && add.item && reaches(add.item, r.item)) closing[`${r.item} ${add.item}`] = true;
+          if (r.item && add.item && reaches(add.item, r.item, open)) closing[`${r.item} ${add.item}`] = true;
         }
         if (remove?.type === "blockedBy") {
           delete made[`${r.item} ${remove.item}`];
           delete closing[`${r.item} ${remove.item}`];
         }
       }
+      // A ring that no card gives a person to end would hold its Items for good.
+      const given = (id: string): boolean => open.some((i) => (i.card?.actor === "anyone" || i.card?.actor === "person") && reaches(id, i.id) && reaches(i.id, id));
       const theirs = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, blockedBy: item.blockedBy.filter((each) => !made[`${item.ref.id} ${each.id}`]) });
       return shownRing("").as({ ...o, items: o.items.map((i) => ({
         ...i, item: theirs(i.item), host: i.host && theirs(i.host),
-        // What Scope Soup waits for has the link in it too with which a person closed a ring, also while the card says something else the
-        // person owes first.
-        w: i.w.kind === "blocker" ? { ...i.w, on: i.w.on.filter((key) => !closing[`${i.id} ${key.split(":").pop()}`]) } : i.w,
+        // What Scope Soup waits for has the link in it too with which a person closed a ring, also while a card of the ring says something
+        // else the person owes first.
+        w: i.w.kind === "blocker" ? { ...i.w, on: i.w.on.filter((key) => !(closing[`${i.id} ${key.split(":").pop()}`] && given(i.id))) } : i.w,
       })) }, memo);
     },
   },
@@ -399,7 +420,9 @@ const P: Rule[] = [
         if (!o.github!.rightsUnread && (o.github!.full || asks(i.item) !== "")) {
           const gone = closed(i) && !(i.host.answers ?? []).some((there) => !(i.item.answers ?? []).some((a) => a.to === there.to && a.answer === there.answer));
           const talk = differs("open questions", asks(i.item), asks(i.host)) ?? (o.github!.full && !gone ? differs("answers", answers(i.item), answers(i.host)) : null);
-          if (talk) return talk;
+          // The rewrite that waits, by its comment: a store that keeps one that is gone would ask for a decision on it for good.
+          const rewrite = o.github!.full && !closed(i) ? differs("waiting rewrite", String(i.item.hostRecord?.rewrite?.id ?? ""), String(i.host.hostRecord?.rewrite?.id ?? "")) : null;
+          if (talk || rewrite) return talk ?? rewrite;
         }
         const now = JSON.stringify([ids(i.host.blockedBy), i.host.parent?.id ?? ""]);
         const same = now === JSON.stringify([ids(i.item.blockedBy), i.item.parent?.id ?? ""]);
@@ -541,13 +564,8 @@ const P: Rule[] = [
         } else if (isTick(o) && !o.github?.limited && Date.parse(o.at) >= goneAt[i.key]! + READ_BEHIND_MS && !(i.w.kind === "person" && i.w.why === "holds")) since[goneKey]!++;
         if ((since[goneKey] ?? 0) > 2) return `${i.id} is parked on the rewrite comment ${posted!.id}, which is gone from GitHub, after ${since[goneKey]} ticks`;
         const waiting = i.item.hostRecord?.rewrite;
-        // Closed on GitHub and not read here yet: P1 says when it must be. Decided or deleted there and not read here yet, until a poll that
-        // read every issue again: a store that still has it then would keep it for good.
-        const goneThere = !!waiting && !!i.host && i.host.hostRecord?.rewrite?.id !== waiting.id;
-        const kept = (memo.kept ??= {}) as Record<string, true>;
-        if (!goneThere) delete kept[i.key];
-        else if (o.github?.polled && o.github.full) kept[i.key] = true;
-        const waitsThere = !!waiting && !!i.host && !closed({ ...i, item: i.host }) && (!goneThere || !!kept[i.key]);
+        // Closed, decided or deleted on GitHub and not read here yet: P1 says when it must be.
+        const waitsThere = !!waiting && !!i.host && !closed({ ...i, item: i.host }) && i.host.hostRecord?.rewrite?.id === waiting.id;
         // The job here that posted it still owes its questions, and a person holds the Item: Scope Soup leaves it alone until they let go,
         // and posts the rest at the next tick after that (#486).
         const posting = parkedOf(i.job)?.retry === "post" && i.w.kind === "person" && i.w.why === "holds" && (o.github?.posted ?? []).some((each) => each.machine === o.machine && String(each.comment.id) === waiting?.id);
@@ -555,7 +573,7 @@ const P: Rule[] = [
         if (!orphan) delete since[i.key];
         else if (!(i.key in since)) since[i.key] = 0;
         else if (isTick(o)) since[i.key]!++;
-        return (since[i.key] ?? 0) > 2 ? `${i.id}'s rewrite comment ${waiting!.id} waits on GitHub${kept[i.key] ? " by this machine's store, though it does not there" : ""}, and no job here is parked on it, after ${since[i.key]} ticks` : null;
+        return (since[i.key] ?? 0) > 2 ? `${i.id}'s rewrite comment ${waiting!.id} waits on GitHub, and no job here is parked on it, after ${since[i.key]} ticks` : null;
       });
     },
   },
