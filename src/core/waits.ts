@@ -2,10 +2,11 @@
 // world. The board and the tick read it instead of working it out each on their own. Pure. The simulator's checker has its own on
 // purpose (src/sim/waits.ts).
 
+import { waitingStep } from "./phase.ts";
 import type { Phase, Pick, Run, Step } from "./phase.ts";
 import type { WaitingCaps } from "./waitingCaps.ts";
 
-export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
+export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds" | "chat" | "draft";
 
 /**
  * Why a known next step has not started, in the order of #211. `backlog`: in Backlog, the implement step waits for a person's move
@@ -28,6 +29,8 @@ export type Wait =
   | { kind: "posting" }
   | { kind: "blocker"; on: string[] }
   | { kind: "queue" }
+  /** No job, and an open change that is not Scope Soup's own covers it. */
+  | { kind: "change" }
   | { kind: "start"; role: Step | "hand-over"; cause: StartCause };
 
 /** What `waitsFor` reads of the Item. */
@@ -42,8 +45,15 @@ export interface WaitFacts {
   blockers: readonly string[];
   /** `itemTextHash` of the Item as read now. */
   textHash: string;
-  /** It states its own size and asks nothing (`clearWithoutTriage`): with no job, its first step from level 2 is implement, not triage. */
+  /** It states its own size and asks nothing (`clearWithoutTriage`): with no job, its first step from level 2 (or with no level) is implement, not triage. */
   skipsTriage?: boolean;
+  /** A person talks to one of its sessions now. */
+  chat?: boolean;
+  /** An agent proposed it, and no person has approved it yet (#339). */
+  draft?: boolean;
+  /** With no job: a question of its own is open, and a change that is not Scope Soup's own is open or merged for it. */
+  asks?: boolean;
+  change?: "open" | "merged";
 }
 
 /**
@@ -51,13 +61,15 @@ export interface WaitFacts {
  * knows fewer than the tick, and says those with words of its own.
  */
 export interface WaitWorld {
-  now: string;
+  /** Absent: the timed waits (the text to be read back, a timer) are not looked at. */
+  now?: string;
   /** The busy Items it waits for before its first implement step (the same files, or a conflict). */
   sameFiles?: readonly string[];
-  switches?: Record<Step, string>;
+  switches?: Record<Step, string> & { mergeQueue?: string };
   level?: number;
-  usageReserve?: boolean;
-  paceHolds?: boolean;
+  /** Whether the usage limit or a budget, and the pace, hold a start of that role back. */
+  usageHolds?: (role: Step) => boolean;
+  paceHolds?: (role: Step) => boolean;
   /** An agent's claim from another machine stands on it; with no job here, any agent's claim that stands. */
   claimedElsewhere?: boolean;
   /** Its work (the revision its log names, made by another machine) is neither here nor on the remote (#344). */
@@ -69,9 +81,11 @@ export interface WaitWorld {
 export interface WaitInput {
   /**
    * Absent for an Item with no job: its job is made when its first step starts. The answer is then for an Item the tick would take as
-   * new; what else holds one with no job (a question of its own, a draft, an open change) is still the caller's to say (#542).
+   * new, held by what `facts` says of it (a draft, a question of its own, someone else's change).
    */
   phase?: Phase;
+  /** With no job, the step the caller reads elsewhere is next (an open change on the board of a host alone): work under way, not new. */
+  next?: Step;
   pick?: Pick;
   facts: WaitFacts;
   world: WaitWorld;
@@ -87,13 +101,19 @@ export function waitsFor(input: WaitInput): Wait {
   const { phase, facts } = input;
   if (facts.closed) return { kind: "nothing" };
   // #211: a person's hold comes first, then the job's own state.
-  const held = (): Wait | null => (facts.heldByPerson ? { kind: "person", why: "holds" } : null);
-  const heldOrAnswered = (): Wait | null => held() ?? (facts.answered ? { kind: "answered" } : null);
+  if (phase?.at !== "merged") {
+    if (facts.heldByPerson) return { kind: "person", why: "holds" };
+    if (facts.chat) return { kind: "person", why: "chat" };
+    if (facts.draft && (!phase || waitingStep(phase) !== null)) return { kind: "person", why: "draft" };
+  }
+  const answered: Wait | null = facts.answered ? { kind: "answered" } : null;
   // No job: nothing starts in Backlog (#221); in To do its first step waits as any step does. Every new Item starts with its triage,
   // but for one that states its own size, from level 2 (at level 1 nothing goes past triage).
   if (!phase) {
-    const role: Step = facts.skipsTriage && (input.world.level ?? 0) >= 2 ? "implement" : "triage";
-    return held() ?? (facts.backlog ? { kind: "not-started" } : startWait(role, { is: "waiting" }, role === "implement", true, input));
+    if (facts.asks) return { kind: "person", why: "answer" };
+    if (facts.change) return { kind: facts.change === "open" ? "change" : "nothing" };
+    const role: Step = input.next ?? (facts.skipsTriage && (input.world.level ?? 2) >= 2 ? "implement" : "triage");
+    return facts.backlog ? { kind: "not-started" } : startWait(role, { is: "waiting" }, !input.next && role === "implement", !input.next, input);
   }
   switch (phase.at) {
     case "merged":
@@ -101,25 +121,25 @@ export function waitsFor(input: WaitInput): Wait {
     case "triage":
     case "implement":
     case "review":
-      return held() ?? (phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input));
+      return phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input);
     case "asked":
-      return held() ?? (phase.posting ? { kind: "posting" }
-        : facts.answered ? { kind: "answered" }
+      return phase.posting ? { kind: "posting" }
+        : answered ? answered
         : phase.ask.is === "questions" ? { kind: "person", why: "answer", n: Math.max(0, phase.ask.n - phase.ask.answered) }
         : phase.ask.is === "question" ? { kind: "person", why: "answer", n: 1 }
-        : { kind: "person", why: phase.ask.is });
+        : { kind: "person", why: phase.ask.is };
     case "not-ready":
-      return heldOrAnswered() ?? { kind: "person", why: "not-ready" };
+      return answered ?? { kind: "person", why: "not-ready" };
     case "stuck":
-      return heldOrAnswered() ?? { kind: "person", why: "escalated" };
+      return answered ?? { kind: "person", why: "escalated" };
     case "with-person":
-      return held() ?? { kind: "person", why: "merge" };
+      return { kind: "person", why: "merge" };
     case "person-review":
-      return heldOrAnswered() ?? { kind: "person", why: "review" };
+      return answered ?? { kind: "person", why: "review" };
     case "queued":
-      return held() ?? { kind: "queue" };
+      return { kind: "queue" };
     case "hand-over":
-      return held() ?? { kind: "start", role: "hand-over", cause: input.world.workElsewhere ? "elsewhere" : "next" };
+      return { kind: "start", role: "hand-over", cause: input.world.workElsewhere ? "elsewhere" : "next" };
   }
 }
 
@@ -137,16 +157,18 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   const start = (cause: StartCause): Wait => ({ kind: "start", role, cause });
   // In Backlog after a one-off triage, new work waits for a person's move to To do (#221).
   if (facts.backlog && first && !picked) return start("backlog");
-  if (run.text && run.text.from === facts.textHash && Date.parse(world.now) - Date.parse(run.text.at) < WRITING_WAIT_MS) return start("text");
+  const now = world.now === undefined ? NaN : Date.parse(world.now);
+  if (run.text && now - Date.parse(run.text.at) < WRITING_WAIT_MS && run.text.from === facts.textHash) return start("text");
   if (first && (world.sameFiles?.length ?? 0) > 0) return start("same-files");
+  // Above the level the board shows no switch for the role: raising the level is what lets it go on, whatever that switch says.
+  if (world.level !== undefined && STEP_LEVEL[role] > world.level && !picked) return start("level");
   // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (#156); below it, Stop
-  // (every switch stopped) holds the pick too, as the tick's \`switchOnFor\` does (#482).
+  // (every switch stopped) holds the pick too, as the tick's `switchOnFor` does (#482).
   const stopped = world.switches !== undefined && Object.values(world.switches).every((each) => each === "stopped");
   if (world.switches && world.switches[role] !== "started" && (!picked || (world.level ?? 0) >= STEP_LEVEL[role] || stopped)) return start("switch");
-  if (world.level !== undefined && STEP_LEVEL[role] > world.level && !picked) return start("level");
-  if (world.usageReserve) return start("usage");
-  if (world.paceHolds) return start("pace");
-  if (run.timer && Date.parse(run.timer.time) > Date.parse(world.now)) return start("timer");
+  if (world.usageHolds?.(role)) return start("usage");
+  if (world.paceHolds?.(role)) return start("pace");
+  if (run.timer && Date.parse(run.timer.time) > now) return start("timer");
   if (world.claimedElsewhere) return start("claim");
   if (world.workElsewhere) return start("elsewhere");
   // Don't outrun the person (#223): a new Item's triage, and new work (a first implement step), wait while too much waits for a person.

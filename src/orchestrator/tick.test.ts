@@ -509,7 +509,9 @@ test("level 0 (Watch): no session starts, nothing is handed over, and the idle l
   assert.deepEqual([report.started, roles(w), loadJobs(w.store)], [[], [], {}]);
   assert.equal(report.idle, "Nothing was started because the project is at level 0 (Watch): Scope Soup shows the work and starts nothing (raise the level to let it work).");
   assert.equal("would" in report, false);
-  await w.run();
+  // Paused, as after every start-up: Resume starts nothing at level 0, so the reason is still the level (#536).
+  press(w, "pause");
+  assert.equal((await w.run()).idle, report.idle);
   assert.deepEqual([w.events("orchestrator.would").length, roles(w)], [0, []]);
 });
 
@@ -566,6 +568,8 @@ test("level 3 (Review): triage, implement and review start; an approved change g
   assert.deepEqual(roles(w), ["triage", "implement", "review", "implement"]);
   assert.equal(parkedOf(w.job("1"))?.as, "queued");
   assert.equal(shaOf(w.job("1")), HEAD);
+  // Which model the review runs on is a setting: it may be the implementor's own (#528).
+  assert.ok(w.reasons("orchestrator.step").includes("Built. Next: review."));
   assert.deepEqual((w.queue as ReturnType<typeof fakeQueue>).enqueued, []);
 });
 
@@ -1263,6 +1267,8 @@ test("the budget: at it nothing starts, and the event says until when", async ()
   assert.deepEqual([report.running, report.queued], [0, 1]);
   assert.match(report.idle ?? "", /5-hour window is at 85 %/);
   assert.match(w.reasons("orchestrator.budget_wait")[0] ?? "", /Waiting until the reset at 2026-11-18T12:00:00.000Z/);
+  // The board's cards say it for each role (#542).
+  assert.deepEqual(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()).budgetHeld?.triage, { resumeAt: "2026-11-18T12:00:00.000Z" });
   await w.run();
   assert.equal(w.events("orchestrator.budget_wait").length, 1);
 
@@ -1444,6 +1450,7 @@ test("the job cycle: triage, implement, review, the implementor resumed with the
   const between = await w.run();
   assert.equal(between.started.length, 0);
   assert.equal(between.wakeAt, new Date(T0 + 1000).toISOString());
+  assert.match(between.idle ?? "", /1 waits until \d\d:\d\d before its implement step/, "a time as the board words it, not a timestamp (#522)");
   w.clock.ms += 1000;
   await w.run();
   assert.equal(w.runner.requests[1]?.role, "implement");
@@ -8379,6 +8386,29 @@ test("the pace: a role's expected use is the median of its recent sessions as th
   assert.equal((await w.run()).started.length, 2);
 });
 
+test("the gates follow what an Item waits for: a cap is said before the slots, and a paused role's timer keeps no slot (#542)", async () => {
+  const draft = (n: number) => ({ title: `Draft ${n}`, description: `Something ${n}.`, verification: "It works." });
+  const full = world(config({ settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2")]);
+  full.store.addUsageSample(usage(0.1, 0.1));
+  await full.run();
+  putDraftItems(full.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [draft(1), draft(2)], "test", new Date(T0).toISOString());
+  // The slot is in use too, but a free one would not start item 2.
+  assert.equal((await full.run()).idle, "Nothing was started because 1 session is running; new triage waits: 2 things wait for you (it starts below 2).");
+
+  const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(w.clock.ms).toISOString();
+  w.store.tx(() => {
+    const jobs = loadJobs(w.store);
+    jobs[refKey(ref("2"))] = { item: ref("2"), workspace: workspaceKey(ref("2")), branch: "scopesoup/2", failures: 1, fixRounds: 0, startedAt: at, seenInTodo: true, at: atStep("implement", { is: "waiting", notBefore: new Date(w.clock.ms + 1000).toISOString() }) };
+    saveJobs(w.store, jobs);
+  });
+  // With implementors on, the one slot is kept for item 2.
+  assert.match((await w.run()).idle ?? "", /the free slot is kept for the next step of work under way/);
+  applyControl(w.store, "implement.pause", at, "test");
+  assert.deepEqual((await w.run()).started.map((entry) => `${entry.role} ${entry.item}`), ["triage fake:work:1"]);
+});
+
 test("the waiting caps: new triage stops while 2 things wait for a person, new work at 5; work under way goes on", async () => {
   const draft = (n: number) => ({ title: `Draft ${n}`, description: `Something ${n}.`, verification: "It works." });
   const w = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
@@ -8814,6 +8844,30 @@ test("a hand-over whose branch is nowhere waits and asks nobody, on every tick, 
   await w.run();
   assert.equal(w.events("orchestrator.merged").length, 1);
   assert.equal(w.events("orchestrator.work_arrived").length, 1);
+});
+
+test("a step whose work cannot be looked for, as the remote cannot be read, says so on its card, not that it waits for a slot (#542)", async () => {
+  const w = world(config(), [sentBackOnB()]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const remote = { has: true };
+  branchAway(w, remote);
+  const fetchWork = w.runner.fetchWork!;
+  w.runner.fetchWork = async () => {
+    throw new Error("origin could not be read");
+  };
+  const reason = () => buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
+  for (let n = 0; n < 2; n++) {
+    assert.match((await w.run()).idle ?? "", /1 waits: origin could not be read/);
+    assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/);
+    w.clock.ms += 60_000;
+  }
+  assert.equal(w.events("orchestrator.remote_wait").length, 1, "said once");
+  w.runner.fetchWork = fetchWork;
+  await w.run();
+  assert.deepEqual(w.runner.requests.map((request) => request.role), ["implement"]);
+  assert.equal(w.job("1")?.remoteUnread, undefined);
+  assert.equal(w.events("orchestrator.remote_read").length, 1);
 });
 
 test("a step whose log revision the remote does not have does not start until it arrives, or a person moves it to To do (#344)", async () => {

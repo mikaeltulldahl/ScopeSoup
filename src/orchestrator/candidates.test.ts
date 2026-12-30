@@ -4,6 +4,8 @@ import type { LogRecord, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { busyElsewhere, busyItems, readyItems, sameFilesWait } from "./candidates.ts";
 import type { Job, Jobs } from "./jobs.ts";
+import { atStep } from "./jobs.ts";
+import { workingWhy } from "./aboutOthers.ts";
 import { jobFromLog } from "./recover.ts";
 
 const NOW = "2026-11-29T12:00:00.000Z";
@@ -76,4 +78,12 @@ test("a parent waits on its open children as on blockers, then is ready like any
   assert.deepEqual(waiting.held.map((each) => [each.item.ref.id, each.reason]), [["A-1", "waits for its 1 open child (A-2)"]]);
   const after = readyItems([parent, { ...child, state: "done" }, done], [], {}, NOW);
   assert.deepEqual(after.ready.map((each) => each.ref.id), ["A-1"]);
+});
+
+test("an Item's work is not free to take while its change is in review, also once a person put it back and the tick has not dropped it (#542)", () => {
+  const each = item("A-9", { holder: undefined });
+  const reviewing: Job = { item: each.ref, workspace: "w9", branch: "scopesoup/A-9", failures: 0, fixRounds: 0, startedAt: NOW, head: "abc", at: atStep("review") };
+  assert.equal(workingWhy({ at: NOW }, each, reviewing), "its change is in review");
+  assert.equal(workingWhy({ at: NOW }, each, { ...reviewing, pick: { by: "Ada", to: "todo" } }), "its change is in review");
+  assert.equal(workingWhy({ at: NOW }, each, undefined), null);
 });

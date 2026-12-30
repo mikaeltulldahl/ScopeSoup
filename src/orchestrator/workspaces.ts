@@ -17,7 +17,7 @@ import { overlaps, within } from "../config/validate.ts";
 import type { Ref, Session } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
-import { BRANCH_PREFIX, PathRefused, realish, workspaceKey } from "./paths.ts";
+import { BRANCH_PREFIX, PathRefused, realish, samePath, workspaceKey } from "./paths.ts";
 import { slotPathFor } from "./slots.ts";
 import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } from "./leftovers.ts";
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
@@ -119,12 +119,6 @@ function commit(store: Store, at: string, change: (holdings: Holdings) => void |
 function pool(config: ProjectConfig): { paths: string[]; projectSubdir: string } {
   if (config.workspaces.kind !== "pool") throw new Error("The project does not use a pool of clones.");
   return config.workspaces;
-}
-
-/** Whether two paths name one folder, links followed (macOS /var is /private/var; a Windows 8.3 short name is the long one). */
-export function samePath(a: string, b: string): boolean {
-  const [x, y] = [realish(a), realish(b)];
-  return within(x, y) && within(y, x);
 }
 
 /**
@@ -628,10 +622,10 @@ export async function deleteBranchInPool(deps: PoolDeps, branch: string): Promis
 }
 
 /**
- * Where the item's branch is checked out: the directory to run git in for its diff or its merge.
- * Worktrees: the reused worktree the item holds. Pool: the project's repository in the clone the item holds (or
- * held last, while its branch is there). Null when the item has none. Throws PathRefused when a
- * path check fails.
+ * Where the item's branch can be read: the directory to run git in for its diff or its merge.
+ * Worktrees: the reused worktree the item holds, else (it was freed, or holds another item now) the project's
+ * repository, whose branches every worktree shares. Pool: the project's repository in the clone the item holds (or
+ * held last, while its branch is there); null when the item has none. Throws PathRefused when a path check fails.
  */
 export function itemRepository(store: Store, config: ProjectConfig, item: Ref): string | null {
   if (config.workspaces.kind === "pool") {
@@ -641,5 +635,5 @@ export function itemRepository(store: Store, config: ProjectConfig, item: Ref): 
   }
   // The reused worktree the Item holds (or one an older Scope Soup made for it alone).
   const path = slotPathFor(store, config, workspaceKey(item));
-  return path !== null && existsSync(join(path, ".git")) ? path : null;
+  return path !== null && existsSync(join(path, ".git")) ? path : config.repoPath;
 }

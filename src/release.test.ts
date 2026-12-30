@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { CONFIG_VERSION } from "./config/migrate.ts";
 import { buildRelease, foreignImports, importsOf, releaseScripts } from "./release.ts";
 import { COMMANDS } from "./scopesoup.ts";
 
@@ -77,6 +78,14 @@ test("every pnpm script a skill runs in the install exists in a release, and its
     assert.ok(entry, `a release has no "${script}" script, but a skill runs it`);
     assert.ok(existsSync(join(ROOT, entry)), `${script} runs ${entry}, which does not exist`);
   }
+});
+
+test("the onboarding skill names no config format of its own: it copies the install's, from a file every release has (#534)", () => {
+  const skill = readFileSync(join(ROOT, "plugins", "scopesoup", "skills", "scopesoup-onboard", "SKILL.md"), "utf8");
+  assert.doesNotMatch(skill, /"version":\s*\d/);
+  const named = /`version` in `SCOPESOUP\/(\S+\.json)`/.exec(skill)?.[1];
+  assert.ok(named, "the skill says where the format is");
+  assert.equal((JSON.parse(readFileSync(join(ROOT, named), "utf8")) as { version: number }).version, CONFIG_VERSION);
 });
 
 test("a release runs the demo: `scopesoup demo` and its pnpm script start the demo board", () => {
