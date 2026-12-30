@@ -1110,12 +1110,11 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   const queuePick = pickedFor(job, "merge-queue");
   if (queuePick !== undefined) {
     const head = await headOf(ctx, job);
-    const approved = job.review?.verdict === "approve" && !job.review.findings.some((finding) => finding.severity === "must");
     pickDone(job, "merge-queue");
-    if (!approved || head === null || head !== job.reviewedHead) {
+    const what = notApproved(job, head);
+    if (what !== null || head === null) {
       const asker = queuePick;
       if (head !== null) job.head = head;
-      const what = head === null ? `${job.branch} could not be read` : !approved ? "its review did not approve it" : `${job.branch} is at ${head.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
       return next(ctx, job, "review", `${asker}'s Merge queue pick is not carried out: ${what}. Next: review.`);
     }
     // A person picked the merge queue for the revision the reviewer approved: that is a person's review of it too (#462).
@@ -1148,17 +1147,15 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     ...(job.review?.person ? { reviewerSays: job.review.person } : {}), ...(job.personAsked ? { askedCriterion: job.personAsked } : {}),
   });
   // The queue takes the branch as it is: only the revision the reviewer approved goes to it, and a person reviews (and approves) that one.
-  // A commit since (a push, a turn; one made while a person's review waited, say, and the setting no longer asks for one) goes to
-  // review first (#482).
-  if (why.length > 0 || job.reviewedHead !== undefined) {
-    const now = head ?? (await headOf(ctx, job));
-    if (now === null || now !== job.reviewedHead) {
-      if (now !== null) job.head = now;
-      const what = now === null ? `${job.branch} could not be read` : `${job.branch} is at ${now.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
-      delete job.personApproved;
-      const goes = why.length > 0 ? `A person reviews ${job.branch} before the merge queue` : `Only the revision the reviewer approved goes to the merge queue`;
-      return next(ctx, job, "review", `${goes}, but ${what}. Next: review.`);
-    }
+  // Whatever asked for this hand-over (an answer, a retry, a job rebuilt from its log, a level raised since), a change no reviewer
+  // approved (#591) and a commit since the approval (a push, a turn; #482) go to review first.
+  const now = head ?? (await headOf(ctx, job));
+  const unapproved = notApproved(job, now);
+  if (unapproved !== null || now === null) {
+    if (now !== null) job.head = now;
+    delete job.personApproved;
+    const goes = why.length > 0 ? `A person reviews ${job.branch} before the merge queue` : `Only the revision the reviewer approved goes to the merge queue`;
+    return next(ctx, job, "review", `${goes}, but ${unapproved}. Next: review.`);
   }
   if (why.length > 0 && (job.personApproved === undefined || job.personApproved !== job.reviewedHead)) {
     const at = job.reviewedHead ? ` at ${job.reviewedHead.slice(0, 7)}` : "";
@@ -1170,7 +1167,20 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     ctx.commit("orchestrator.merge_queue_paused", `The merge queue is paused: ${job.branch} is not handed to the queue now; it is when the merge queue is resumed.`, refKey(job.item));
     return;
   }
-  return handOverToQueue(ctx, job);
+  const moved = await handOverToQueue(ctx, job, now);
+  if (moved === undefined) return;
+  // A commit made since the check above.
+  job.head = moved;
+  delete job.personApproved;
+  return next(ctx, job, "review", `Only the revision the reviewer approved goes to the merge queue, but ${notApproved(job, moved)}. Next: review.`);
+}
+
+/** Why the change may not go to the merge queue with its branch at `head` (null when that cannot be read), or null when the reviewer approved exactly that revision. */
+function notApproved(job: Job, head: string | null): string | null {
+  if (head === null) return `${job.branch} could not be read`;
+  if (!job.review || job.reviewedHead === undefined) return `no reviewer has seen ${job.branch}`;
+  if (head !== job.reviewedHead) return `${job.branch} is at ${head.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead.slice(0, 7)})`;
+  return passes(job.review) ? null : "its review did not approve it";
 }
 
 /**

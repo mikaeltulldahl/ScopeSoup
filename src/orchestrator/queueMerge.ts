@@ -20,8 +20,11 @@ import { phaseOf } from "./phase.ts";
 import { jobNow, markMerged, parkedOf, release, toReview } from "./jobs.ts";
 import { logLine } from "./outbox.ts";
 
-/** Hands a reviewed change to the queue and lets the item be parked as "queued". */
-export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
+/**
+ * Hands a reviewed change to the queue at `approved`, the revision the reviewer approved, and lets the item be parked as "queued".
+ * Returns the branch's head, with nothing handed over or parked, when it is another by now (#591).
+ */
+export async function handOverToQueue(ctx: Context, job: Job, approved: string): Promise<string | undefined> {
   const { queue, store, runner } = ctx.deps;
   const config = ctx.config;
   const github = mergeQueueCi(config) === "github";
@@ -41,10 +44,11 @@ export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
   let enqueued;
   try {
     const repo = itemRepository(store, config, job.item);
-    enqueued = await queue.enqueue(job.item, job.branch, repo, await runner.changedPaths(job.branch));
+    enqueued = await queue.enqueue(job.item, job.branch, repo, await runner.changedPaths(job.branch), approved);
   } catch (error) {
     enqueued = { ok: false as const, reason: errorText(error) };
   }
+  if (!enqueued.ok && enqueued.moved !== undefined) return enqueued.moved;
   if (!enqueued.ok) {
     await park(ctx, job, { as: "escalated", retry: "hand-over" }, `${job.branch} could not be handed to the merge queue: ${enqueued.reason} Answering here makes Scope Soup try again.`);
     return;

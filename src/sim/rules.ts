@@ -1998,6 +1998,18 @@ export const RULES: Rule[] = [
     },
   },
   {
+    id: "R6",
+    why: "The merge queue takes only a revision that a reviewer read and approved, on any machine, whatever asked for its hand-over: an answer, a pick, a restart, a level raised since (#591).",
+    check(o, prev) {
+      return first(o.items, (i) => {
+        const queued = i.job?.queued;
+        if (!queued || prevOf(prev, i.key)?.job?.queued === queued) return null;
+        const approved = [o.ledger.ended, ...(o.endedElsewhere ?? [])].some((ended) => ended.some((e) => e.item === i.key && e.approved === true && e.head === queued));
+        return approved ? null : `${i.id} went into the merge queue at ${queued.slice(0, 7)}, a revision no reviewer approved`;
+      });
+    },
+  },
+  {
     id: "R3",
     why: "With review roles, a round's verdict is every role's on the same revision (#463): it passes only when each role passed, and the Item's log holds each role's verdict before the round's.",
     check(o) {

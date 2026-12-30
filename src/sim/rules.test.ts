@@ -1157,6 +1157,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("R2", waiting, onHost("Approve"), queued(true)), null);
     assert.match(fires("R2", waiting, onHost("Not yet."), queued(true)) ?? "", /which no person approved/);
   });
+  it("R6", "the merge queue takes a revision no reviewer approved (#591)", () => {
+    const head = "1".repeat(40);
+    const ended = (over: Partial<Ledger["ended"][number]> = {}): Ledger["ended"] => [{ step: 1, item: key("A-1"), role: "review", session: "s1", status: "succeeded", settled: true, approved: true, head, ...over }];
+    const with_ = (queued: string | undefined, own: Ledger["ended"], elsewhere?: Ledger["ended"]) => obs({ ledger: ledger({ ended: own }), ...(elsewhere ? { endedElsewhere: [elsewhere] } : {}), items: [item("A-1", { kind: "queue" }, { job: job("A-1", queued ? { queued } : {}) })] });
+    const before = with_(undefined, []);
+    assert.match(fires("R6", before, with_(head, [])) ?? "", /1111111, a revision no reviewer approved/);
+    assert.match(fires("R6", before, with_(head, ended({ approved: false }))) ?? "", /no reviewer approved/, "it asked for changes");
+    assert.match(fires("R6", before, with_("2".repeat(40), ended())) ?? "", /2222222, a revision/, "a commit since the approval");
+    assert.match(fires("R6", before, with_(head, ended({ item: key("A-2") }))) ?? "", /no reviewer approved/, "another Item's");
+    assert.equal(fires("R6", before, with_(head, ended())), null);
+    assert.equal(fires("R6", before, with_(head, [], ended())), null, "approved on another machine");
+  });
   it("R3", "a round of review roles passes though a role failed, or without every role's verdict (#463)", () => {
     const sha = "1".repeat(40);
     const by = { who: "scopesoup", machine: "laptop-a", agent: true };
