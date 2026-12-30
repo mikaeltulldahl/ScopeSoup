@@ -573,9 +573,10 @@ function sameParked(job: Job | undefined, parkedAt: string): boolean {
 const WORK_LEFT_MS = 60_000;
 
 export function sharedSavedText(saved: SharedSaved, by: string): string {
-  const at = `Saved for every machine${saved.commit ? ` as ${saved.commit.slice(0, 7)}` : ""} by ${by}, and in effect now; the other machines take it at their next fetch.`;
+  const as = `${saved.commit ? ` as ${saved.commit.slice(0, 7)}` : ""} by ${by}, and in effect now`;
+  if (saved.sharing.state === "local") return `Saved${as}. ${saved.multiplayer ? "The repository has no remote, so it stays on this machine." : "Singleplayer: it stays in this clone."}`;
+  const at = `Saved for every machine${as}; the other machines take it at their next fetch.`;
   if (saved.sharing.state === "pending") return `${at} It is not on the remote yet, and goes with the next push: ${saved.sharing.problem ?? "the remote kept moving"}`;
-  if (saved.sharing.state === "local") return `${at} The repository has no remote, so it stays on this machine.`;
   return at;
 }
 
