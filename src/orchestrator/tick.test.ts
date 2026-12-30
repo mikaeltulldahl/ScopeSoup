@@ -9518,3 +9518,47 @@ test("Jira: a rewrite Scope Soup ended there, whose reply was lost, is not poste
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /question comment of the triage's rewrite \(round 1\) was deleted on jira/);
   assert.deepEqual(roles(w), ["triage", "triage"]);
 });
+
+test("Jira: reads soon after the post that lack the rewrite comment do not say it was deleted, and a later one does (#543)", async () => {
+  const w = world(config());
+  const jira = writable("cloud", { clock: w.clock });
+  const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
+  const id = made.work.id;
+  const sync = async (): Promise<void> => {
+    w.store.put((await jira.host.work.getWork(made.work))!, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await sync();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const deps = w.depsFor();
+  deps.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  const posted = () => rewritePosted(loadJobs(w.store)[refKey(made.work)]);
+  await tick(deps);
+  w.runner.end(id, "succeeded", { ...TRIAGE, questions: [] });
+  await tick(deps);
+  const rewrite = posted()!.id;
+  // Reads answered by a copy that does not have the comment yet: the issue is there, its comments are not.
+  const comments = jira.fake.comments[id]!;
+  assert.deepEqual(comments.map((each) => each.id), [rewrite]);
+  jira.fake.comments[id] = [];
+  await sync();
+  assert.equal(w.store.get<WorkItem>(made.work)?.hostRecord?.rewrite, undefined, "the read lacks it");
+  for (const ms of [0, 200, 3000]) {
+    w.clock.ms += ms;
+    await tick(deps);
+    assert.equal(posted()?.id, rewrite, `still parked on it after ${ms} more ms`);
+  }
+  // The copy has it by the time a read decides: the job goes on waiting.
+  jira.fake.comments[id] = comments;
+  w.clock.ms += 10_000;
+  await tick(deps);
+  await tick(deps);
+  assert.equal(posted()?.id, rewrite);
+  assert.deepEqual(roles(w), ["triage"]);
+
+  // Deleted for real: the triage starts again.
+  jira.fake.comments[id] = [];
+  await sync();
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /rewrite comment \(round 1\) was deleted on jira/);
+  assert.deepEqual(roles(w), ["triage", "triage"]);
+});
