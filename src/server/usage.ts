@@ -7,7 +7,7 @@ import { buildIndex } from "../core/snapshot.ts";
 import type { Snapshot } from "../core/snapshot.ts";
 import { forecastLoad } from "../core/status.ts";
 import { allowancePeriod, allowanceUse } from "../core/allowanceBudget.ts";
-import { attributeUsage, forecastLine, sessionUse, usagePlot } from "../core/usage.ts";
+import { attributeUsage, forecastLine, ranBetween, sessionUse, usagePlot } from "../core/usage.ts";
 import type { SessionUse } from "../core/usage.ts";
 import type { AllowanceView, UsageView, UsagePageWindow } from "../core/views.ts";
 import { refKey } from "../model/types.ts";
@@ -132,8 +132,8 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   // The account's readings: this project's and the other projects' (each reads the same windows), and every project's sessions that
   // draw on the windows.
   const { own: samples, samples: accountSamples, sessions: accountSessions, local } = windowSplit(store, snapshot.sessions, histories, { from: since, to }, (session) => streamTokens(session.streamPath, session.provider));
-  const inSpan = snapshot.sessions.filter((session) => Date.parse(session.startedAt) < to && (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from)
-    .map((session) => ({ tokens: session.finishedAt === undefined ? undefined : streamTokens(session.streamPath, session.provider) }));
+  // This project's, from the same list the windows count theirs from, so the page has one count (#518).
+  const inSpan = accountSessions.filter((session) => session.who === undefined && ranBetween(session, from, to));
   // The newest reading of any project on the machine (#384): the windows are the account's.
   const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading)], to) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));

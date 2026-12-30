@@ -38,7 +38,7 @@ import { thrownData } from "./context.ts";
 import { inertText } from "./hostText.ts";
 import type { Store } from "../store/store.ts";
 import type { CheckRun, RunCheck } from "./checkRunner.ts";
-import { workspacePath } from "./paths.ts";
+import { commandFolder, workspacePath } from "./paths.ts";
 import type { Git } from "./process.ts";
 import { QUEUE_KEY } from "./queueHealth.ts";
 import { ensureSetup, setupFailedText } from "./setup.ts";
@@ -174,9 +174,10 @@ const slashed = (path: string): string => path.replace(/\\/g, "/");
 /**
  * The test files a failed check names: node's `test at <file>:<line>:<column>`, TAP's `location:`, a file on a line that starts with
  * FAIL or not ok, and one right after a cross (a cross also starts a test's name, which may mention any file). The whole check when
- * a failure names no file, so that rerunning the files named never passes over one. Never empty.
+ * a failure names no file, so that rerunning the files named never passes over one. Never empty. `folders`: where the check ran, each way
+ * a report may spell it.
  */
-export function failedFiles(output: string, cwd = ""): string[] {
+export function failedFiles(output: string, ...folders: string[]): string[] {
   const files: string[] = [];
   const add = (raw: string): void => {
     let file = raw.trim().replace(/^file:\/\/\/?/, "");
@@ -186,8 +187,8 @@ export function failedFiles(output: string, cwd = ""): string[] {
       // Not encoded.
     }
     file = slashed(file);
-    const root = slashed(cwd).replace(/\/+$/, "");
-    if (root && file.toLowerCase().startsWith(`${root.toLowerCase()}/`)) file = file.slice(root.length + 1);
+    const root = folders.map((folder) => slashed(folder).replace(/\/+$/, "")).find((each) => each !== "" && file.toLowerCase().startsWith(`${each.toLowerCase()}/`));
+    if (root !== undefined) file = file.slice(root.length + 1);
     file = file.replace(/^\.\//, "");
     if (file !== "" && !files.includes(file)) files.push(file);
   };
@@ -431,7 +432,8 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     }
     // The project's setup first, when it must run in this clone (first time, or a watched file differs on this commit). A
     // failed setup pauses the queue as the setup's failure: it is not a red check, and no change is sent back for it.
-    const setup = await ensureSetup({ git, run: deps.runSetup ?? deps.runCheck, timeoutMs: config.settings.checkTimeoutMinutes.value * 60_000, stop: deps.stopped, now: deps.now }, config, repo);
+    const runSetup = deps.runSetup ?? deps.runCheck;
+    const setup = await ensureSetup({ git, run: (each, folder, ...rest) => runSetup(each, commandFolder(config, folder), ...rest), timeoutMs: config.settings.checkTimeoutMinutes.value * 60_000, stop: deps.stopped, now: deps.now }, config, repo);
     if (setup.kind === "stopped") return null;
     if (setup.kind === "failed") {
       // The pause reason may be shown beyond this machine: it names the outcome only. The output goes into the local note.
@@ -439,7 +441,8 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
       return { error: short, detail: `${short} (${setup.why}) ${setup.reason}` };
     }
     if (setup.kind === "ran") sinkNote?.("orchestrator.setup_ran", `The setup ran in the queue's clone on ${sha.slice(0, 7)} (${setup.why}) and passed in ${Math.round(setup.ms / 1000)} s.`, { sha });
-    const run = await deps.runCheck(command, repo, config.settings.checkTimeoutMinutes.value * 60_000, deps.stopped, unitEnv);
+    const folder = commandFolder(config, repo);
+    const run = await deps.runCheck(command, folder, config.settings.checkTimeoutMinutes.value * 60_000, deps.stopped, unitEnv);
     if (run.outcome === "stopped") return null;
     if (run.outcome === "not-started") return { error: run.tail };
     let excerpt = tail(run.tail, EXCERPT_CHARS);
@@ -455,7 +458,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     } else if (outcome === "timed-out") {
       excerpt = `The check did not finish within ${config.settings.checkTimeoutMinutes.value} minutes and was stopped.\n${excerpt}`;
     }
-    return { run: { ...run, outcome }, files: outcome === "passed" ? [] : failedFiles(run.tail, repo), excerpt };
+    return { run: { ...run, outcome }, files: outcome === "passed" ? [] : failedFiles(run.tail, folder, repo), excerpt };
   }
 
   /** The files to rerun alone: none (the whole check runs) when no command takes files, a name is not a plain file of the repository, or the report named no file. */

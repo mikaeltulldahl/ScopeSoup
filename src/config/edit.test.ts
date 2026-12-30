@@ -251,6 +251,17 @@ test("unsafe fields are refused, at the top and inside the safe ones", async () 
   assert.equal(texts(file), before);
 });
 
+test("a budget as a field of its own is refused with where it is set: the Usage page, not the configuration (#537)", async () => {
+  const file = setup();
+  const before = texts(file);
+  for (const key of ["budgetFiveHour", "budgetSevenDay"]) {
+    const result = await edit(file, { [key]: 1 });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.deepEqual(result.errors, [`${key} cannot be changed here, and is not in the configuration: set it for the whole machine with its marker on the Usage page.`]);
+  }
+  assert.equal(texts(file), before);
+});
+
 test("prototype names are refused, top level and nested, and the file is unchanged", async () => {
   const file = setup();
   const before = texts(file);

@@ -139,6 +139,7 @@ test("each step in the list of events says what it did and who did it", () => {
   const agent = { who: "scopesoup", machine: "laptop", agent: true };
   assert.deepEqual(step(triageLine), { commit: "c", at: at(5), label: "Triage on L-1: ready, small, 2 questions", who: "triage · haiku" });
   assert.deepEqual([step({ by: agent, kind: "question", asks: ["a", "b"] }).label, step({ by: agent, kind: "question" }).who], ["L-1 asks 2 questions", "Scope Soup"]);
+  assert.equal(step({ by: agent, kind: "question", asks: ["a", "b", 'Triage proposes a link: L-1 conflicts with L-2 "Tide table".'] }).label, "L-1 asks 2 questions and proposes a link");
   assert.deepEqual([step({ by: person, kind: "answer" }).label, step({ by: person, kind: "answer" }).who], ["L-1 answered", "Trial Person"]);
   assert.equal(step({ by: person, kind: "edited", changed: ["state"], state: "todo" }).label, "L-1 moved to To do");
   assert.equal(step({ by: person, kind: "edited", changed: ["description"] }).label, "L-1: description edited");

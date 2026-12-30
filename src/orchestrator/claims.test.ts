@@ -7,6 +7,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/adapter.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/adapter.ts";
+import { gitIn } from "../hosts/metaBranch/git.ts";
 import type { TestClone, TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { createHostActions } from "./hostActions.ts";
@@ -33,7 +34,7 @@ function origin(): TestRepo {
   return repo;
 }
 
-function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000): Laptop {
+function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>): Laptop {
   const clone = cloneTestRepo(remote);
   cleanups.push(() => clone.cleanup());
   const clock = { ms: Date.parse(start) };
@@ -41,6 +42,7 @@ function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026
   const host = createMetaBranchHost({
     repoDir: clone.dir, ref: REF, allowWrites: true, person: { name: machine, email: `${machine}@example.invalid` }, machine, idPrefix: prefix,
     now: () => new Date((clock.ms += tickMs)).toISOString(), fetchIntervalMs: 0,
+    ...(beforePush ? { network: async (args, input, env) => (args.includes("push") && (await beforePush()), gitIn(clone.dir)(args, input, env)) } : {}),
   });
   cleanups.push(() => void host.stop?.());
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => ({}) as ProjectConfig, store: openStore(":memory:") });
@@ -129,6 +131,23 @@ test("a claim that cannot be shared is not won", async () => {
   const result = await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a));
   assert.equal(result.won, false);
   assert.match((result as { why: string }).why, /could not be shared/);
+});
+
+test("a claim whose every push lost to the machine that has the Item names it, and does not take the Item when it could go later (#565)", async () => {
+  const remote = origin();
+  const a = laptop(remote, "laptop-a", "A");
+  let writes = 0;
+  // Laptop-a claims the Item, then writes on: one line before each push of laptop-b, whose clock is ten minutes behind.
+  const b = laptop(remote, "laptop-b", "B", "2026-11-18T08:50:00Z", 1000, async () => {
+    if (writes++ === 0) assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), { won: true });
+    else await a.host.write!.appendLog!(ref("A-1"), { kind: "comment", by: { who: "Mira", agent: false }, fields: { text: `Note ${writes}` } });
+  });
+  await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
+  await listed(b);
+  assert.deepEqual(await b.actions.claim(ref("A-1"), untilFrom(b, 60), at(b)), { won: false, why: "held by scopesoup on laptop-a" });
+  assert.equal(writes, 5);
+  await b.host.writer!.share();
+  for (const each of [b, a]) assert.equal((await listed(each))[0]?.holder?.actor.id, "scopesoup@laptop-a");
 });
 
 test("a shared meta branch with writes on is claimed on by itself, with no rule in any file; one with no remote is not", () => {

@@ -13,6 +13,7 @@ import { proposedWords } from "../core/links.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Host, WorkPort, WritePort } from "../ports/host.ts";
+import { WriteLater } from "../ports/host.ts";
 import { moveItems } from "../items/moveToHost.ts";
 import { keepLink } from "../store/links.ts";
 import type { Store } from "../store/store.ts";
@@ -101,13 +102,16 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
   // This Approve's `approving` line, pushed; then read back: another machine's recent line there means both approve at once, and
   // neither goes on (the one the push order put first may be on its way; both may try again later). A push that did not land stops it.
   const token = randomUUID();
-  const wrote = await drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token } });
-  if (wrote.shared === "pending") return refused(502, "NOT_SHARED", `${draft.ref.id} is not approved: the approval could not be shared with the other machines (the push did not land). Try again.`);
+  const wrote = await drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token } }, { onlyShared: true }).catch((error: unknown) => {
+    if (error instanceof WriteLater) return { shared: "pending" as const };
+    throw error;
+  });
   const moving = drafts.read ? await drafts.read(draft.ref) : draft;
-  if (!moving) return notDraft(draft.ref.id);
-  const other = othersApproving(moving, token);
+  // Also when the push did not land: the refused ones brought the other machine's line (#565).
+  const other = moving && othersApproving(moving, token);
   if (other) return busy(other);
-  if (!moving.draft) return notDraft(draft.ref.id);
+  if (!moving?.draft) return notDraft(draft.ref.id);
+  if (wrote.shared === "pending") return refused(502, "NOT_SHARED", `${draft.ref.id} is not approved: the approval could not be shared with the other machines (the push did not land). Try again.`);
   const target = move.open();
   const report = await moveItems({
     kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, retry: "Approve again",
