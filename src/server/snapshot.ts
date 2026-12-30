@@ -17,7 +17,7 @@ import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { readLinks } from "../store/links.ts";
 import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
-import { readPacing } from "../orchestrator/pacing.ts";
+import { readPacing, waitingForPerson } from "../orchestrator/pacing.ts";
 import { readControl } from "../store/control.ts";
 import { reviewQuestion } from "../core/personReview.ts";
 import { KEYS } from "../store/keys.ts";
@@ -42,7 +42,8 @@ function parse<T>(text: string | null, fallback: T, ok: (value: unknown) => bool
 export function loadSnapshot(store: Store, now: string, self?: string): Snapshot {
   const queue = readQueueHealth(store);
   const idle = store.getValue(KEYS.idle);
-  const paced = readPacing(store)?.held;
+  const pacing = readPacing(store);
+  const paced = pacing?.held;
   const proposedRewrites = openProposedRewrites(store);
   const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store));
   const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
@@ -51,6 +52,8 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(paced ? { paced } : {}),
+    // Counted as the tick counts it before a new start, from the store as it is now.
+    ...(pacing?.caps ? { waiting: { count: waitingForPerson(store.list<WorkItem>("work"), loadJobs(store)), caps: pacing.caps } } : {}),
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);
