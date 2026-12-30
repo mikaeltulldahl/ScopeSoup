@@ -118,9 +118,9 @@ test("Jira: an answer refused because the rewrite's comment is gone has the next
 test("Jira: a deleted rewrite that a read outside the polls saw first, or that the poll after a refusal still read, leaves the board (#543)", async () => {
   for (const deployment of ["cloud", "datacenter"] as const) {
     const { jira, poll, waiting, remove, shown } = await waitingRewrites(deployment, 30);
-    // Read, and the result not stored.
+    // Read, and the result not stored: however often, only the polls use up the looks.
     remove(20);
-    await jira.host.work.getWork(waiting[20]!.work);
+    for (let n = 0; n < 5; n++) await jira.host.work.getWork(waiting[20]!.work);
     await poll();
     assert.equal(shown(20), undefined, deployment);
     // Refused, then a poll that reads a copy from before the deletion.

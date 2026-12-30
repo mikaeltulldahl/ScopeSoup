@@ -358,7 +358,6 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     const filled = applyJiraThread(item, read, recordIn(view, item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
     if ((filled.openQuestions?.length ?? 0) > 0) parked.add(item.ref.id);
     else parked.delete(item.ref.id);
-    looks.looked(item.ref.id);
     looks.waits(item.ref.id, !parked.has(item.ref.id) && filled.state !== "done" && filled.state !== "abandoned" && filled.hostRecord?.rewrite !== undefined);
     return filled;
   };
@@ -393,7 +392,10 @@ export function createJiraHost(config: JiraConfig): JiraHost {
         const threads: JiraRead[] = [];
         for (const item of items) threads.push(await read(item.ref));
         const view = await recordsHere();
-        for (const [index, item] of items.entries()) fill(item, threads[index]!, view);
+        for (const [index, item] of items.entries()) {
+          fill(item, threads[index]!, view);
+          looks.looked(item.ref.id);
+        }
         return { ...page, items, ...(removed.length > 0 ? { removed: [...(page.removed ?? []), ...removed], movedTo: { ...page.movedTo, ...movedTo } } : {}) };
       },
       async getWork(ref) {

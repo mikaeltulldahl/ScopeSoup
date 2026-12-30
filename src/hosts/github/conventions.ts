@@ -673,6 +673,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
    * then, so a poll after one that failed does not see it again by itself.
    */
   const owed = { changed: new Set<string>(), gone: new Set<string>() };
+  /** Issues where a read outside the polls found a comment gone: the next poll owes them. Not in `owed` yet, as a poll under way clears that. */
+  const lostElsewhere = new Set<string>();
 
   return {
     async listWork(since) {
@@ -680,6 +682,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const page = await work.listWork(since);
       for (const id of await pollComments(since)) owed.changed.add(id);
       await relistParked(owed.changed, owed.gone);
+      for (const id of lostElsewhere) owed.changed.add(id);
+      lostElsewhere.clear();
       const changed = new Set(owed.changed);
       for (const [id, again] of unsure) if (again <= deps.now()) changed.add(id);
       // A parkedIssues issue that was transferred or deleted leaves the board now, not at the next full sync.
@@ -751,7 +755,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       // And the next poll brings the issue, as this read may not be stored and `kept` has the change already.
       if (lost) {
         parkedIssues.add(ref.id);
-        owed.changed.add(ref.id);
+        lostElsewhere.add(ref.id);
+        looks.soon(ref.id);
       }
       return filled;
     },
