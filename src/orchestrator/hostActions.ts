@@ -95,7 +95,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
   /** The item as the host has it now, into the store. False when the read is older than what the store has (`storeRead`), and so not stored. */
   const reread = async (item: Ref): Promise<boolean> => {
     const after = await host.work?.getWork(item);
-    return !after || storeRead(deps.store, after, now(), host.info.machine !== undefined);
+    return !after || storeRead(deps.store, after, now());
   };
   /**
    * The read-back after a write (#377): a read that fails is an event and nothing more, so it never hides how the write went (the
