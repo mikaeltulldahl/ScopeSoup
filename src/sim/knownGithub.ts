@@ -36,8 +36,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "A7", seed: 2, long: false, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
   { rule: "A7", seed: 2, long: true, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
   { rule: "A7", seed: 14, long: true, what: "as seed 2" },
-  { rule: "P7", seed: 38, long: true, what: "the job stays parked on a rewrite that a newer question or rewrite of the other machine has replaced" },
-  { rule: "P7", seed: 42, long: true, what: "as seed 38" },
   { rule: "P7", seed: 11, long: true, what: "a triage taken again on one machine says not ready, and its older rewrite stays on the issue with no job to decide it" },
   { rule: "H1", seed: 11, long: true, what: "the rewrite of P7 on this seed keeps the Item waiting for ever" },
   { rule: "J2", seed: 14, long: true, what: "a machine's claim takes an Item in Backlog out of that lane on the board: here the step after an accepted rewrite" },

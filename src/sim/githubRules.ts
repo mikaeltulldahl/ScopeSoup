@@ -446,11 +446,16 @@ const P: Rule[] = [
         const goneKey = `${i.key} gone`;
         if (!gone || o.remote.down) delete since[goneKey];
         else if (!(goneKey in since)) since[goneKey] = 0;
-        else if (isTick(o) && !o.github?.limited) since[goneKey]!++;
+        // A tick leaves an Item a person holds alone, its job too: the job is let go once they let go (#486).
+        else if (isTick(o) && !o.github?.limited && !(i.w.kind === "person" && i.w.why === "holds")) since[goneKey]!++;
         if ((since[goneKey] ?? 0) > 2) return `${i.id} is parked on the rewrite comment ${posted!.id}, which is gone from GitHub, after ${since[goneKey]} ticks`;
         const waiting = i.item.hostRecord?.rewrite;
-        // Closed on GitHub and not read here yet: P1 says when it must be.
-        const orphan = !!waiting && !closed(i) && !(i.host && closed({ ...i, item: i.host })) && i.item.needsDecision === true && rewritePosted(i.job)?.id !== waiting.id && !(o.rewritesElsewhere ?? []).includes(waiting.id) && i.w.kind !== "session" && !o.remote.down;
+        // Closed or decided on GitHub and not read here yet: P1 says when it must be.
+        const waitsThere = !!waiting && !!i.host && !closed({ ...i, item: i.host }) && i.host.hostRecord?.rewrite?.id === waiting.id;
+        // The job here that posted it still owes its questions, and a person holds the Item: Scope Soup leaves it alone until they let go,
+        // and posts the rest at the next tick after that (#486).
+        const posting = parkedOf(i.job)?.retry === "post" && i.w.kind === "person" && i.w.why === "holds" && (o.github?.posted ?? []).some((each) => each.machine === o.machine && String(each.comment.id) === waiting?.id);
+        const orphan = waitsThere && !closed(i) && !posting && i.item.needsDecision === true && rewritePosted(i.job)?.id !== waiting!.id && !(o.rewritesElsewhere ?? []).includes(waiting!.id) && i.w.kind !== "session" && !o.remote.down;
         if (!orphan) delete since[i.key];
         else if (!(i.key in since)) since[i.key] = 0;
         else if (isTick(o)) since[i.key]!++;

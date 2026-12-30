@@ -796,4 +796,26 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("K4", before, accepted({ mine })) ?? "", /accepted link "1001 related 1002" is not on the host/, "the remote can be reached, and does not have it");
   });
 
+  test("P7: a rewrite decided on GitHub and not read here, one posted half before a person took the Item, and one deleted under a person's hold", () => {
+    const waits = { needsDecision: true, hostRecord: { rewrite: { id: "50000" } } } as Partial<WorkItem>;
+    const decided = { needsDecision: false, hostRecord: {} } as Partial<WorkItem>;
+    const four = (item: ItemObs, there: Partial<GithubObs> = {}): Observation[] => [poll, tick, tick, tick].map((action) => watch(action, [item], {}, there));
+    const orphan = /rewrite comment 50000 waits on GitHub, and no job here is parked on it, after 3 ticks/;
+    assert.equal(fires("P7", ...four(seen("1001", notStarted, waits, {}, decided))), null, "P1 says when it must be read");
+    assert.match(fires("P7", ...four(seen("1001", notStarted, waits))) ?? "", orphan);
+
+    const posting = (w: W, machine: string): Observation[] => four(
+      seen("1001", w, waits, { job: jobAt("1001", { kind: "parked", step: "triage", parked: { as: "escalated", reason: "github could not be written", at: AT, retry: "post" } } as JobAt) }),
+      { posted: [{ issue: 1001, step: 1, machine, comment: { id: 50000, body: "", user: { login: "scopesoup" } } as GithubObs["posted"][number]["comment"] }] },
+    );
+    assert.equal(fires("P7", ...posting(holds, "laptop-a")), null);
+    assert.match(fires("P7", ...posting({ kind: "posting" }, "laptop-a")) ?? "", orphan, "nobody holds it: a tick posts the rest");
+    assert.match(fires("P7", ...posting(holds, "laptop-b")) ?? "", orphan, "the job here posts another comment");
+    assert.match(fires("P7", ...four(seen("1001", holds, waits))) ?? "", orphan, "held, with no job that posts it");
+
+    const deleted = (...ws: W[]): Observation[] => ws.map((w, n) => watch(n === 0 ? poll : tick, [seen("1001", w, {}, { job: jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite: { original: "a", text: "b", questions: [], round: 1 }, posted: { id: "50000", at: AT } } })) })]));
+    assert.equal(fires("P7", ...deleted(holds, holds, holds, holds, holds)), null);
+    assert.match(fires("P7", ...deleted(holds, holds, holds, asksOne, asksOne, asksOne)) ?? "", /parked on the rewrite comment 50000, which is gone from GitHub, after 3 ticks/, "let go since");
+  });
+
 });
