@@ -131,9 +131,13 @@ export async function park(ctx: Context, job: Job, how: ParkedAs | Parking, reas
   // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted and its work is pushed
   // (`waitsForAnswer`), and whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person)
   // keeps it.
-  if (job.unpushed && (await saveWork(ctx, job, `Work on ${job.item.id} so far, kept while it waits for a person`))) return;
+  // Tried in this tick already (`branchStanding`), it is owed.
+  if (job.unpushed && (triedNow(ctx, job) || (await saveWork(ctx, job, keptMessage(job))))) return;
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
 }
+
+/** The commit message of what a parked job's worktree had not committed. */
+const keptMessage = (job: Job): string => `Work on ${job.item.id} so far, kept while it waits for a person`;
 
 /**
  * A held implementor's hold is over (#5): its wrap-up ended with `summary` (`wrapped`), or none could be had (no session to resume, the
@@ -227,6 +231,9 @@ export function pushDue(ctx: Context, job: Job): boolean {
   const now = Date.parse(ctx.at);
   return tries.next === undefined || now >= tries.next || tries.next - now > PUSH_BACKOFF_MS;
 }
+
+/** Whether the job's push was tried in this tick. */
+const triedNow = (ctx: Context, job: Job): boolean => retries.get(ctx.deps.store)?.get(refKey(job.item))?.tried === ctx.at;
 
 /** The job is gone: its push tries are forgotten. */
 export function forgetPush(ctx: Context, key: string): void {
@@ -1209,12 +1216,41 @@ async function headOf(ctx: Context, job: Job): Promise<string | null> {
   }
 }
 
-/** Where a change handed to a person is, and what they do to merge it. */
-export function whereIsIt(remote: string, branch: string, change: Ref | null, repo: string | null): string {
-  if (change) return `Merge pull request ${change.id}.`;
-  const at = repo ? `in the clone ${repo}` : "in one of the pool's clones (the item's record says which)";
-  const push = repo ? ` To get it merged, run: git -C "${repo}" push ${remote} ${branch} and open a pull request from it, or merge it by hand.` : ` Push it from there with: git push ${remote} ${branch}, then open a pull request from it, or merge it by hand.`;
-  return `Scope Soup opens no pull request, so the branch exists only ${at}.${push}`;
+/** Whether the remote's branch holds the work: `pushed`, `here` (only this machine has it; `retried`: Scope Soup tries the push again), or `unread`. */
+export type BranchStanding = { is: "pushed" } | { is: "unread" } | { is: "here"; retried: boolean };
+
+/**
+ * Where a branch handed to a person is, and what they do to merge it (#598). Every machine's board shows it, so a path names its machine,
+ * and what may change later says when it was so.
+ */
+export function whereIsIt(standing: BranchStanding, on: { remote: string; branch: string; machine: string; repo: string | null }): string {
+  const { remote, branch, machine, repo } = on;
+  const merge = "open a pull request from it, or merge it by hand.";
+  if (standing.is === "pushed") return `${branch} is on ${remote}. To get it merged, ${merge}`;
+  const at = `on ${machine}, ${repo ? `in the clone ${repo}` : "in one of the pool's clones (the Item's record there says which)"}`;
+  const push = `on ${machine}, ${repo ? `run: git -C "${repo}" push ${remote} ${branch}` : `run in that clone: git push ${remote} ${branch}`}`;
+  if (standing.is === "unread") return `The branch is ${at}. Whether it is on ${remote} too could not be read when this was written. To get it merged, ${merge} If ${remote} does not have it, first, ${push}`;
+  return `When this was written the branch was not on ${remote}, only ${at}.${standing.retried ? ` Scope Soup there tries again to push it.` : ""} To get it merged, first, ${push} Then ${merge}`;
+}
+
+/**
+ * Whether the remote has the job's branch as it is here, for what a person is told. Where work is shared, what only this machine has is
+ * pushed first, so that the words are true when they are read (`park` pushes only after it has told).
+ */
+async function branchStanding(ctx: Context, job: Job): Promise<BranchStanding> {
+  if (!changedSince(ctx, job) && (await hasLocalWork(ctx, job))) {
+    job.unpushed ??= { owed: true };
+    const failed = await saveWork(ctx, job, keptMessage(job));
+    if (failed) return { is: "here", retried: !failed.final };
+  }
+  const { runner } = ctx.deps;
+  try {
+    if (!runner.pushedHead) return { is: "unread" };
+    const there = await runner.pushedHead(job.branch);
+    return there !== null && (await runner.contains(job.branch, await runner.head(job.branch), there)) === true ? { is: "pushed" } : { is: "here", retried: false };
+  } catch {
+    return { is: "unread" };
+  }
 }
 
 /** A link to a pull request the session says it opened: an http(s) URL with no spaces, as it gave it. */
@@ -1367,10 +1403,11 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     afterAnswer(ctx, job, name, askedBy);
     return true;
   }
-  const where = itemRepository(ctx.deps.store, ctx.config, job.item);
+  const standing = await branchStanding(ctx, job);
+  const where = whereIsIt(standing, { remote: ctx.config.remote, branch: job.branch, machine: ctx.config.machineName, repo: itemRepository(ctx.deps.store, ctx.config, job.item) });
   await park(
     ctx, job, { as: "escalated", retry: "hand-over" },
-    `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${whereIsIt(ctx.config.remote, job.branch, null, where)} Answer here once it is merged, and Scope Soup looks again.`,
+    `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${where} Answer here once it is merged, and Scope Soup looks again.`,
   );
   return true;
 }
