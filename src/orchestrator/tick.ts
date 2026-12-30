@@ -1388,7 +1388,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const compare = compareItems(config.bugLabels, jobs, items);
   const waiting: { item: WorkItem; job: Job }[] = [];
   const above: string[] = [];
-  let reserved = 0;
+  // The jobs whose next step follows within a moment, each with a slot kept for it.
+  const keeping: Job[] = [];
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
   const owed = loadOutbox(store);
   // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
@@ -1485,7 +1486,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const notBefore = waitingOf(job)!.notBefore!;
       reasons.push(`${item.ref.id} waits until ${clock(new Date(notBefore), new Date(at))} before its ${step} step`);
       // A step that follows within a moment keeps its slot, so work under way is finished before new work starts.
-      if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) reserved++;
+      if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) keeping.push(job);
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
       continue;
     }
@@ -1660,7 +1661,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       reasons.push(slots === 1 ? "the 1 session slot is in use" : `all ${slots} session slots are in use`);
       break;
     }
-    if (!entry.job && running + reserved >= slots) {
+    // Looked at again here: a claim lost since gave the Item to another machine, and the same files may hold the step now.
+    if (!entry.job && running + keeping.length >= slots && running + keeping.filter((job) => !sameFilesNow(job)).length >= slots) {
       reasons.push("the free slot is kept for the next step of work under way");
       break;
     }
