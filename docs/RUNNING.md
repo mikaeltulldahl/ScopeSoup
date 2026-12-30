@@ -590,7 +590,7 @@ scopesoup item list [--mine | --free] [--all] [--open] [--children-of A-12] [--r
 scopesoup item show A-12 [--json]
 ```
 
-In a clone of Scope Soup, `pnpm --dir <Scope Soup> item <verb>` does the same (pnpm keeps the caller's folder in `INIT_CWD`). Exit code 0 is done, 1 is refused or failed (the reason is printed), 2 is a misuse of the command.
+In a clone of Scope Soup, `pnpm --dir <Scope Soup> item <verb>` does the same (pnpm keeps the caller's folder in `INIT_CWD`). Of these, agent sessions may run only `item list` and `item show`: through the launcher in an install (`<home>/bin/scopesoup`, which needs no pnpm), through pnpm in a clone. Exit code 0 is done, 1 is refused or failed (the reason is printed), 2 is a misuse of the command.
 
 - **new** files an item (on GitHub an issue; GitHub has no priority field). **`--claim`** files it already held by the person, in one write. Use it for new work you mean to build: filing and then `claim` is a race, because Scope Soup starts a free item within seconds.
 - **claim** makes the person the holder. Scope Soup does not start the item. It is **refused** when an agent holds the item or a session is running on it. A person's hold never expires; the board calls it quiet after a day without a line. The Item is in that person's "Your turn".

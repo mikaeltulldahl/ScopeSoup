@@ -30,7 +30,8 @@ const READ_ONLY = ["Read", "Glob", "Grep", "Bash(git diff *)", "Bash(git log *)"
 const WRITING = ["Read", "Glob", "Grep", "Edit", "Write", "Bash(git *)"];
 /**
  * The roles search and read the other Items, and their relations to this one, with the item commands. `{{scopesoup}}` is the folder Scope Soup is installed
- * in, filled in when the configuration is read (`expandScopesoup`); a role's own list in the file may use it too.
+ * in, filled in when the configuration is read (`expandScopesoup`); a role's own list in the file may use it too. In an install
+ * with a launcher the same entries become the launcher's commands: such a machine may have no pnpm, and no Node but the launcher's.
  */
 export const ITEM_READING = ["Bash(pnpm --dir {{scopesoup}} item list*)", "Bash(pnpm --dir {{scopesoup}} item show*)"];
 
@@ -50,15 +51,20 @@ export function defaultRoles(): Record<SessionRole, RoleConfig> {
   };
 }
 
-/** The folder Scope Soup is installed in, as a session types it in a command: forward slashes, in quotes when it has a space. */
+/** The folder Scope Soup is installed in (or its launcher), as a session types it in a command: forward slashes, in quotes when it has a space. */
 export function scopesoupFolder(folder: string): string {
   const plain = folder.replace(/\\/g, "/").replace(/\/+$/, "");
   return /\s/.test(plain) ? `"${plain}"` : plain;
 }
 
-/** A role's allowed tools with `{{scopesoup}}` filled in. */
-export function expandScopesoup(tools: readonly string[], folder: string): string[] {
-  return tools.map((tool) => tool.split("{{scopesoup}}").join(scopesoupFolder(folder)));
+/**
+ * A role's allowed tools with `{{scopesoup}}` filled in. With a `launcher` (`agentLauncher`, src/upgrade/home.ts), an item command
+ * through pnpm becomes the same command through the launcher; nothing else of the entry changes, so it allows no more.
+ */
+export function expandScopesoup(tools: readonly string[], folder: string, launcher: string | null = null): string[] {
+  return tools
+    .map((tool) => (launcher === null ? tool : tool.replace(/^(\s*Bash\()pnpm --dir \{\{scopesoup\}\} item(?= )/, (_, start: string) => `${start}${scopesoupFolder(launcher)} item`)))
+    .map((tool) => tool.split("{{scopesoup}}").join(scopesoupFolder(folder)));
 }
 
 /**
