@@ -380,4 +380,17 @@ describe("on GitHub, the rules across machines read what a person did there, and
     assert.match(fires(on([b(3, { releasing: ["github:work:A-2"] })], held), on([b(4, { releasing: ["github:work:A-2"] })], held)) ?? "", kept, "another Item's release");
   });
 
+  it("M9: a person's deletion of a rewrite that waits is their input, and one machine goes on after it", () => {
+    const deleted = (body: object) => ledger({ requests: [{ step: 3, path: "/api/item/delete-comment", item: "A-1", body: { comment: 50000, asked: false, ...body }, status: 200, response: {}, onGithub: true }] });
+    const a = (over: Partial<MachineObs> = {}) => gh({ name: "laptop-a", jobs: { [GH]: asking }, ...over });
+    const b = (over: Partial<MachineObs> = {}) => gh({ name: "laptop-b", ...over });
+    const log = [claimed(0, "laptop-a"), line(1, "laptop-a", "released"), claimed(2, "laptop-b")];
+    const first = on([a({ started: [triage(2)] }), b()], log.slice(0, 2), 2);
+    const after = (body: object, more: Partial<MachineObs> = {}) => on([a({ started: [triage(2)], ledger: deleted(body), ...more }), b({ started: [triage(4)] })], log, 4);
+    assert.equal(fires(first, after({ rewrite: true })), null);
+    assert.match(fires(first, after({ rewrite: false })) ?? "", /laptop-a went on after the last person's input on it \(step 0\), and laptop-b started a triage session on it too, at step 4/, "another comment");
+    const both = on([a({ started: [triage(2), triage(5)], ledger: deleted({ rewrite: true }) }), b({ jobs: { [GH]: asking }, started: [triage(4)] })], log, 5);
+    assert.match(fires(first, after({ rewrite: true }, { jobs: {} }), both) ?? "", /laptop-b went on after the last person's input on it \(step 3\), and laptop-a started a triage session on it too, at step 5/);
+  });
+
 });

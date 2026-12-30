@@ -393,6 +393,8 @@ export const MULTI_RULES: MultiRule[] = [
       for (const m of o.machines) {
         for (const a of m.ledger.answers) note(a.item, a.step);
         for (const r of m.ledger.requests) {
+          // On GitHub a person also decides on a rewrite that waits by deleting its comment: the Item is triaged again.
+          if (r.item && r.onGithub && r.path === "/api/item/delete-comment" && r.body.rewrite === true) note(refKey(itemRef(o, r.item)), r.step);
           if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/scope|start-over|rewrite|proposal)$/.test(r.path)) continue;
           const item = m.items.find((each) => each.ref.id === r.item);
           if (r.path === "/api/item/scope" && (r.body.size === "large" || r.step <= sized || !split.includes(r.item))) continue;
