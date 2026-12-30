@@ -748,7 +748,11 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const filled = await fill(item, comments.values(), await recordsHere());
       // A comment that is gone was deleted, or this list came from a copy of GitHub that is behind (#543). No later poll would bring it back,
       // as its cursor is past the comment: the polls look at this issue's comments too, as at a parked one's, until it is filled again.
-      if (lost) parkedIssues.add(ref.id);
+      // And the next poll brings the issue, as this read may not be stored and `kept` has the change already.
+      if (lost) {
+        parkedIssues.add(ref.id);
+        owed.changed.add(ref.id);
+      }
       return filled;
     },
   };

@@ -562,3 +562,15 @@ test("GitHub: a quiet poll looks at two of 30 waiting rewrites, in turn, at none
   for (let n = 0; n < 3; n++) await poll();
   assert.deepEqual(await poll(), []);
 });
+
+test("GitHub: a deleted rewrite that a read outside the polls saw first leaves the board at the next poll, though that read was not stored (#543)", async () => {
+  const { fake, host, one, question, sync, stored } = await onGitHub();
+  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
+  const posted = await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+  for (let n = 0; n < 3; n++) await sync();
+  fake.deleteComment(Number(posted!.id));
+  await host.work.getWork(one);
+  assert.equal(stored().hostRecord?.rewrite?.id, posted!.id);
+  await sync();
+  assert.equal(stored().hostRecord?.rewrite, undefined);
+});

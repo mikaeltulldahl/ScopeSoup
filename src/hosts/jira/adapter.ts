@@ -398,7 +398,12 @@ export function createJiraHost(config: JiraConfig): JiraHost {
       },
       async getWork(ref) {
         const item = await plainWork.getWork(ref);
-        return item ? fill(item, await read(ref), await recordsHere()) : null;
+        if (!item) return null;
+        const waited = parked.has(ref.id) || looks.waiting(ref.id);
+        const filled = fill(item, await read(ref), await recordsHere());
+        // What waited is gone, and this read may not be stored: the polls bring it.
+        if (waited && !parked.has(ref.id) && !looks.waiting(ref.id)) looks.soon(ref.id);
+        return filled;
       },
     }
     : plainWork;

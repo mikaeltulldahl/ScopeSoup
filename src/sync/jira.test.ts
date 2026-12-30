@@ -114,3 +114,26 @@ test("Jira: an answer refused because the rewrite's comment is gone has the next
     assert.equal(shown(20), undefined, deployment);
   }
 });
+
+test("Jira: a deleted rewrite that a read outside the polls saw first, or that the poll after a refusal still read, leaves the board (#543)", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const { jira, poll, waiting, remove, shown } = await waitingRewrites(deployment, 30);
+    // Read, and the result not stored.
+    remove(20);
+    await jira.host.work.getWork(waiting[20]!.work);
+    await poll();
+    assert.equal(shown(20), undefined, deployment);
+    // Refused, then a poll that reads a copy from before the deletion.
+    const { work, rewrite } = waiting[25]!;
+    const before = jira.fake.comments[work.id]!;
+    remove(25);
+    const after = jira.fake.comments[work.id]!;
+    await assert.rejects(jira.write.checkRewrite!(work, rewrite), AskGone);
+    jira.fake.comments[work.id] = before;
+    await poll();
+    assert.equal(shown(25), rewrite);
+    jira.fake.comments[work.id] = after;
+    await poll();
+    assert.equal(shown(25), undefined, deployment);
+  }
+});
