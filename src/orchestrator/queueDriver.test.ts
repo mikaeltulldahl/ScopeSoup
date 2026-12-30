@@ -212,6 +212,21 @@ for (const share of [false, true]) test(`with the queue's clone on a ${share ? "
   if (!existsSync(target)) return t.skip(`${target} cannot be reached`);
   const drive = substDrive(target);
   try {
+    if (share) {
+      // Git asks for `safe.directory` on a share, whichever way the folder is spelled: a drive letter does not help, so Scope Soup's own
+      // git may run in the real form.
+      const probe = join(local, "probe");
+      git(dir, "clone", "-q", seed, probe);
+      const status = async (): Promise<string[]> => Promise.all([join(target, "probe"), join(drive.root, "probe")].map(async (folder) => {
+        const result = await realGit(["status", "--porcelain"], folder);
+        return `${result.code} ${result.stderr.split("\n")[0]}`;
+      }));
+      const [real, spelled] = await status();
+      t.diagnostic(`git on the share: ${real} | on the drive: ${spelled}`);
+      assert.equal(real, spelled);
+      writeFileSync(process.env.GIT_CONFIG_GLOBAL!, "[safe]\n\tdirectory = *\n");
+      assert.deepEqual(await status(), ["0 ", "0 "]);
+    }
     const w = world({ spaces: drive.root, check: ["cmd.exe", "/d", "/c", "cd> where.log&& if exist f1.txt (exit 0) else (exit 1)"] });
     await ready(w, "1", "f1.txt");
     await w.driver.drain(w.sink);
