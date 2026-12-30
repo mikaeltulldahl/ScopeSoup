@@ -173,14 +173,18 @@ export function install(packed: Uint8Array, home: string): InstallResult {
   const path = process.getBuiltinModule("node:path");
   const { header, entries } = readPack(packed);
   fs.mkdirSync(home, { recursive: true });
-  const inUse = pointerOf(home) === header.folder && fs.existsSync(path.join(home, header.folder, "package.json"));
-  if (!inUse) writePart(home, header.folder, entries.filter((entry) => entry.path.startsWith(`${header.folder}/`)));
-  const versionFile = path.join(home, NODE_DIR, "VERSION");
+  const nodeFolder = path.join(home, NODE_DIR);
+  const versionFile = path.join(nodeFolder, "VERSION");
   let nodeThere = "";
   try {
     nodeThere = fs.readFileSync(versionFile, "utf8").trim();
   } catch { /* none yet */ }
-  const nodeWritten = nodeThere !== header.node || !fs.existsSync(path.join(home, NODE_DIR, "node.exe"));
+  const nodeWritten = nodeThere !== header.node || !fs.existsSync(path.join(nodeFolder, "node.exe"));
+  // Replaced only when all in it is what an earlier run wrote: the home picked may be a folder where a person keeps a `node` of their own.
+  const foreign = nodeWritten && fs.existsSync(nodeFolder) ? fs.readdirSync(nodeFolder).find((name) => name !== "node.exe" && name !== "VERSION") : undefined;
+  if (foreign !== undefined) throw new Error(`${nodeFolder} holds ${foreign}, which Scope Soup did not put there, so the folder is not replaced and nothing was written. Move it away, or pick another home folder.`);
+  const inUse = pointerOf(home) === header.folder && fs.existsSync(path.join(home, header.folder, "package.json"));
+  if (!inUse) writePart(home, header.folder, entries.filter((entry) => entry.path.startsWith(`${header.folder}/`)));
   if (nodeWritten) {
     writePart(home, NODE_DIR, entries.filter((entry) => entry.path.startsWith(`${NODE_DIR}/`)));
     fs.writeFileSync(versionFile, header.node);

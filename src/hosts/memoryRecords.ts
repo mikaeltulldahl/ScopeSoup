@@ -22,8 +22,8 @@ export interface MemoryRecords extends Records {
 export interface MemoryRemote {
   /** The lines of an issue's record on the remote. */
   of(item: Pick<Ref, "host" | "id">): LogRecord[];
-  /** A machine's records, with nothing fetched yet. */
-  machine(name: string): MemoryRecords;
+  /** A machine's records, with nothing fetched yet. `clock`: that machine's own clock, which dates its lines; absent, the remote's. */
+  machine(name: string, clock?: () => string): MemoryRecords;
 }
 
 export function memoryRecords(now: () => string = () => new Date().toISOString()): MemoryRemote {
@@ -31,7 +31,7 @@ export function memoryRecords(now: () => string = () => new Date().toISOString()
   const keyOf = (item: Pick<Ref, "host" | "id">): string => `${item.host}/${item.id}`;
   return {
     of: (item) => recordLines(lines.filter((line) => line.key === keyOf(item)).map((line) => line.text).join("\n")),
-    machine(machine) {
+    machine(machine, clock = now) {
       let fetched: Line[] = [];
       let waiting: Line[] = [];
       const textOf = (key: string): string => [...fetched, ...waiting].filter((line) => line.key === key).map((line) => line.text).join("\n");
@@ -66,7 +66,7 @@ export function memoryRecords(now: () => string = () => new Date().toISOString()
             delete records.refuse;
             throw new Error(refuse);
           }
-          waiting.push(...writes.map(({ item, kind, by, fields }) => ({ key: keyOf(item), text: serializeLogLine({ at: now(), by: { ...by, machine }, kind, fields: { ...fields } }) })));
+          waiting.push(...writes.map(({ item, kind, by, fields }) => ({ key: keyOf(item), text: serializeLogLine({ at: clock(), by: { ...by, machine }, kind, fields: { ...fields } }) })));
           share();
           return records.online ? { shared: "shared" } : { shared: "pending", problem: "the remote cannot be reached" };
         },

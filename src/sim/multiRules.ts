@@ -1,6 +1,7 @@
 // The rules across machines of the multiplayer profile (`multi.ts`, #211 plan step 4): what holds between several Scope Soups on one
 // meta remote. `final` rules are checked once, after every machine synced and stopped; the others after every step. Each check
 // returns what is wrong in words, or null. The single-machine rules (`rules.ts`) are checked per machine besides these.
+// With the Items on GitHub (#543) `remote` holds the issues, each with its state and text as an Item's file and its record as the log.
 
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import { mapItems } from "../hosts/metaBranch/map.ts";
@@ -8,11 +9,13 @@ import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { REQUEST_TTL_MS, readRequests } from "../hosts/metaBranch/requests.ts";
 import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
+import { foldRecord } from "../hosts/records.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { answeredInLog, askOf, keepsOf, parkedOf } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
+import { recordOf } from "./waits.ts";
 import type { Ledger } from "./world.ts";
 
 export interface MachineObs {
@@ -54,6 +57,10 @@ export interface MultiObs {
   step: number;
   final: boolean;
   machines: MachineObs[];
+  /** The Items' host; absent, the meta branch. */
+  host?: "github";
+  /** On GitHub: whether an answer's comment still stands there, as a person may delete it. */
+  answerStands?(answer: { item: string; text: string }): boolean;
   /** The meta remote's files, by Item id. */
   remote: ReadonlyMap<string, MetaFiles>;
   requestLines: string[];
@@ -78,13 +85,32 @@ export interface MultiRule {
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 const idOf = (key: string): string => key.split(":").pop() ?? key;
+const itemRef = (o: MultiObs, id: string): { host: string; kind: "work"; id: string } => ({ host: o.host ?? "metaBranch", kind: "work", id });
+
+/** The machine whose agent holds the Item on the remote, and until when, as each host reads its lines; whether it stands is the caller's to say. */
+function agentOn(o: MultiObs, id: string): { machine: string; until: number } | undefined {
+  const { entries } = parseLog(o.remote.get(id)?.log ?? "");
+  if (o.host === "github") {
+    const claim = foldRecord(itemRef(o, id), entries.map(({ at, by, kind, data }) => ({ at, by, kind, fields: data }))).claim;
+    return claim && { machine: claim.machine, until: Date.parse(claim.until) };
+  }
+  const { holder } = foldLog(parseLog(o.remote.get(id)?.log ?? ""));
+  return holder?.by.agent === true && holder.by.machine && holder.until ? { machine: holder.by.machine, until: Date.parse(holder.until) } : undefined;
+}
+
+/** The Items with a question about splitting them open: questions are lines of the log, and comments on GitHub, as a machine has read them. */
+function askSplit(o: MultiObs): string[] {
+  const about = (question: string): boolean => /too large for one change/.test(question);
+  if (o.host === "github") return [...o.remote.keys()].filter((id) => o.machines.some((m) => m.items.find((each) => each.ref.id === id)?.openQuestions?.some((each) => about(each.question))));
+  return [...o.remote].filter(([, files]) => foldLog(parseLog(files.log)).openQuestions.some((each) => about(each.question))).map(([id]) => id);
+}
 
 /** What two machines must agree on about one Item once both have synced. */
 function itemFace(item: WorkItem): Record<string, unknown> {
   return {
     state: item.state, title: item.title, body: squash(item.body ?? ""), backlog: item.backlog === true,
     holder: item.holder ? `${item.holder.actor.id}${item.holder.until ? ` until ${item.holder.until}` : ""}` : null,
-    log: (item.log ?? []).map((line) => JSON.stringify([line.at, line.by, line.kind, line.fields])),
+    log: recordOf(item).map((line) => JSON.stringify([line.at, line.by, line.kind, line.fields])),
     openQuestions: (item.openQuestions ?? []).map((q) => q.at),
   };
 }
@@ -255,10 +281,12 @@ export const MULTI_RULES: MultiRule[] = [
         for (const s of m.started.slice(from)) {
           if (wrapUp(s.request)) continue;
           const key = refKey(s.request.subject);
-          const prompt = JSON.stringify(s.request.vars) + (s.request.message ?? "");
+          // Line breaks aside, as B1: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
+          const flat = (text: string): string => squash(text.replace(/\\[nrt]/g, " "));
+          const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
           for (const other of o.machines) {
             if (other === m) continue;
-            const missing = other.ledger.answers.find((a) => a.item === key && a.step < s.step && !prompt.includes(a.text));
+            const missing = other.ledger.answers.find((a) => a.item === key && a.step < s.step && !prompt.includes(flat(a.text)) && (o.answerStands?.(a) ?? true));
             if (missing) return `the ${s.request.role} session on ${idOf(key)} on ${m.name} (step ${s.step}) is not told the answer "${missing.text.slice(0, 60)}" given on ${other.name} at step ${missing.step}`;
           }
         }
@@ -322,9 +350,8 @@ export const MULTI_RULES: MultiRule[] = [
           const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed || owes;
           // A person's review of the approved change keeps the claim, as the hand-over it comes before does (#462, #482).
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
-          const files = o.remote.get(idOf(key));
-          const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
-          const holds = !!holder && holder.by.agent === true && holder.by.machine === m.name && !!holder.until && Date.parse(holder.until) > m.now;
+          const holder = agentOn(o, idOf(key));
+          const holds = holder?.machine === m.name && holder.until > m.now;
           if (!waits || !holds || m.down || m.live.includes(key)) {
             delete seen[id];
             delete seen[`${id}|answered`];
@@ -339,7 +366,7 @@ export const MULTI_RULES: MultiRule[] = [
             continue;
           }
           seen[id] ??= m.onlineTicks;
-          if (m.onlineTicks > seen[id]!) return `${idOf(key)} only waits for a person's answers on ${m.name} (${parked!.as}), which still holds a claim on it until ${holder!.until}`;
+          if (m.onlineTicks > seen[id]!) return `${idOf(key)} only waits for a person's answers on ${m.name} (${parked!.as}), which still holds a claim on it until ${new Date(holder!.until).toISOString()}`;
         }
       }
       // 2. One machine goes on after a person's input: an answer (a decision on a triage rewrite or a restructuring too), or a pick that
@@ -356,7 +383,7 @@ export const MULTI_RULES: MultiRule[] = [
       const note = (key: string, step: number): void => void (inputs[key] = Math.max(inputs[key] ?? 0, step));
       // The Items that waited for a split before this step: only there is a smaller size an answer (#369).
       const split = (memo.split ?? []) as string[];
-      memo.split = [...o.remote].filter(([, files]) => foldLog(parseLog(files.log)).openQuestions.some((each) => /too large for one change/.test(each.question))).map(([id]) => id);
+      memo.split = askSplit(o);
       const sized = (memo.sized as number | undefined) ?? -1;
       memo.sized = o.step;
       for (const m of o.machines) {
@@ -386,10 +413,13 @@ export const MULTI_RULES: MultiRule[] = [
         for (const s of m.started.slice(from)) acts.push({ key: refKey(s.request.subject), machine: m.name, what: `started a ${s.request.role} session`, step: s.step });
       }
       for (const [id, files] of o.remote) {
-        const key = refKey({ host: "metaBranch", kind: "work", id });
+        const key = refKey(itemRef(o, id));
         const entries = parseLog(files.log).entries;
         for (const entry of entries.slice(read[id] ?? 0)) {
           if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
+          // GitHub's records name Scope Soup as the writer of what a person did on a board: an edit (all but the blockers a triage found),
+          // the links they set or accepted, and their answer, which on the meta branch are the person's lines.
+          if (o.host === "github" && (entry.kind === "answered" || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
           // Nor does a machine go on that ends its own question (a size set smaller, #369): whoever wins the claim then does.
           if (entry.kind === "answer" && entries.some((each) => each.kind === "question" && each.by.machine === entry.by.machine && Date.parse(each.at) === Date.parse(String(entry.data.to)))) continue;
           // A session's end line is the write-up of the session it ends: the step that session started at.
@@ -480,8 +510,8 @@ export const MULTI_RULES: MultiRule[] = [
           // Read at the step it was made (the rules run after every step): a move carried out while another machine's agent held the
           // Item is not this rule's case (a board that read that claim asks that machine instead, M12; one that had not read it yet acts
           // on its own copy only).
-          const holder = foldLog(parseLog(o.remote.get(r.item)?.log ?? "")).holder;
-          const heldElsewhere = !!holder && holder.by.agent === true && holder.by.machine !== m.name && !!holder.until && Date.parse(holder.until) > m.now;
+          const holder = agentOn(o, r.item);
+          const heldElsewhere = !!holder && holder.machine !== m.name && holder.until > m.now;
           const restart = r.status === 200 && !heldElsewhere && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
           const into = restart ? restarts : inputs;
           into[key] = Math.max(into[key] ?? 0, r.step);
@@ -548,7 +578,7 @@ export const MULTI_RULES: MultiRule[] = [
         for (const r of m.ledger.requests.slice(from)) {
           const response = r.response as { settled?: string; written?: boolean } | null;
           if (found || r.path !== "/api/rewrite" || r.status !== 200 || !r.item || response?.settled !== "accepted" || response.written !== true) continue;
-          const ask = askOf(jobs[m.name]?.[`metaBranch:work:${r.item}`]);
+          const ask = askOf(jobs[m.name]?.[refKey(itemRef(o, r.item))]);
           const before = bodies[r.item];
           if (ask?.is !== "rewrite" || before === undefined) continue;
           const { original, text } = ask.rewrite;
@@ -571,7 +601,8 @@ export const MULTI_RULES: MultiRule[] = [
         .map((work) => [refKey(work.ref), work.blockedBy.map((each) => each.id).sort()]));
       for (const m of o.machines) {
         if (o.final && m.owing.length > 0) return `${m.name} still owes the meta remote lines of ${m.owing.map(idOf).join(", ")} at the end`;
-        if (m.syncedAt !== o.step || m.down) continue;
+        // GitHub's own links are read at most once a minute: P1 checks them, per machine.
+        if (o.host === "github" || m.syncedAt !== o.step || m.down) continue;
         for (const [key, theirs] of remote) {
           // A line this machine owes is its own until written: the end checks that none is left.
           if (m.owing.includes(key)) continue;
@@ -649,6 +680,15 @@ export const MULTI_RULES: MultiRule[] = [
     },
   },
 ];
+
+/** The rules across machines that cannot be read on GitHub, each with its reason; the rest hold there as on the meta branch. */
+const NOT_ON_GITHUB: Record<string, string> = {
+  M2: "an answer is a comment there, not a line of the log, and a person may delete it: P4 checks each question's answer on GitHub against every machine's store",
+  M15: "a person's restart, close or reopen is not in the record there (or not with the state), so it does not say whether the revision it names was set aside; M10 checks the newest work itself",
+  M16: "a question is a comment there, so the record has no question line to say which step asked or what came after it",
+};
+
+export const multiRulesFor = (on?: "github"): MultiRule[] => (on === "github" ? MULTI_RULES.filter((rule) => !(rule.id in NOT_ON_GITHUB)) : MULTI_RULES);
 
 /**
  * Keeps M5's record of the last text a person wrote or accepted per Item, across machines, in step order. Called after every step,

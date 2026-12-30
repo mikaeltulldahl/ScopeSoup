@@ -1,5 +1,6 @@
 // Random runs in which a person often acts during a tick, at any of its awaits (the runner's calls and the host's), not only while a
 // session starts (#451): a move, a lane, a close, an answer, a switch, mostly on an Item whose job the tick is about to move or moves.
+// And the other way round: a poll and a tick inside a person's decision on a triage's rewrite, between its writes to the host (#525).
 // Every rule is checked after every step; B5 is about these. A profile of its own (`meanwhile`), so the other runs play as they did.
 // Seeds 1 to 25 with 80 random steps. With SCOPESOUP_LONG=1: seeds 1 to 110 with 80 steps, then 1 to 40 with the long settings and 600
 // steps, and 1 to 40 with restructurings and 300. SCOPESOUP_SIM_SEED=17 plays that seed alone, in each of them.
@@ -39,5 +40,5 @@ it("a person's change at any await of a tick stands, and the tick goes on from i
     assert.fail(parts.join("\n\n"));
   }
   // The runs reach what the rule is about: these acts, while these calls of the tick are awaited.
-  if (ONE === undefined) for (const what of ["move", "lane", "close", "answer", "switch", "in-fetchMain", "in-claim", "in-appendLog", "in-takeWorkspace"]) assert.ok(seen.get(`meanwhile-${what}`), `no meanwhile-${what} in the runs`);
+  if (ONE === undefined) for (const what of ["move", "lane", "close", "answer", "switch", "in-fetchMain", "in-claim", "in-appendLog", "in-takeWorkspace", "in-request"]) assert.ok(seen.get(`meanwhile-${what}`), `no meanwhile-${what} in the runs`);
 });

@@ -29,6 +29,17 @@ export function rewriteAsks(round: number, questions: readonly string[]): string
     : `Triage, round ${round}: a rewrite of the description waits for a person to accept, edit or reject.`;
 }
 
+/**
+ * "asks 2 questions and proposes 2 links": what a triage's rewrite waits for, its link proposals told apart from its questions, as the
+ * triage's own summary counts only the questions ("2 questions for a person.").
+ */
+export function asksWords(questions: readonly string[]): string {
+  const links = questions.filter((each) => LINK_QUESTION.test(each)).length;
+  const own = questions.length - links;
+  const count = (n: number, word: string): string => (n === 1 ? `a ${word}` : `${n} ${word}s`);
+  return [...(own > 0 ? [`asks ${count(own, "question")}`] : []), ...(links > 0 ? [`proposes ${count(links, "link")}`] : [])].join(" and ");
+}
+
 /** The link a question on `subject` proposes, when it is a triage's link proposal. */
 export function linkAsked(subject: Ref, text: string): { type: LinkType; item: Ref } | null {
   const [, words, id] = LINK_QUESTION.exec(text) ?? [];

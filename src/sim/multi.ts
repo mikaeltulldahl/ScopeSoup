@@ -6,8 +6,13 @@
 // a person's pick on this machine's board for an Item whose work runs on another. Each machine is checked after its own steps with
 // the single-machine rules that apply to one machine of several; the rules across machines (`multiRules.ts`) after every step and,
 // after all machines sync and stop, at the end.
+//
+// With `on: "github"` (#543) the machines share a GitHub and the records beside it instead (`GithubSite`, `github.ts`), each with a network
+// of its own that fails, and people act on GitHub too. The picks' requests are on the meta remote there as well. No push of another
+// machine gets ahead of a swap: an append to the records has no swap to lose, as the real writer puts its lines after the others'.
 
 import { loadOutbox, owedJobLine, owedLines, withOutbox } from "../orchestrator/outbox.ts";
+import { parkedOf, rewritePosted } from "../orchestrator/jobs.ts";
 import { itemStamp } from "../core/item-page.ts";
 import { readRequests } from "../hosts/metaBranch/requests.ts";
 import { serializeLogLine } from "../hosts/metaBranch/serialize.ts";
@@ -17,14 +22,16 @@ import { WriteLater } from "../ports/host.ts";
 import type { PickRequestPort } from "../server/server.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { FakeGit, GitOrigin } from "./git.ts";
+import { GithubSite } from "./github.ts";
+import { answerStands, GITHUB_RULES } from "./githubRules.ts";
 import { MetaRemote } from "./metaHost.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { MultiObs, MultiRule } from "./multiRules.ts";
-import { MULTI_RULES, noteTexts } from "./multiRules.ts";
+import { MULTI_RULES, multiRulesFor, noteTexts } from "./multiRules.ts";
 import type { Observation } from "./observe.ts";
 import { observe } from "./observe.ts";
 import type { Profile, RunOptions } from "./play.ts";
-import { actionText, draw, fairRound } from "./play.ts";
+import { actionText, draw, fairRound, shrinkList } from "./play.ts";
 import type { Rng } from "./random.ts";
 import { random } from "./random.ts";
 import type { Rule } from "./rules.ts";
@@ -168,6 +175,8 @@ export interface MultiResult {
   seed: number;
   options: MultiOptions;
   steps: number;
+  /** Every step taken, to replay (`given`). */
+  actions: MultiAction[];
   failures: MultiFailure[];
   /** The first failure in full words, per rule. */
   reports: Map<string, string>;
@@ -178,7 +187,8 @@ export interface MultiResult {
  * The single-machine rules that hold for one machine of several. Left out: the ones that compare the shared host with this
  * machine's own ledger (B2, E1, E3: another machine's person writes there too; `multiRules.ts` has them across machines), K1 (a link
  * accepted on another machine's board is read against the questions this machine's job was parked on), and,
- * on the machines other than the first, the ones that name the first machine's claimant (C3, H3).
+ * on the machines other than the first, the ones that name the first machine's claimant (C3, H3). On GitHub the same, for the same
+ * reasons: its host is as shared, and a link made there is read against another machine's questions as well. All P rules hold there.
  */
 const NOT_PER_MACHINE = new Set(["B2", "E1", "E3", "K1"]);
 const FIRST_MACHINE_ONLY = new Set(["C3", "H3"]);
@@ -195,8 +205,8 @@ const EXCUSED_BY_ANY_BOARD = new Set(["C1", "J2", "J3"]);
  */
 const ALONE_ONLY = new Set(["F3", "L2"]);
 
-export function rulesFor(index: number): Rule[] {
-  return RULES.filter((rule) => !NOT_PER_MACHINE.has(rule.id) && (index === 0 || !FIRST_MACHINE_ONLY.has(rule.id)));
+export function rulesFor(index: number, on?: "github"): Rule[] {
+  return (on === "github" ? GITHUB_RULES : RULES).filter((rule) => !NOT_PER_MACHINE.has(rule.id) && (index === 0 || !FIRST_MACHINE_ONLY.has(rule.id)));
 }
 
 /** The options a seed plays with: 2 or 3 machines, 3 to 5 Items (up to 8 in the long run), a level from 2 to 4, 1 to 2 slots, a person's review and review roles on a third of the seeds each. */
@@ -219,12 +229,19 @@ export function multiOptionsFor(seed: number, long: boolean, steps: number): Mul
   };
 }
 
+/** The options a seed plays with on GitHub: as `multiOptionsFor`, with two machines. */
+export function multiGithubOptionsFor(seed: number, steps: number, level?: number): MultiOptions {
+  return { ...multiOptionsFor(seed, false, steps), machines: 2, on: "github", ...(level !== undefined ? { level } : {}) };
+}
+
 export class MultiWorld {
   /** The shared clock; each machine's is this plus its skew. */
   ms = T0;
   step = 0;
   remote = new MetaRemote();
   origin = new GitOrigin();
+  /** The GitHub the Items are on, with the records beside it (`on: "github"`). */
+  readonly site: GithubSite | null;
   /** The picks' request lines on the meta remote. */
   requestLines: string[] = [];
   machines: Machine[] = [];
@@ -251,6 +268,7 @@ export class MultiWorld {
   constructor(seed: number, options: MultiOptions) {
     this.options = options;
     this.rnd = random(seed * 31 + 7);
+    this.site = options.on === "github" ? new GithubSite(options.items, T0) : null;
     const skews = random(seed * 613);
     for (let index = 0; index < options.machines; index++) {
       const name = MACHINES[index]!;
@@ -258,10 +276,10 @@ export class MultiWorld {
       const git = new FakeGit(this.origin);
       git.machine = name;
       const machine: Machine = {
-        index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0,
+        index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index, options.on), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0,
         world: undefined as unknown as SimWorld,
       };
-      machine.world = new SimWorld(options, { machine: name, idPrefix: name.slice(-1).toUpperCase(), remote: link as unknown as MetaRemote, git, requests: this.requestPort(machine) });
+      machine.world = new SimWorld(options, { machine: name, idPrefix: name.slice(-1).toUpperCase(), remote: link as unknown as MetaRemote, git, requests: this.requestPort(machine), skew: machine.skew, ...(this.site ? { site: this.site } : {}) });
       machine.world.ms = this.ms + machine.skew;
       // A person's close is the project's, whichever board it was made on (C1, A5, I4 read it).
       machine.world.ledger.closesAsked = this.closesAsked;
@@ -295,6 +313,7 @@ export class MultiWorld {
       list: () => readRequests(m.requests.join("\n")),
       write: async (line) => {
         try {
+          if (this.recordsDown(m)) throw new WriteLater("the remote did not answer");
           const text = serializeLogLine({ at: m.world.now(), by: { ...line.by, machine: m.name }, kind: line.kind, fields: line.fields });
           for (let attempt = 0; ; attempt++) {
             if (attempt >= 5) return { ok: false, error: "the remote kept moving" };
@@ -310,6 +329,11 @@ export class MultiWorld {
         }
       },
     };
+  }
+
+  /** Beside GitHub: this machine cannot reach the meta remote now, where the picks' requests are too, though it reaches GitHub. */
+  private recordsDown(m: Machine): boolean {
+    return (m.world.github?.recordsDown ?? 0) > 0;
   }
 
   /** Another machine's push gets in first: its person files an Item (in Backlog), or it pushes something else on the meta ref. */
@@ -370,9 +394,10 @@ export class MultiWorld {
   /** Fetches the meta remote into the machine's store, then carries out the picks asked of it. */
   async fetch(m: Machine): Promise<void> {
     if (m.link.down > 0) return;
-    m.requests = [...this.requestLines];
+    if (!this.recordsDown(m)) m.requests = [...this.requestLines];
     await m.world.sync();
     const n = await m.world.server.carryOutRequests();
+    await m.world.refreshed();
     if (n > 0) this.count("picks-carried-out");
     this.count("fetch");
   }
@@ -389,7 +414,7 @@ export class MultiWorld {
     const roll = rnd.next();
     if (roll < 0.12) return { m: m.index, kind: "fetch" };
     if (roll < 0.14) return { m: m.index, kind: "offline", steps: 3 + rnd.int(15) };
-    if (roll < 0.18) return { m: m.index, kind: "race", n: rnd.chance(0.1) ? 6 : 1 + rnd.int(3) };
+    if (roll < 0.18 && !this.site) return { m: m.index, kind: "race", n: rnd.chance(0.1) ? 6 : 1 + rnd.int(3) };
     if (roll < 0.23) {
       const now = m.world.ms;
       const elsewhere = m.world.items().filter((i) => i.holder?.actor.bot && i.holder.actor.id !== `scopesoup@${m.name}` && (!i.holder.until || Date.parse(i.holder.until) > now) && i.state !== "done" && i.state !== "abandoned");
@@ -436,7 +461,7 @@ export class MultiWorld {
         if (a.kind === "clock") return this.setClock(this.ms + a.ms);
         // The world's own "host down" is this machine offline (its link), counted down by its ticks.
         const before = m.world.ms;
-        const online = m.link.down === 0 && m.link.races === 0;
+        const online = m.link.down === 0 && m.link.races === 0 && !this.recordsDown(m);
         await m.world.apply(a);
         if (online && (a.kind === "tick" || a.kind === "inside-tick")) m.onlineTicks++;
         // A day passed with a person's commit (ageing): it passes on the shared clock, for every machine (each reads its usage itself).
@@ -448,9 +473,11 @@ export class MultiWorld {
 
   /** What the rules across machines read. */
   observe(final: boolean): MultiObs {
+    const site = this.site;
     return {
       step: this.step,
       final,
+      ...(site ? { host: "github", answerStands: (a: { item: string; text: string }) => answerStands({ posted: site.posted, asked: new Map([...site.fake.issues.keys()].map((id) => [id, this.machines[0]!.world.github!.answered(id)])) }, a) } : {}),
       machines: this.machines.map((m) => ({
         name: m.name,
         items: m.world.items(),
@@ -460,7 +487,7 @@ export class MultiWorld {
         ledger: m.world.ledger,
         started: m.started,
         now: m.world.ms,
-        down: m.link.down > 0,
+        down: m.link.down > 0 || this.recordsDown(m),
         jobs: m.world.jobs(),
         branches: new Map(m.world.git.branches),
         contains: (ancestor: string, descendant: string) => m.world.git.contains(ancestor, descendant),
@@ -471,7 +498,7 @@ export class MultiWorld {
         owing: m.world.items().filter((item) => owedLines(loadOutbox(m.world.store), item, m.world.jobs()).length > 0).map((item) => refKey(item.ref)),
         owesJobLines: m.world.items().filter((item) => owedJobLine(m.world.store, item.ref) !== undefined).map((item) => refKey(item.ref)),
       })),
-      remote: this.remote.files,
+      remote: this.site ? filesOf(this.site) : this.remote.files,
       requestLines: this.requestLines,
       picks: this.picks,
       filed: this.filed,
@@ -480,6 +507,15 @@ export class MultiWorld {
       remoteBranches: this.origin.remoteBranches,
     };
   }
+}
+
+/** The issues as the rules across machines read an Item on the meta remote: its state and text, and its record as the log. */
+function filesOf(site: GithubSite): Map<string, MetaFiles> {
+  return new Map([...site.fake.issues].map(([id, issue]) => {
+    const state = issue.state !== "closed" ? "todo" : issue.state_reason === "completed" ? "done" : "abandoned";
+    const log = site.fake.records.of({ host: "github", id }).map((line) => serializeLogLine({ ...line, by: { ...line.by, machine: line.by.machine ?? "" } })).join("\n");
+    return [id, { itemMd: `---\nid: ${id}\ntitle: ${issue.title}\nstate: ${state}\n---\n\n${issue.body ?? ""}\n`, log }];
+  }));
 }
 
 const isClosed = (item: WorkItem): boolean => item.state === "done" || item.state === "abandoned";
@@ -500,10 +536,19 @@ export function multiActionText(world: MultiWorld, step: MultiAction): string {
   }
 }
 
-/** Plays a multiplayer run: random steps, the fair tail on every machine, then every machine syncs and stops, and the end is checked. */
-export async function playMulti(seed: number, options: MultiOptions, multiRules: MultiRule[] = MULTI_RULES): Promise<MultiResult> {
+/**
+ * Plays a multiplayer run: random steps, the fair tail on every machine, then every machine syncs and stops, and the end is checked.
+ * `given`: these steps instead of the random ones and the tail, to replay a run (exactly, but for what other machines push in a race,
+ * which is drawn as the run goes). `only`: check this rule alone.
+ */
+export async function playMulti(seed: number, options: MultiOptions, multiRules: MultiRule[] = options.on === "github" ? multiRulesFor("github") : MULTI_RULES, given?: readonly MultiAction[], only?: string): Promise<MultiResult> {
+  if (only) multiRules = multiRules.filter((rule) => rule.id === only);
   const world = new MultiWorld(seed, options);
+  if (only) for (const m of world.machines) m.rules = m.rules.filter((rule) => rule.id === only);
   await world.init(options.items);
+  const actions: MultiAction[] = [];
+  /** GitHub as the last step left it, whichever machine took it (P5). */
+  let site: Observation["github"];
   const failures: MultiFailure[] = [];
   const reports = new Map<string, string>();
   const recent: string[] = [];
@@ -515,7 +560,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
       `seed ${seed}, step ${world.step}, rule ${rule}${machine ? ` on ${machine}` : ""}: ${message}`,
       `last steps: ${recent.join(" · ")}`,
       `machines: ${world.machines.map((m) => `${m.name} (skew ${m.skew / 1000} s${m.link.down > 0 ? ", offline" : ""}): ${m.prev?.items.map((i) => `${i.id} W=${wText(i.w)}`).join(" · ") ?? ""}`).join(" | ")}`,
-      `replay: ${options.long ? "SCOPESOUP_LONG=1 " : ""}SCOPESOUP_SIM_SEED=${seed} SCOPESOUP_SIM_STEPS=${options.steps} node --test src/sim/multi.property.test.ts`,
+      `replay: ${options.long ? "SCOPESOUP_LONG=1 " : ""}SCOPESOUP_SIM_SEED=${seed} SCOPESOUP_SIM_STEPS=${options.steps} node --test src/sim/${options.on === "github" ? "github" : "multi"}.property.test.ts`,
     ].join("\n"));
   };
   const checkMachine = async (m: Machine, action: Action, before: number, runner: unknown, only?: string): Promise<void> => {
@@ -523,11 +568,19 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     // For the rules a person's request excuses (C1, J2, J3), a request on any board since this machine's sync before last counts:
     // this machine sees its effect at its next sync.
     const since = m.syncedAt;
-    if (action.kind === "sync" && m.link.down === 0) m.syncedAt = world.step;
+    // On GitHub a poll may fail though the machine is online.
+    if (action.kind === "sync" && m.link.down === 0 && (!m.world.github || m.world.polled !== "none")) m.syncedAt = world.step;
     // A reopen elsewhere counts as a move into To do: this machine may not have fetched the close, and sees the Item go from Backlog
     // straight to To do.
     const elsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests.filter((r) => r.step > since && r.step <= world.step))
       .map((r) => (r.path === "/api/item/edit" && r.body.state === "todo" ? { ...r, body: { ...r.body, lane: "todo" } } : r));
+    if (o.github) {
+      // What people did on GitHub itself since this machine was last checked is no machine's own: each reads it at its next poll.
+      o.requests = [...o.requests, ...world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests.filter((r) => r.onGithub && r.step > m.checkedAt))];
+      // Parked on it, or still posting it with its questions (tried again at each of that machine's ticks).
+      o.rewritesElsewhere = world.machines.filter((each) => each !== m).flatMap((each) => Object.values(each.world.jobs()).flatMap((job) => rewritePosted(job)?.id
+        ?? (parkedOf(job)?.retry === "post" ? world.site!.posted.filter((p) => p.machine === each.name && String(p.issue) === job.item.id).map((p) => String(p.comment.id)) : [])));
+    }
     o.endedElsewhere = world.machines.filter((each) => each !== m).map((each) => each.world.ledger.ended);
     const anyBoard: Observation = elsewhere.length > 0 ? { ...o, requests: [...o.requests, ...elsewhere] } : o;
     o.answersElsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.answers);
@@ -542,7 +595,8 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
       try {
         const seen = EXCUSED_BY_ANY_BOARD.has(rule.id) ? anyBoard : o;
         // Without a previous step F3 only learns (its memory of what was said), and L2 only reads who holds the Item.
-        const before = ALONE_ONLY.has(rule.id) && m.othersActedAt > m.checkedAt ? undefined : m.prev;
+        // P5 compares the descriptions with those before this very step.
+        const before = ALONE_ONLY.has(rule.id) && m.othersActedAt > m.checkedAt ? undefined : rule.id === "P5" && m.prev && site ? { ...m.prev, github: site } : m.prev;
         message = rule.check(only ? { ...seen, final: true } : seen, before, m.memo.get(rule.id)!);
       } catch (error) {
         message = `the check threw: ${error instanceof Error ? error.message : String(error)}`;
@@ -550,6 +604,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
       if (message) fail(rule.id, message, m.name);
     }
     m.prev = o;
+    site = o.github;
     m.checkedAt = world.step;
   };
   const checkAcross = (final: boolean): void => {
@@ -569,6 +624,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
   };
   const run = async (step: MultiAction): Promise<void> => {
     world.step++;
+    actions.push(step);
     const m = world.machines[step.m]!;
     m.world.step = world.step;
     const runner = m.world.runner;
@@ -588,6 +644,20 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     checkAcross(false);
   };
 
+  for (const step of given ?? []) await run(step);
+  if (!given) await playDrawn(world, options, run);
+  // Every machine syncs and stops: two fetches each, so a pick carried out on one is read by the others.
+  const played = actions.length;
+  for (let pass = 0; pass < 2; pass++) for (const m of world.machines) await run({ m: m.index, kind: "fetch" });
+  if (!only || only === "H1") for (const m of world.machines) if (m.prev) await checkMachine(m, { kind: "sync" }, 0, null, "H1");
+  checkAcross(true);
+  const seen = new Map(world.seen);
+  for (const m of world.machines) for (const [what, n] of m.world.ledger.seen) seen.set(what, (seen.get(what) ?? 0) + n);
+  return { seed, options, steps: world.step, actions: actions.slice(0, played), failures, reports, seen };
+}
+
+/** The random steps, then the fair tail. */
+async function playDrawn(world: MultiWorld, options: MultiOptions, run: (step: MultiAction) => Promise<void>): Promise<void> {
   for (let i = 0; i < options.steps; i++) await run(world.draw());
 
   // The fair tail: every machine online and fair; round by round each machine fetches and plays its fair round.
@@ -604,11 +674,26 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     }
     if (world.machines.every((m) => m.world.items().every(isClosed)) && world.machines.every((m) => m.world.runner.live.size === 0)) break;
   }
-  // Every machine syncs and stops: two fetches each, so a pick carried out on one is read by the others.
-  for (let pass = 0; pass < 2; pass++) for (const m of world.machines) await run({ m: m.index, kind: "fetch" });
-  for (const m of world.machines) if (m.prev) await checkMachine(m, { kind: "sync" }, 0, null, "H1");
-  checkAcross(true);
-  const seen = new Map(world.seen);
-  for (const m of world.machines) for (const [what, n] of m.world.ledger.seen) seen.set(what, (seen.get(what) ?? 0) + n);
-  return { seed, options, steps: world.step, failures, reports, seen };
+}
+
+/** The steps of a failing run without those one rule's failure does not need, as `shrink` of `play.ts`. */
+export function shrinkMulti(result: MultiResult, rule: string, limitMs = 5000): Promise<MultiAction[]> {
+  const failing = result.failures.find((each) => each.rule === rule);
+  if (!failing) return Promise.resolve(result.actions);
+  // H1 is about the end of the fair tail: with steps taken out, the tail is no longer fair.
+  if (rule === "H1") return Promise.resolve(result.actions);
+  return shrinkList(result.actions.slice(0, failing.step), async (steps) => (await playMulti(result.seed, result.options, undefined, steps, rule)).failures.length > 0, limitMs);
+}
+
+/** The shrunk steps as a test to paste into `src/sim/githubRules.test.ts`. */
+export function pasteableMulti(result: MultiResult, rule: string, steps: readonly MultiAction[]): string {
+  const { trace, inspect, long, ...options } = result.options;
+  void [trace, inspect, long];
+  return [
+    `test("${rule}: seed ${result.seed}, two machines, shrunk", async () => {`,
+    `  await holdsOnMachines("${rule}", ${result.seed}, ${JSON.stringify(options)}, [`,
+    ...steps.map((step) => `    ${JSON.stringify(step)},`),
+    "  ]);",
+    "});",
+  ].join("\n");
 }

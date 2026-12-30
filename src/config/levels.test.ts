@@ -42,6 +42,10 @@ test("level 4 with mergeQueue.ci github needs a GitHub host with writes on and t
   assert.deepEqual(noUrl?.asks, ["remoteUrl"]);
 });
 
+test("level 2 says it picks from To do: agents never start an Item in Backlog (#536)", () => {
+  assert.match(levelChoices(config({}), () => true)[2]?.text ?? "", /picks Items from To do/);
+});
+
 test("the claude need looks up the configured program", () => {
   const asked: string[] = [];
   levelChoices(config({ claude: { path: "my-claude" } }), (command) => (asked.push(command), true));

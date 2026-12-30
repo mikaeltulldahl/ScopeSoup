@@ -3,6 +3,7 @@
 
 import type { SessionRole, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
+import { asksWords } from "./questions.ts";
 import type { BoardView, CardView, PastAgentView, PastStepView, SessionView } from "./views.ts";
 
 /**
@@ -81,10 +82,10 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
 function eventOf(item: string, fields: Record<string, unknown>, session: PastSession | undefined): { label: string; who: string } {
   const by = typeof fields.by === "object" && fields.by !== null ? (fields.by as Record<string, unknown>) : {};
   const who = session ? [session.role, session.model].filter(Boolean).join(" · ") : by.agent === true ? "Scope Soup" : text(by.who).slice(0, 60);
-  const asks = Array.isArray(fields.asks) ? fields.asks.length : 0;
+  const asks = Array.isArray(fields.asks) ? fields.asks.map(text) : [];
   const changed = Array.isArray(fields.changed) ? fields.changed.filter((each): each is string => typeof each === "string") : [];
   const label = session ? `${roleName(session.role)} on ${item}: ${agentWords(session)}`
-    : fields.kind === "question" ? `${item} asks ${asks > 0 ? plural(asks, "question") : "a question"}`
+    : fields.kind === "question" ? `${item} ${asksWords(asks) || "asks a question"}`
     : fields.kind === "answer" ? `${item} answered`
     : fields.kind === "created" ? `${item} created`
     : fields.kind === "claimed" ? `${item} taken`

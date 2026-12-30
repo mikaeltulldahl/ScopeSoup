@@ -246,7 +246,7 @@ export async function releaseSlot(deps: SlotDeps, workspace: string, patch: stri
     const legacy = legacyPath(config, workspace);
     if (legacy) {
       await saveWip(git, legacy, patch);
-      await removeWorktree(git, config.repoPath, legacy);
+      await removeWorktree(git, config.repoPath, legacy, config.workspacesDir);
     }
     return;
   }
