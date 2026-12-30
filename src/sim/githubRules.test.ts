@@ -831,4 +831,18 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "assign", v: 447354 } },
     ]);
   });
+
+  test("A1: seed 61070, two machines, shrunk (#543): a rewrite whose answer started a new triage does not wait again when a person deletes its question comment", async () => {
+    await holdsOnMachines("A1", 61070, { machines: 2, items: 3, level: 4, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 13438 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1002", v: 24006 } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "delete-comment", v: 517681 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 1033 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });

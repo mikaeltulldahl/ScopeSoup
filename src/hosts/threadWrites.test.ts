@@ -457,6 +457,42 @@ export const SITUATIONS: Situation[] = [
     ],
   },
   {
+    name: "a rewrite the work went on past does not wait again when its question comment is deleted (#543)",
+    async play(w) {
+      const posted = await w.did("rewrite", () => w.a.postRewrite(w.ref, REWRITE));
+      const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [{ ...QUESTION, rewrite: posted!.id }]));
+      await w.did("answer otherwise", () => w.a.answerQuestion(w.ref, asked!.ids[0]!, { answer: "up" }));
+      await w.did("keep", () => w.a.keepAnswers(w.ref));
+      w.deletes(asked!.ids[0]!);
+      await w.shows();
+      const next = await w.did("round 2", () => w.a.postRewrite(w.ref, { ...REWRITE, round: 2 }));
+      await w.shows();
+      const again = await w.did("ask in round 2", () => w.a.askQuestions(w.ref, [{ ...UNIT, rewrite: next!.id }]));
+      await w.did("answer as recommended", () => w.a.answerQuestion(w.ref, again!.ids[0]!, { answer: "metres" }));
+      w.deletes(again!.ids[0]!);
+      await w.shows();
+    },
+    gives: [
+      "rewrite: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "ask: {\"ids\":[\"c2\"],\"numbers\":[1]}",
+      "  read comments, post, read comments",
+      "answer otherwise: {\"open\":0}",
+      "  read comments, post, read comments, label off",
+      "keep: done",
+      "  read comments",
+      "shows 2 comments, no label",
+      "round 2: {\"id\":\"c4\"}",
+      "  label on, read comments, post",
+      "shows 3 comments, labelled, waits; rewrite c4, round 2",
+      "ask in round 2: {\"ids\":[\"c5\"],\"numbers\":[2]}",
+      "  read comments, post, read comments",
+      "answer as recommended: {\"open\":0}",
+      "  read comments, post, read comments",
+      "shows 4 comments, labelled, waits; rewrite c4, round 2",
+    ],
+  },
+  {
     name: "an implementor's decisions are no question",
     async play(w) {
       await w.did("decisions", () => w.a.postAssumptions(w.ref, [{ question: "Metres or feet?", chosen: "metres", others: ["feet"], why: "SI." }]));
