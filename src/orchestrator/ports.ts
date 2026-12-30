@@ -116,7 +116,7 @@ export interface AgentRunner {
   pushBranch?(branch: string, workspace?: string): Promise<void>;
   /**
    * Where the revision `head` of the Item's work is (#344): `here` when the local branch holds it, `remote` when the remote's branch or
-   * main does, `missing` when neither. With `bring` (a hand-over reads the branch here) a local branch found lacking is made at `head` or
+   * main does, `missing` when neither. With `bring` (a hand-over and the start of a review read the branch here) a local branch found lacking is made at `head` or
    * moved up to it when it is behind and not checked out, and then it is `here`; without it nothing local is made or moved. Throws
    * `RemoteUnread` when the remote cannot be read. Absent where nothing is pushed.
    */
@@ -127,6 +127,8 @@ export interface AgentRunner {
    * be read. Absent where nothing is pushed.
    */
   unpushed?(branch: string, workspace?: string): Promise<boolean>;
+  /** The commit of the remote's branch of that name, fetched now; null when the remote has none. Throws `RemoteUnread` when it cannot be read, shared work or not. */
+  pushedHead?(branch: string): Promise<string | null>;
   /**
    * The local and pushed Item branches of closed Items with no job here go, unless that loses work (#271): one read of the remote's
    * Item branches for all of them, and only branches that exist are touched. A done Item's branch is kept while its local commits are not
@@ -180,8 +182,8 @@ export interface Actions {
   /**
    * Marks the item as held by Scope Soup until `until`, and says whether this machine holds it after that.
    * Writing the same claim again renews it. On a host that keeps a log per item the claim is shared
-   * and read back: when another machine's claim came first, or the claim could not be shared, it is
-   * not won and the item is not started here.
+   * and read back: when another machine's claim came first it is not won and the item is not started
+   * here. Throws when it could not be shared: nobody else is known to have the item, and it is tried again.
    */
   claim(item: Ref, until: string, at: string): Promise<ClaimResult>;
   /** The actor id Scope Soup's claims are written as on this host (`scopesoup@laptop-a`), when claims are shared between machines. */

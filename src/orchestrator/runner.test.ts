@@ -1007,10 +1007,15 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   g(two, "add", ".");
   g(two, "commit", "-q", "-m", "work");
   assert.equal(await w.runner.unpushed!(branch), true);
+  assert.equal(await w.runner.pushedHead!(branch), null);
   // Pushed from the clone that has it, though no holding names it.
   await w.runner.pushBranch!(branch);
   assert.equal(g(remote, "rev-parse", `refs/heads/${branch}`), g(two, "rev-parse", branch));
   assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
+  assert.equal(await w.runner.pushedHead!(branch), g(two, "rev-parse", branch));
+  // Read strictly also where work is not shared: a remote that does not answer is not one without the branch (#598).
+  g(two, "remote", "set-url", "origin", join(dir, "gone.git"));
+  await assert.rejects(w.runner.pushedHead!(branch), /could not be read/);
 });
 
 test("in a pool where no clone has the branch, a step reads the remote and makes no branch in any clone; a hand-over makes it at the revision (#344)", async () => {

@@ -117,7 +117,7 @@ async function ready(w: World, id: string, file: string): Promise<void> {
   writeFileSync(join(w.work, file), `${id}\n`);
   git(w.work, "add", ".");
   git(w.work, "commit", "-q", "-m", `item ${id}`);
-  const result = await w.driver.enqueue(item(id), branch, w.work, [file]);
+  const result = await w.driver.enqueue(item(id), branch, w.work, [file], git(w.work, "rev-parse", branch).trim());
   assert.equal(result.ok, true, JSON.stringify(result));
 }
 

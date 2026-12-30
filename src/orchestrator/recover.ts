@@ -31,7 +31,7 @@ import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
-import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
+import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
@@ -490,6 +490,11 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
 
   // Its question was answered before this machine made a job of the wait (#437): it goes on as the machine that asked would.
   if (answered?.line.fields.retry === "hand-over") {
+    // Unless the answer was their In review pick.
+    if (reviewMove(answered.text) === "in-review" && job.head !== undefined) {
+      pickReview(job, answered.by);
+      return job;
+    }
     // The hand-over is done again as that person asked, with their answer for the implementor when it is still not merged.
     job.at = { kind: "hand-over", step: last?.fields.role === "review" ? "review" : "implement", ...(answered.line.fields.merge === true && approved ? { merge: true as const } : {}) };
     pick(job, answered.by, "hand-over");
