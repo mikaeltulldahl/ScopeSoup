@@ -9,12 +9,12 @@ import type { WaitingCaps } from "./waitingCaps.ts";
 export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds" | "chat" | "draft";
 
 /**
- * Why a known next step has not started, in the order of #211. `backlog`: in Backlog, the implement step waits for a person's move
+ * Why a known next step has not started, in the order of #211. `claim`: another machine's agent has the Item; `backlog`: in Backlog, the implement step waits for a person's move
  * to To do; `text`: the description Scope Soup wrote is not read back yet; `elsewhere`: the revision its log names is neither here nor on
  * the remote, so its work is on another machine and not pushed yet (#344); `cap`: too much waits for a person for new triage or new
  * work to start (#223); `next`: nothing holds it, the next tick does it (an owed hand-over needs no session).
  */
-export type StartCause = "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "claim" | "elsewhere" | "cap" | "slot" | "next";
+export type StartCause = "claim" | "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "elsewhere" | "cap" | "slot" | "next";
 
 export type Wait =
   | { kind: "nothing" }
@@ -155,6 +155,8 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   // Put back by a person: the next tick drops it.
   if (pick?.to === "drop") return { kind: "not-started" };
   const start = (cause: StartCause): Wait => ({ kind: "start", role, cause });
+  // Another machine works on it: that is what the Item waits for, whatever would hold a start of this machine's back (#595).
+  if (world.claimedElsewhere) return start("claim");
   // In Backlog after a one-off triage, new work waits for a person's move to To do (#221).
   if (facts.backlog && first && !picked) return start("backlog");
   const now = world.now === undefined ? NaN : Date.parse(world.now);
@@ -169,7 +171,6 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   if (world.usageHolds?.(role)) return start("usage");
   if (world.paceHolds?.(role)) return start("pace");
   if (run.timer && Date.parse(run.timer.time) > now) return start("timer");
-  if (world.claimedElsewhere) return start("claim");
   if (world.workElsewhere) return start("elsewhere");
   // Don't outrun the person (#223): a new Item's triage, and new work (a first implement step), wait while too much waits for a person.
   // Work under way, its fix rounds, the triage of an Item that has its job and a person's own pick go on.

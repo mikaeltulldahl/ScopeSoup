@@ -291,6 +291,8 @@ export const RULES: Rule[] = [
         // Caps a person changed during the tick: it had read its settings before, so the card's words are those of the caps from then.
         const newCap = step?.cause === "cap" && o.action.kind === "inside-tick" && !!prev && o.waiting < prev.caps[step.role === "triage" ? "triage" : "work"];
         if (step?.cause === "cap" && !newCap && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Another machine's agent has it: the card says who, not what holds this machine's own starts back (#595).
+        if (step?.cause === "claim" && /usage|paused|raise the level|(tries again|resumes|starts) in |waits? for you/.test(card.reason)) return `${i.id} is held by ${i.item.holder?.actor.name}, but the card says "${card.reason}"`;
         // Only a step with nothing else before it waits for a slot, in any lane: what holds it is said in its place (#542).
         if (step && step.cause !== "slot" && !newCap && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;

@@ -188,6 +188,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
       assert.equal(fires("A1", { ...held, paced: true }), null);
     }
   });
+  it("A1", "a card blames this machine's limit or pause for an Item another machine has (#595)", () => {
+    const at = (reason: string) => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "claim" }, item: workItem("A-1", { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true } } }), card: card("A-1", { reason }) })] });
+    assert.match(fires("A1", at("triage next, but the usage limit is reached; the window resets in 2 h")) ?? "", /held by scopesoup on laptop-b, but the card says/);
+    assert.match(fires("A1", at("triage next, but agents are paused (press Resume all)")) ?? "", /held by scopesoup on laptop-b/);
+    assert.equal(fires("A1", at("held by scopesoup on laptop-b; no session is running here")), null);
+  });
   it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
     const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
     assert.match(fires("A1", fresh({ kind: "start", role: "triage", cause: "slot" })) ?? "", /the product's waitsFor says start\(triage, slot\), the checker's W is not-started, with triage \(cap\) as its first step/);

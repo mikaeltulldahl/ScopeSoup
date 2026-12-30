@@ -212,6 +212,18 @@ test("between two steps the card of an Item this machine holds says the next ste
   assert.equal(turnOf({ ...snap, claimant: "scopesoup@laptop-b" }, 1).reason, "held by scopesoup on laptop-a; no session is running here");
 });
 
+test("this machine's usage limit or pause is not the reason for an Item another machine has: the card says who has it (#595)", () => {
+  const holder = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true } };
+  const says = "held by scopesoup on laptop-b; no session is running here";
+  const own: NonNullable<Snapshot["jobs"]>[number] = { subject: ref("work", 1), stage: "implement", step: "implement", phase: { at: "implement", run: { is: "waiting" }, why: "first" } };
+  for (const jobs of [[], [own]]) {
+    const snap: Snapshot = { ...snapshot({ works: [work(1, { holder })], jobs }), claimant: "scopesoup@laptop-a", level: 2 };
+    assert.equal(turnOf({ ...snap, usage: { at: at(-1), status: "rejected", windows: [{ kind: "five_hour", utilization: 1, resetsAt: at(120) }] } }, 1).reason, says);
+    assert.equal(turnOf({ ...snap, paused: true }, 1).reason, says);
+    assert.equal(turnOf(snap, 1).reason, says);
+  }
+});
+
 test("in progress without a session: a held item, an expired claim, marked by a person", () => {
   const holder = { actor: { id: "w", name: "worker-2", bot: true } };
   const snap = snapshot({
@@ -301,7 +313,7 @@ test("an owed hand-over below level 4 says it waits for the level or the impleme
   const away = { ...owed, level: 1, jobs: [{ ...owed.jobs![0]!, elsewhere: { head: "1234567890", since: at(-9) } }] };
   assert.match(turnOf(away, 2).reason, /^its work \(revision 1234567\) is on another machine and not pushed yet/);
   // The step that follows it does wait for the text.
-  const next = { ...owed, level: 3, jobs: [{ ...owed.jobs![0]!, phase: { at: "review" as const, run: { is: "waiting" as const, text } } }] };
+  const next = { ...owed, claimant: "scopesoup@laptop-a", level: 3, jobs: [{ ...owed.jobs![0]!, phase: { at: "review" as const, run: { is: "waiting" as const, text } } }] };
   assert.match(turnOf(next, 2).reason, /^waits until the description written at a person's Accept is read back/);
 });
 
@@ -534,7 +546,7 @@ test("a same-files wait shows on the card over Scope Soup's own leftover hold, n
   const sameFiles = [{ subject: ref("work", 1), waitsFor: [ref("work", 2)], mayConflict: [] }];
   const bot = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true } };
   const alice = { actor: { id: "alice", name: "Alice" } };
-  const held = (holder: typeof bot | typeof alice) => turnOf(snapshot({ works: [work(1, { holder }), work(2, { state: "doing" })], sameFiles }), 1).reason;
+  const held = (holder: typeof bot | typeof alice) => turnOf({ ...snapshot({ works: [work(1, { holder }), work(2, { state: "doing" })], sameFiles, jobs: [{ subject: ref("work", 1), stage: "implement", step: "implement", phase: { at: "implement", run: { is: "waiting" }, why: "first" } }] }), claimant: "scopesoup@laptop-a" }, 1).reason;
   assert.match(held(bot), /^waits for /);
   assert.match(held(alice), /^held by Alice/);
 });
