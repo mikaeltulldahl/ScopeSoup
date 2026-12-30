@@ -267,7 +267,7 @@ test("a host from the environment with writes off is refused in multiplayer, nam
 });
 
 // Writes off in singleplayer (#551), over real git: the log is on this clone's meta ref, and neither the host nor the remote gets anything.
-for (const kind of ["metaBranch"] as ("metaBranch" | "github")[]) {
+for (const kind of ["metaBranch", "github"] as const) {
   test(`writes off in singleplayer: the log of an Item of ${kind} is on this machine's meta ref only`, async () => {
     const fake = fakeIssues("harbour/tides", [1]);
     globalThis.fetch = (async (input: string, init?: Parameters<typeof fake.fetch>[1]) => fake.fetch(String(input).replace("https://api.github.com", ISSUES_API), init)) as unknown as typeof fetch;

@@ -13,7 +13,7 @@ import { BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import { assumptionBody, mergedBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
 import type { Records } from "../records.ts";
-import { checkVerdicts, recordWrites, writeVerdicts } from "../records.ts";
+import { checkVerdicts, loggedAssumptions, recordIn, recordWrites, writeVerdicts } from "../records.ts";
 import type { ThreadHost, ThreadRead } from "../threadWrites.ts";
 import { threadWrites } from "../threadWrites.ts";
 import type { JiraClient } from "./client.ts";
@@ -690,7 +690,8 @@ ${note}` : ""}`;
     checkVerdicts: (subject, ids) => checkVerdicts(deps.records!, subject, ids),
     /** The verdicts of one Send go into the record in one commit. */
     async settleAssumptions(subject, settles) {
-      await writeVerdicts(deps.records!, subject, (await readOwn(subject)).thread.assumptions, settles);
+      const logged = loggedAssumptions(subject, recordIn(await deps.records!.read("none"), subject));
+      await writeVerdicts(deps.records!, subject, [...(await readOwn(subject)).thread.assumptions, ...logged], settles);
     },
   };
   if (recorded) Object.assign(write, recorded);

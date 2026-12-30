@@ -274,7 +274,7 @@ export function toChange(scope: MetaScope, read: ReadItem): Change | null {
  * oldest first, each settled by the first `accepted` or `overturned` line that names its line's `at` in `to` and its place in `n`.
  * Ids are `<line at>#<n>`.
  */
-export function assumptionsOf(lines: readonly LogEntry[], scope: MetaScope): Assumption[] {
+export function assumptionsOf(lines: readonly Pick<LogEntry, "at" | "by" | "kind" | "data">[], scope: MetaScope): Assumption[] {
   const out: Assumption[] = [];
   const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
   for (const entry of lines) {

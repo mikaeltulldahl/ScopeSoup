@@ -39,6 +39,11 @@ export interface HostInfo {
   claimMachine?: string;
   /** The log per machine is shared with other machines (meta branch with writes and a remote), so Scope Soup claims what it starts. */
   shared?: true;
+  /**
+   * An issue host (GitHub, Jira) with writes off, in singleplayer (#551): its `write` only adds lines to the Items' logs, kept on this
+   * machine (`src/hosts/localLog.ts`), so nothing changes on the host and a person closes its issues.
+   */
+  logOnly?: true;
   /** About the most a comment Scope Soup posts on this host may hold, in characters; `COMMENT_LIMIT` when not given. */
   commentLimit?: number;
   /** The host's own API budget, when it reports one. */

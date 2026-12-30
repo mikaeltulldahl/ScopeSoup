@@ -24,7 +24,7 @@ Anything else under `items/`, and any `item.md` or `log.jsonl` that is not a reg
 - Lines that could not be pushed wait in the clone and go with a later push. A claim that could not be pushed is not won, and a verdict that could not be is refused; both are taken back in the record, so they count nowhere when they are pushed later.
 - `scopesoup item list` and `show` fetch the meta branch and push nothing (`fetchOnly`).
 - A GitHub or Jira host that may be written is not made without records (`createHosts`).
-- Singleplayer keeps the records on this machine's meta ref.
+- Singleplayer keeps the records on this machine's meta ref. With writes to GitHub or Jira off, nothing is a comment there, so the record holds every line an Item's log would (`question`, `answer`, `assumption`, `blocked`, `merged` too) and is read as the Item's log.
 
 **The shared settings** (`src/hosts/metaBranch/settings.ts`, `src/config/metaSettings.ts`). Every project has the meta ref on every host; a GitHub or Jira project has it for the settings, its drafts and Scope Soup's records of its issues. `settings/settings.json` holds the keys of [`RUNNING.md`](RUNNING.md), "The project's configuration". `settings/log.jsonl` is append-only like an item's log; its lines have the kind `settings` and `changes`, a list of `{ key, from?, to? }` (the dotted path of each changed value). A save is one commit by the writer, with the person who saved as author and as the line's `by`, and the two files as the only changed paths.
 

@@ -56,6 +56,7 @@ import { createHosts, describeHosts, hostSettings, writesOffRefusal, ignoredVari
 import { remoteBranches } from "./items/remoteBranch.ts";
 import { jiraBoard } from "./items/jiraBackend.ts";
 import type { JiraHost } from "./hosts/jira/index.ts";
+import { readOtherwise } from "./hosts/localLog.ts";
 import type { HostSettings } from "./hostSetup.ts";
 import type { GitHubHost } from "./hosts/github/index.ts";
 import { createMergeQueue } from "./orchestrator/mergeQueue.ts";
@@ -286,7 +287,8 @@ async function main(): Promise<void> {
     store,
     hosts: beside ? [...configured, draftsOnly(beside)] : configured,
     // The drafts beside GitHub or Jira: an Item there the store still has that is no draft any more leaves at start, not at the next full pass.
-    ...(beside ? { fullFirst: [beside.info.id] } : {}),
+    // So does an issue host whose writes were switched since the store read it (#551).
+    fullFirst: [...(beside ? [beside.info.id] : []), ...configured.filter((host) => readOtherwise(host, store.list<WorkItem>("work", host.info.id))).map((host) => host.info.id)],
     intervalMs: Number(env.SCOPESOUP_POLL_SECONDS ?? 20) * 1000,
     pipelines: (env.SCOPESOUP_PIPELINES ?? "").split(",").map((name) => name.trim()).filter(Boolean),
   });

@@ -47,7 +47,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     else if (item.needsDecision) reason = "waits for a decision by a person";
     else if (item.holder && holdStands(item.holder, at)) reason = `held by ${item.holder.actor.name}`;
     else if (touched.has(key)) reason = "an open change already covers it";
-    else if (merged.has(key)) reason = "its change is merged; waiting for the host to close the item";
+    else if (merged.has(key) || mergedInLog(item)) reason = "its change is merged; waiting for the host to close the item";
     // Backlog (#221): nothing starts it until a person moves it to To do.
     else if (item.backlog) reason = BACKLOG_REASON;
     else {
@@ -65,6 +65,13 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
   }
   return result;
 }
+
+/**
+ * An issue whose own log or record says that its change merged (writes off, #551): it stays open until a person closes it, and is not
+ * started again meanwhile, also when its job is gone with the store. With writes on that line is a comment, and the close comes with it.
+ */
+const mergedInLog = (item: WorkItem): boolean =>
+  item.merged !== undefined && item.merged.reopened === undefined && (item.log ?? item.hostRecord?.log ?? []).some((line) => line.kind === "merged");
 
 /** Why a draft is not started, in words. */
 export const DRAFT_REASON = "is a draft an agent proposed: it waits for a person to approve it";

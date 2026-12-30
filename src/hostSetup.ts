@@ -9,7 +9,7 @@ import { writesOffShared } from "./config/validate.ts";
 import type { HostConfig, ProjectConfig } from "./config/types.ts";
 import { createGitHubHost } from "./hosts/github/index.ts";
 import { createJiraHost } from "./hosts/jira/index.ts";
-import { logLinesOnly } from "./hosts/localLog.ts";
+import { logInRecords, logLinesOnly } from "./hosts/localLog.ts";
 import type { MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import { createMetaBranchHost, DEFAULT_META_REF } from "./hosts/metaBranch/index.ts";
 import type { Records } from "./hosts/records.ts";
@@ -153,11 +153,13 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
   if (!records && (settings.github?.write || settings.jira?.write)) {
     throw new Error(`Scope Soup may write to ${settings.github ? "GitHub" : "Jira"}, but has nowhere to keep its own records of the issues (claims, log, votes)${meta ? `: the meta branch in ${meta.repoPath} is read-only. Set SCOPESOUP_META_WRITE=1 with SCOPESOUP_META_AUTHOR_NAME and SCOPESOUP_META_AUTHOR_EMAIL, or unset SCOPESOUP_META_REPO to keep them in the project's own clone` : ""}.`);
   }
+  /** A host with writes off keeps its Items' logs in the records here. */
+  const withLog = (host: Host, write: boolean): Host => (!write && settings.localLog && records ? logInRecords(host, records) : host);
   const gh = settings.github;
   if (gh) {
     const token = env.SCOPESOUP_GITHUB_TOKEN;
     if (!token) throw new Error(`The GitHub host ${gh.repo} is configured but SCOPESOUP_GITHUB_TOKEN is not set. The token is only read from the environment.`);
-    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, onRightsRefused: onRightsRefused ? (line: string) => onRightsRefused(gh.repo, line) : log, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
+    configured.push(withLog(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, onRightsRefused: onRightsRefused ? (line: string) => onRightsRefused(gh.repo, line) : log, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }), gh.write));
   }
   const jira = settings.jira;
   if (jira) {
@@ -169,7 +171,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
       return now && now.site === jira.site && now.project === jira.project ? now : jira;
     };
     // The project's changes stay on its git remote: Jira has no pull requests.
-    configured.push(createJiraHost({
+    configured.push(withLog(createJiraHost({
       site: jira.site, project: jira.project, deployment: jira.deployment, token, conventions: true, allowWrites: jira.write,
       ...(records ? { records } : {}),
       // Live: asked at each read and write, so a change in Settings holds from the next one.
@@ -188,7 +190,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
       ...(jira.priorities ? { priorities: jira.priorities } : {}),
       ...(jira.abandonedResolutions ? { abandonedResolutions: jira.abandonedResolutions } : {}),
       ...(jira.blocksLink ? { blocksLink: jira.blocksLink } : {}),
-    }));
+    }), jira.write));
   }
   return configured;
 }

@@ -227,7 +227,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         await readAfterWrite(item);
         return "closed";
       }
-      if (!write?.closeWork) return write?.appendLog ? "not-needed" : "by-hand";
+      if (!write?.closeWork) return write?.appendLog && !host.info.logOnly ? "not-needed" : "by-hand";
       const where = `${merged.target} as ${merged.sha.slice(0, 7)}${merged.batch !== undefined ? ` in batch ${merged.batch}` : ""}`;
       // The comment carries the `merged` marker where the host reads it back (GitHub).
       await write.closeWork(item, inertText(`Merged on ${where}. Closing this item.`) + SIGNATURE, merged);
@@ -414,7 +414,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
 
     ...(write?.hierarchy ? { hierarchy: async (item: Ref) => (mine(item) ? write.hierarchy!() : null) } : {}),
     // The labels a triage may propose: the repository's list (GitHub), or every label the host's items have (meta branch).
-    ...(host.work?.labels || (write?.appendLog && write.editWork)
+    ...((host.work?.labels && !host.info.logOnly) || (write?.appendLog && write.editWork)
       ? {
         async repoLabels(item: Ref) {
           if (!mine(item)) return null;
