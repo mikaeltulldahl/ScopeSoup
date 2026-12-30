@@ -6,6 +6,7 @@ import type { Known } from "./known.ts";
 
 export const KNOWN_GITHUB: Known[] = [
   // The lane of a claim that ran out by this machine's clock is not worked out again until GitHub is read.
+  { rule: "A1", seed: 3, long: false, what: "as seed 4" },
   { rule: "A1", seed: 4, long: false, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 4, long: true, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 10, long: true, what: "as seed 4" },
