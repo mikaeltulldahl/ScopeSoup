@@ -111,13 +111,13 @@ test("switches pressed together are one row; upgrades, rewrites rejected and set
     ["settings", "mira", "Level 3 → 4; Models: triage Sonnet → Haiku"],
     ["settings", "mira", "Changed this machine's own settings: settings"],
     ["triage", "ines", "Rejected the triage's rewrite (round 2)"],
-    ["upgrade", "scopesoup", "Upgraded Scope Soup from 0.7.0 to 0.8.0"],
+    ["upgrade", "Scope Soup", "Upgraded Scope Soup from 0.7.0 to 0.8.0"],
     ["switch", "jonas", "Pressed Stop: every switch stopped and running sessions ended"],
-    ["switch", "main-guard", "Paused the implementors"],
+    ["switch", "Scope Soup", "Paused the implementors"],
     ["switch", "mira", "Resumed triage, the implementors and review"],
   ]);
-  assert.equal(rows.find((row) => row.who === "main-guard")!.agent, true);
-  assert.equal(rows.find((row) => row.who === "main-guard")!.detail, "via main-guard");
+  const guard = rows.find((row) => row.text === "Paused the implementors")!;
+  assert.deepEqual([guard.agent, guard.detail], [true, "via main-guard"]);
   assert.deepEqual(rows[2]!.items.map((each) => each.id), ["9"]);
   for (const each of events) assert.ok(ACTIVITY_EVENTS.includes(each.kind), each.kind);
 });
@@ -220,6 +220,19 @@ test("a leftover ref kept in Scope Soup's clone shows on its Item, with the sha"
   assert.deepEqual(rows.map((row) => [row.items[0]?.id, row.text, row.tone]), [["3", "Kept wip-3 at 3333333 in Scope Soup's clone: an agent left it, and it holds work found nowhere else", "bad"]]);
 });
 
+test("a rewrite's question row tells its questions from the links it proposes, so it does not contradict its session's row (#538)", () => {
+  const asks = ["Which datum?", "Which unit?", linkQuestion("1", "conflictsWith", "2", "Tide units"), linkQuestion("1", "conflictsWith", "3", "Tide weeks")];
+  const item = work(1, {
+    log: [
+      line(-20, SOUP, "question", { question: rewriteAsks(1, asks), rewrite: 1, asks }),
+      line(-19, SOUP, "session", { role: "triage", model: "sonnet", outcome: "succeeded", summary: "Ready, small. 2 questions for a person." }),
+    ],
+  });
+  const [session, question] = buildActivity(input({ works: [item] }), T0).rows;
+  assert.equal(session!.detail, "Ready, small. 2 questions for a person.");
+  assert.match(question!.text, /^The triage's rewrite \(round 1\) asks 2 questions and proposes 2 links: 1\. Which datum\? 2\. Which unit\? 3\. Triage proposes a link: 1 conflicts with 2 /);
+});
+
 test("a session on a plan shows its share of the windows, as an estimate, and the fold adds it up", () => {
   const item = work(70, { title: "Plan", log: [line(-90, SOUP, "session", { role: "implement", outcome: "succeeded", durationMs: 600_000, sessionId: "p1" }), line(-80, SOUP, "session", { role: "review", outcome: "succeeded", durationMs: 600_000, sessionId: "p2" })] });
   const uses = new Map([["p1", { kind: "windows" as const, five_hour: 0.04, seven_day: 0.006 }], ["p2", { kind: "windows" as const, five_hour: 0.02 }]]);
@@ -236,15 +249,29 @@ test("push rights GitHub would not give are a row with the reason (#482)", () =>
   assert.ok(ACTIVITY_EVENTS.includes("github.push_rights_refused"));
 });
 
-test("a rewrite's question row tells its questions from the links it proposes, so it does not contradict its session's row (#538)", () => {
-  const asks = ["Which datum?", "Which unit?", linkQuestion("1", "conflictsWith", "2", "Tide units"), linkQuestion("1", "conflictsWith", "3", "Tide weeks")];
-  const item = work(1, {
-    log: [
-      line(-20, SOUP, "question", { question: rewriteAsks(1, asks), rewrite: 1, asks }),
-      line(-19, SOUP, "session", { role: "triage", model: "sonnet", outcome: "succeeded", summary: "Ready, small. 2 questions for a person." }),
-    ],
-  });
-  const [session, question] = buildActivity(input({ works: [item] }), T0).rows;
-  assert.equal(session!.detail, "Ready, small. 2 questions for a person.");
-  assert.match(question!.text, /^The triage's rewrite \(round 1\) asks 2 questions and proposes 2 links: 1\. Which datum\? 2\. Which unit\? 3\. Triage proposes a link: 1 conflicts with 2 /);
+test("Scope Soup has one name in every row, and an agent's draft the name of its role (#519)", () => {
+  const works = [
+    work(1, { log: [line(-90, SOUP, "question", { question: "Which datum?" }), line(-80, SOUP, "session", { outcome: "succeeded" })] }),
+    work(2, { merged: { at: at(-70), sha: "1111111aaaa", target: "main" } }),
+    work(3, { log: [line(-60, SOUP, "created", { proposedBy: "demo:work:1", role: "triage", draft: "d" })] }),
+  ];
+  const events = [
+    event(-65, "orchestrator.merged", "orchestrator", { sha: "2222222bbbb" }, "demo:work:4"),
+    event(-60, "orchestrator.drafts_filed", "orchestrator", { drafts: ["demo:work:3"] }, "demo:work:1"),
+    event(-59, "orchestrator.drafts_filed", "orchestrator", { role: "reviewer", drafts: ["demo:work:5"] }, "demo:work:1"),
+    event(-58, "orchestrator.drafts_filed", "orchestrator", { drafts: ["demo:work:6"] }, "demo:work:1"),
+    event(-50, "control.implement_paused", "main-guard"),
+    event(-40, "scopesoup.upgraded", "scopesoup", { from: "0.7.0", to: "0.8.0" }),
+    event(-30, "media.expired", "scopesoup", { names: ["a.png"] }, "demo:work:1"),
+  ];
+  const rows = buildActivity(input({ works, events }), T0).rows;
+  assert.equal(rows.length, 11);
+  assert.deepEqual([...new Set(rows.map((row) => row.who))].sort(), ["Scope Soup", "reviewer", "triage"]);
+  // None of them is among the people in the filter.
+  assert.deepEqual(rows.filter((row) => !row.agent), []);
+});
+
+test("an Item started over says so, not the log's own field name (#519)", () => {
+  const item = work(1, { log: [line(-20, MIRA, "edited", { changed: ["work"], restart: "todo", via: "Put back in To do", after: 2 }), line(-10, MIRA, "edited", { changed: ["work"], restart: "triage", via: "Triage", after: 2 })] });
+  assert.deepEqual(buildActivity(input({ works: [item] }), T0).rows.map((row) => row.text), ["Started the Item over at triage: the work so far is dropped", "Started the Item over: the work so far is dropped"]);
 });
