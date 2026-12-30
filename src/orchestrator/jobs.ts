@@ -419,6 +419,10 @@ export interface Job {
   reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
+  /** The pushed branch's head whose commits the last review's start could not merge in (#619): a person says what becomes of them. */
+  apart?: string;
+  /** The hand-over's question is about those commits: an answer has the implementor merge them in (`releaseIn`). */
+  apartAsked?: true;
   /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
   movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
@@ -966,6 +970,7 @@ export function release(job: Job, then: "step" | "hand-over" = "step"): void {
  */
 export function nextStep(job: Job, step: JobStep, notBefore?: string, told: { merge?: true; shouldRound?: true } = {}): void {
   const at = waitingStep(job.at, "nextStep");
+  delete job.apartAsked;
   job.at = stepCase(step, waitingRun(at.run.writing, notBefore), at, told);
 }
 
@@ -991,6 +996,7 @@ export function toTriage(job: Job, recheck?: Recheck): void {
 export function toReview(job: Job, owe: boolean): void {
   const at = job.at;
   if (at.kind === "merged") impossible("toReview", at);
+  delete job.apartAsked;
   if (isStepCase(at) && at.run.is === "running") {
     const writing = at.run.writing;
     job.at = { kind: "review", run: { is: "running", session: at.run.session, ...(owe ? { owes: "hand-over" as const } : {}), ...(writing ? { writing } : {}) } };
@@ -1329,9 +1335,10 @@ export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on")
   return parkedOf(job)?.retry === "hand-over" || then === "start-over" || !resumesStep(job) ? "push" : undefined;
 }
 
-/** Whether an answer to the parked job goes on with an implement step on this machine: it resumes the step, or answers a person's review. */
+/** Whether an answer to the parked job goes on with an implement step on this machine: it resumes the step, or answers a person's review or the question about pushed commits (#619). */
 function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
   const parked = parkedOf(job);
+  if (then === "go-on" && parked?.retry === "hand-over" && job.apartAsked) return true;
   return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
 }
 
@@ -1352,11 +1359,16 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
   const resumes = then === "go-on" && resumesStep(job);
   if (was.as === "needs-review" && then === "go-on" && job.at.kind === "parked") personReviewed(job, answer);
   else if (was.retry === "hand-over" && !job.pick && reviewMove(answer) === "in-review") pickReview(job, actor);
-  else if (was.retry === "hand-over") {
+  else if (was.retry === "hand-over" && job.apartAsked && reviewMove(answer) !== "merge-queue") {
+    release(job);
+    job.failures = 0;
+    nextStep(job, "implement");
+    job.resumeWith = KEEP_PUSHED;
+  } else if (was.retry === "hand-over") {
     // The work is done: keep it, and let the next tick repeat only the hand-over (which looks at whether it was reviewed).
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
-    if (!job.pick) pick(job, actor, "hand-over");
+    if (!job.pick) pick(job, actor, job.apartAsked ? "merge-queue" : "hand-over");
   } else if (resumes) {
     // The step that asked runs again, as a new attempt of the same round. Answered within its hold, the agent's own session goes on
     // with the answer (#5).
@@ -1365,8 +1377,12 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     job.answerArrived = was.at;
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
+  delete job.apartAsked;
   return was;
 }
+
+/** What the implementor is told when a person answered that commits pushed to the branch are to be kept (#619). */
+export const KEEP_PUSHED = "The reviewer approved the change, but the pushed branch has commits that this branch lacks, and a person wants them kept. Merge the remote's branch into this one, resolve the conflicts so both sides keep what they meant, and commit; the merged change is reviewed again.";
 
 /** What the implementor is told when a person approved a revision whose branch conflicts with what another machine pushed on it (#490). */
 export const PERSON_APPROVED_CONFLICTS = "A person approved the change, but another machine pushed work on this branch that conflicts with it, so it cannot go to the merge queue as it is. Merge the remote's branch into it, resolve the conflicts so both sides keep what they meant, and commit; the merged change is reviewed again.";

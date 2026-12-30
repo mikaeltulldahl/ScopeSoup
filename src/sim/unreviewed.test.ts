@@ -1,6 +1,7 @@
 // Only a revision the reviewer approved goes to the merge queue, whatever asked for its hand-over (#591): played by hand on whole
 // machines (`multi.ts`), with the real tick and server, a person's answers and picks going through the server.
 
+import { MOVE_ANSWERS } from "../core/personReview.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MultiWorld } from "./multi.ts";
@@ -213,16 +214,50 @@ it("a commit another machine pushes while the reviewer works is reviewed too (#6
   await reviewedFirst(p, p.a);
 });
 
-it("a pushed branch that cannot be merged in here does not have the same revision reviewed again and again (#612)", async () => {
+/** Level 4: the reviewer approved the change, and the pushed branch has commits that could not be merged in when the review started. */
+async function apart(): Promise<Play> {
   const p = await play(4);
   await p.end(p.a, READY);
   const { git } = p.a.world;
-  // Pushed before the review, and never merged in: the worktree has an edit that is not committed.
   p.commit(p.a);
   git.remoteBranches.set(BRANCH, git.commit([git.main], ["src/b.ts"], "elsewhere", "person"));
-  for (const tree of git.worktrees.values()) if (tree.branch === BRANCH) tree.dirty.push("src/a.ts");
+  git.conflicting.add(BRANCH);
   await p.end(p.a, BUILT);
   await p.end(p.a, APPROVED);
-  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review"]);
-  assert.equal(p.queued(p.a), p.head(p.a));
+  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review"], "the same revision is not reviewed again and again (#612)");
+  assert.equal(p.queued(p.a), undefined);
+  const { at } = p.a.world.jobs()[p.a.world.key(ID)]!;
+  assert.match(at.kind === "parked" ? at.parked.reason : "", /has commits that this branch lacks.*so the merge would leave them out/);
+  return p;
+}
+
+it("pushed commits that could not be merged in are not left out of the merge without a word: an answer has them merged in and reviewed (#619)", async () => {
+  const p = await apart();
+  const { git } = p.a.world;
+  // The conflicting push does not hold the answer back: the implementor merges them in.
+  await p.answer(p.a, "Keep both.");
+  await p.look(p.a);
+  await p.look(p.a);
+  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review", "implement"]);
+  assert.match(p.a.world.runner.requests.at(-1)?.message ?? "", /Merge the remote's branch into this one/);
+  git.branches.set(BRANCH, git.commit([p.head(p.a)!, git.remoteBranches.get(BRANCH)!], [], "both", "agent"));
+  await p.end(p.a, BUILT);
+  await reviewedFirst(p, p.a);
+  assert.equal(git.contains(git.remoteBranches.get(BRANCH)!, p.head(p.a)!), true);
 });
+
+for (const on of ["a", "b"] as const) {
+  it(`a person may leave them out: a Merge queue pick on laptop-${on} queues the approved revision (#619)`, async () => {
+    const p = await apart();
+    const approved = p.head(p.a);
+    if (on === "a") await p.move(p.a, "merge-queue");
+    else {
+      // The Item's page there sends the pick as the question's answer.
+      await p.look(p.b);
+      await p.answer(p.b, MOVE_ANSWERS["merge-queue"]);
+    }
+    for (let n = 0; n < 3; n++) await p.look(p.a);
+    assert.deepEqual(p.roles(p.a), ["triage", "implement", "review"]);
+    assert.equal(p.queued(p.a), approved);
+  });
+}

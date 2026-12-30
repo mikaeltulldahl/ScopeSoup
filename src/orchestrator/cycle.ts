@@ -37,7 +37,7 @@ import { mergeQueueOn, switchState } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
 import { personReviewWhy, reviewQuestion } from "../core/personReview.ts";
 import { closeMerged } from "./mergedClose.ts";
-import { itemRepository } from "./workspaces.ts";
+import { type ClonesRefused, itemRepository } from "./workspaces.ts";
 import { setupFailedText } from "./setup.ts";
 import { triagedNow, triagedText } from "./recheck.ts";
 import type { PendingOverturn } from "./overturns.ts";
@@ -916,6 +916,18 @@ function parkByStep(ctx: Context, job: Job, as: "needs-decision" | "escalated", 
 }
 
 /**
+ * Parks the item for something outside the change (a setup, a restart, a branch not free): the answer runs the same step again. A review
+ * is parked at its hand-over, which sends a change with no approval to review (#591), so the work is not triaged and built again.
+ */
+export function parkToRepeat(ctx: Context, job: Job, reason: string): Promise<void> {
+  if (stepAt(job) !== "review") return parkByStep(ctx, job, "escalated", reason);
+  // With no approval left, the review does not wait for a paused merge queue either.
+  delete job.review;
+  delete job.reviewedHead;
+  return park(ctx, job, { as: "escalated", retry: "hand-over" }, reason);
+}
+
+/**
  * A question about a decision a person already answered, on an item whose text has not changed since (triage rewords its
  * questions, so the match is on the options or the subject, not the exact text). The recorded answer is taken as the reply,
  * the reuse is recorded as an event, and a person is not asked again. The answer already goes to every session in its prompt.
@@ -1110,6 +1122,7 @@ export async function afterBuild(ctx: Context, job: Job, item: WorkItem | null):
 async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?: string): Promise<void> {
   // This is the hand-over that was owed, if one was: whatever happens now, it is not owed any more unless said again below.
   handOverTaken(job);
+  delete job.apartAsked;
   if (ctx.config.level < 4) return sessionMerged(ctx, job, item, askedBy);
   if (await reviewedOnMain(ctx, job)) return;
   // A person's Merge queue pick was checked against the job as it was then: only the revision the reviewer approved goes to the
@@ -1129,7 +1142,15 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   }
   const { runner } = ctx.deps;
   const empty = await emptyBranch(ctx, job);
-  if (empty) return backToImplement(ctx, job, empty);
+  if (empty) {
+    const held = await workNotMoved(ctx, job);
+    if (held && "wait" in held) {
+      oweHandOver(job);
+      return ctx.say("orchestrator.remote_wait", `The hand-over of ${job.item.id} waits: ${held.wait}.`, refKey(job.item));
+    }
+    if (held) return parkToRepeat(ctx, job, held.ask);
+    return backToImplement(ctx, job, empty);
+  }
   let paths: string[];
   try {
     paths = await runner.changedPaths(job.branch);
@@ -1163,6 +1184,16 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     delete job.personApproved;
     const goes = why.length > 0 ? `A person reviews ${job.branch} before the merge queue` : `Only the revision the reviewer approved goes to the merge queue`;
     return next(ctx, job, "review", `${goes}, but ${unapproved}. Next: review.`);
+  }
+  // Commits pushed to the branch that it lacks here would be left out of the merge without a word (#619): newer ones are brought in by the
+  // next review's start, and for those it could not merge in a person is asked. Their Merge queue pick or Approve leaves them out.
+  const pushed = job.personApproved === now ? null : await pushedAhead(ctx, job);
+  if (changedSince(ctx, job)) return;
+  if (pushed?.since) return next(ctx, job, "review", `${ctx.config.remote}/${job.branch} has commits, up to ${pushed.head.slice(0, 7)}, that no reviewer has seen. Next: review.`);
+  if (pushed) {
+    const theirs = `${ctx.config.remote}/${job.branch}`;
+    job.apartAsked = true;
+    return park(ctx, job, { as: "escalated", retry: "hand-over" }, `The reviewer approved ${job.branch} at ${now.slice(0, 7)}, but ${theirs} (at ${pushed.head.slice(0, 7)}) has commits that this branch lacks. They were not merged in when the review started (most likely they conflict, or ${ctx.config.remote} could not be read then), so the merge would leave them out. Answer here to keep them: the implementor merges them in, and the result is reviewed again. To leave them out, pick Merge queue.`);
   }
   if (why.length > 0 && (job.personApproved === undefined || job.personApproved !== job.reviewedHead)) {
     const at = job.reviewedHead ? ` at ${job.reviewedHead.slice(0, 7)}` : "";
@@ -1573,16 +1604,16 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
 }
 
 /**
- * The head of the pushed branch when commits came to it since the review started that the branch here lacks. Those there before could not be
- * merged in at its start, and the reviewer was told so (#282). A remote that cannot be read holds nothing back: only
- * what was reviewed is merged.
+ * The head of the pushed branch when it has commits the branch here lacks, and whether they came `since` the review started (since the
+ * last review, without a session). Those there before could not be merged in at its start (#282). A remote that cannot be read holds nothing
+ * back: only what was reviewed is merged.
  */
-async function pushedSince(ctx: Context, job: Job, session: Session): Promise<string | null> {
+async function pushedAhead(ctx: Context, job: Job, session?: Session): Promise<{ head: string; since: boolean } | null> {
   try {
     const { runner } = ctx.deps;
     const there = (await runner.pushedHead?.(job.branch)) ?? null;
-    if (there === null || there === session.pushedAtStart) return null;
-    return (await runner.contains(job.branch, there, await runner.head(job.branch))) === true ? null : there;
+    if (there === null || (await runner.contains(job.branch, there, await runner.head(job.branch))) === true) return null;
+    return { head: there, since: there !== (session ? session.pushedAtStart : job.apart) };
   } catch {
     return null;
   }
@@ -1600,9 +1631,7 @@ async function reviewAgain(ctx: Context, job: Job, session: Session, pushed?: st
   const max = persistenceLimits(ctx.config.settings.persistence.value).maxAttempts;
   if (times > max) {
     delete job.movedInReview;
-    // The answer repeats the hand-over, which sends a change with no approval to review (#591), not back to triage.
-    delete job.reviewedHead;
-    return park(ctx, job, { as: "escalated", retry: "hand-over" }, `Commits came to ${job.branch} during ${plural(times, "review")} in a row, and it was reviewed again ${plural(max, "time")}, the limit. Last: ${what}. See who commits there (the reviewer is told to change nothing), and answer here to have it reviewed again.`);
+    return parkToRepeat(ctx, job, `Commits came to ${job.branch} during ${plural(times, "review")} in a row, and it was reviewed again ${plural(max, "time")}, the limit. Last: ${what}. See who commits there (the reviewer is told to change nothing), and answer here to have it reviewed again.`);
   }
   job.movedInReview = times;
   return next(ctx, job, "review", `A commit came during the review: ${what}. Next: review of the branch as it is now.`);
@@ -1776,7 +1805,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       delete job.orphanRestarts;
       const reason = `The ${stepAt(job)} session was left by an earlier run of Scope Soup ${max} times in a row (${session.endReason ?? "no reason recorded"}): Scope Soup may be stopping while it runs. Answer here to start it again.`;
       ctx.commit("orchestrator.restart_limit", reason, key, { step: stepAt(job), restarts: max });
-      await park(ctx, job, "escalated", reason);
+      await parkToRepeat(ctx, job, reason);
       return;
     }
     wait(job, later(ctx.at, CONTINUE_MS), session.agentSessionId);
@@ -1787,8 +1816,8 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   // The setup failed, so no agent ran: the Item parked for a person with the setup's reason, not counted against the step.
   // The reason goes to the host (a comment, the item's log), so it never carries the setup's output (`setupHostText`).
   if (session.setupFailed) {
-    await park(
-      ctx, job, "escalated",
+    await parkToRepeat(
+      ctx, job,
       `${setupHostText(ctx, session)} This is the project's setup, not the agent's work, and it is not counted as a failed attempt. Fix the setup (setupCommand on the Settings page, or the setup script it runs) and answer here to try again.`,
     );
     return;
@@ -1988,9 +2017,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       if (overturnsBack(ctx, job)) return;
       if (outrun) return reviewAgain(ctx, job, session);
       // Commits another machine or a person pushed meanwhile: the next review's start brings them here, and that reviewer reads them.
-      const pushed = nothing ? null : await pushedSince(ctx, job, session);
+      const pushed = nothing ? null : await pushedAhead(ctx, job, session);
       if (changedSince(ctx, job)) return;
-      if (pushed !== null) return reviewAgain(ctx, job, session, pushed);
+      if (pushed?.since) return reviewAgain(ctx, job, session, pushed.head);
+      // Another review would start on the same revision: the hand-over asks a person what becomes of them (#619).
+      if (pushed) job.apart = pushed.head;
+      else delete job.apart;
       delete job.movedInReview;
       // The `should` findings go back to the implementor once ("fix"), or become one draft and the merge goes on.
       const should = answer.findings.filter((finding) => finding.severity === "should" && finding.text.trim());
@@ -2784,6 +2816,43 @@ export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<
     ctx.commit("orchestrator.work_elsewhere", `${job.item.id} waits: ${what} is on another machine and not pushed yet, and nobody is asked. It goes on once that revision is on ${ctx.config.remote}, or a person moves it to To do to start over.`, key);
   }
   return `${what} is on another machine and not pushed yet`;
+}
+
+/**
+ * A review finds no work on the branch here: whether the work is on the remote all the same, and the branch here could not be moved to it
+ * (`fetchWork`): it is checked out, in a worktree left behind or by a person (#618). `ask` says so to a person; `wait` when the remote
+ * cannot be read now. Null when the work is not there, or on main already.
+ */
+export async function workNotMoved(ctx: Context, job: Job): Promise<{ ask: string } | { wait: string } | null> {
+  const { runner, actions } = ctx.deps;
+  const head = job.head;
+  if (!actions.claims || !runner.fetchWork || head === undefined) return null;
+  const { remote, mainBranch, machineName } = ctx.config;
+  try {
+    if ((await runner.fetchWork(job.branch, head, false)) !== "remote") return null;
+  } catch (error) {
+    if (error instanceof RemoteUnread) return { wait: errorText(error) };
+    throw error;
+  }
+  try {
+    if ((await runner.contains(job.branch, head, (await runner.fetchMain(job.branch)).main)) === true) return null;
+  } catch {
+    // Main cannot be read: the work is on the remote all the same.
+  }
+  return { ask: `The review of ${job.branch} cannot start on ${machineName}: its work (revision ${head.slice(0, 7)}) is on ${remote}, but the branch on this machine has none of it and could not be moved to it, most likely because it is checked out in a worktree or a clone. Nothing is lost. Free it there (git worktree list shows where it is; git switch --detach in that folder), then answer here to have the work reviewed.` };
+}
+
+/**
+ * The Item's work is on the remote and no clone of the pool can be taken for it until a person cleans one up (#618). What stands in the
+ * way of each is said in the log here; the question, which goes to the host, names only the clones. The answer repeats what waited: a
+ * review, or an owed hand-over, whose approval stays.
+ */
+export function parkClones(ctx: Context, job: Job, refused: ClonesRefused): Promise<void> {
+  ctx.say("orchestrator.workspace_wait", `${job.item.id} waits for a person: ${refused.message}.`, refKey(job.item));
+  const reason = `The work of ${job.item.id} (revision ${(job.head ?? "").slice(0, 7)}) is on ${ctx.config.remote}, but no clone of the pool on ${ctx.config.machineName} can be taken to go on with it: ${refused.clones.join(", ")}. Each has something that is not Scope Soup's, and it is left as it is; the event log there says what (git status in the clone shows uncommitted changes and leftover files). Clean up one of them, then answer here to go on.`;
+  if (job.at.kind !== "hand-over") return parkToRepeat(ctx, job, reason);
+  handOverTaken(job);
+  return park(ctx, job, { as: "escalated", retry: "hand-over" }, reason);
 }
 
 /** A person said "try again" after a failed hand-over: repeat it without a session, if the branch is still there. */

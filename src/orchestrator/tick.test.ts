@@ -1,5 +1,6 @@
 // The tick against an in-memory store and a fake runner. No process is started, no clock is read.
 
+import { ClonesRefused } from "./workspaces.ts";
 import { roleKey } from "./reviewers.ts";
 import { DEFAULT_BUDGETS, memoryMachine } from "./machineStore.ts";
 import type { MachineStore } from "./machineStore.ts";
@@ -986,6 +987,8 @@ for (const [level, byRoles] of [[4, false], [4, true], [3, false]] as const) {
     }
     assert.match(parkedOf(w.job("1"))?.reason ?? "", /during 4 reviews in a row/);
     const before = roles(w).length;
+    // The review does not wait for the merge queue.
+    if (level === 4) w.store.setValue(KEYS.mergeQueue, "paused");
     assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "It has stopped."));
     for (let n = 0; n < 3; n++) {
       w.clock.ms += 5000;
@@ -994,6 +997,33 @@ for (const [level, byRoles] of [[4, false], [4, true], [3, false]] as const) {
     assert.deepEqual(roles(w).slice(before), ["review"]);
     assert.equal(w.job("1")?.queued, undefined);
   });
+}
+
+for (const [why, extra, times] of [["left by restarts", { orphaned: true }, 3], ["whose setup failed", { setupFailed: true, setupOutcome: "exit 1" }, 1]] as const) {
+  for (const at of ["review", "implement"] as const) {
+    test(`an answer after a session ${why} runs the same step again, not the triage: ${at}`, async () => {
+      const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+      w.queue = fakeQueue();
+      w.store.addUsageSample(usage(0.1, 0.1));
+      await w.run();
+      await step(w, "1", "succeeded", TRIAGE_OK);
+      if (at === "review") await step(w, "1", "succeeded", IMPLEMENT_OK);
+      assert.equal(roles(w).at(-1), at);
+      for (let n = 0; n < times && !parkedOf(w.job("1")); n++) {
+        await step(w, "1", "failed", undefined, { endReason: "It ended.", ...extra });
+        w.clock.ms += 1000;
+        await w.run();
+      }
+      assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+      const before = roles(w).length;
+      assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "Try again."));
+      for (let n = 0; n < 3; n++) {
+        w.clock.ms += 5000;
+        await w.run();
+      }
+      assert.deepEqual(roles(w).slice(before), [at]);
+    });
+  }
 }
 
 test("a level change is an event, and a change built after the level went below 3 goes to the session-merge check without review", async () => {
@@ -8937,6 +8967,45 @@ test("a hand-over whose branch here is at a newer main, and cannot be moved to t
   assert.ok(!w.calls.some((call) => call.startsWith("appendLog 1 revision")), w.calls.join("\n"));
   assert.equal(w.job("1")?.head, HEAD);
 });
+
+for (const at of ["review", "hand-over"] as const) {
+  test(`no clone of the pool can be taken for work on the remote: a person is told what to clean at the ${at}, and an answer goes on with it (#618)`, async () => {
+    const w = world(config({ level: 4, ...MERGES, workspaces: { kind: "pool", paths: ["/srv/clones/a"] } }), [item("1", { log: [
+      { at: atB(1), by: LAPTOP_B, kind: "session", fields: { role: "triage", outcome: "succeeded", next: "implement" } },
+      { at: atB(2), by: LAPTOP_B, kind: "revision", fields: { sha: HEAD, branch: "scopesoup/1" } },
+      { at: atB(3), by: LAPTOP_B, kind: "session", fields: { role: "implement", outcome: "succeeded" } },
+    ] })]);
+    w.queue = fakeQueue();
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.store.addUsageSample(usage(0.1, 0.1));
+    w.runner.fetchWork = async () => "remote";
+    let clean = false;
+    w.runner.takeWorkspace = async () => {
+      if (clean) return null;
+      throw new ClonesRefused("no clone of the pool is free (left.txt)", ["/srv/clones/a"]);
+    };
+    const key = refKey(ref("1"));
+    saveJobs(w.store, { [key]: {
+      item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: atB(1), head: HEAD,
+      at: at === "review" ? { kind: "review", run: { is: "waiting" } } : { kind: "hand-over", step: "review" },
+    } });
+    for (let n = 0; n < 3; n++) {
+      await w.run();
+      w.clock.ms += 5000;
+    }
+    assert.deepEqual(roles(w), []);
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /\(revision 3333333\) is on origin, but no clone .* can be taken .*: \/srv\/clones\/a\./);
+    assert.ok(!w.hostWrites.join("\n").includes("left.txt"), "what is in the clone stays here");
+    clean = true;
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "Clean."));
+    for (let n = 0; n < 3; n++) {
+      w.clock.ms += 5000;
+      await w.run();
+    }
+    assert.deepEqual(roles(w), ["review"]);
+  });
+}
 
 test("a change with a person whose branch here is at a newer main is no person's merge; main holding the logged revision is (#354)", async () => {
   // The log named HEAD, which left main at MAIN_START; the branch here was made at a newer main (MAIN_MERGED), which main contains.
