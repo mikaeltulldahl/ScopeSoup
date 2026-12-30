@@ -2325,7 +2325,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           subject, id: shown.id, who: by().who, machine: writer.machine, write: writer.write, now: () => now().getTime(),
           read: async () => {
             const read = await writer.read!(subject);
-            if (read) storeRead(store, read, now().toISOString(), writer.write.appendLog !== undefined);
+            if (read) storeRead(store, read, now().toISOString());
             return read;
           },
           over: (read, last) => {
@@ -2493,7 +2493,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     /** The Item as the host has it now, into the store as well, where the check and the links are planned. */
     const read = async (ref: Ref): Promise<WorkItem | null> => {
       const item = writer.read ? await writer.read(ref) : store.get<WorkItem>(ref);
-      if (item && writer.read) storeRead(store, item, at(), writer.write.appendLog !== undefined);
+      if (item && writer.read) storeRead(store, item, at());
       return item;
     };
     const refOf = (name: string): Ref => opRef({ subject, done: plan.done ?? [] }, ops, name);

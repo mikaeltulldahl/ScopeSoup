@@ -85,7 +85,7 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     movedTo ? { reason: `${ref.id} was moved to ${movedTo} on ${hostId}; it leaves the board.`, movedTo } : message ? { reason: message } : undefined;
   /** False when what the store has is newer (`storeRead`). */
   const put = (object: { ref: Ref }, at: string): boolean => {
-    if (object.ref.kind === "work") return storeRead(store, object as WorkItem, at, host.info.machine !== undefined);
+    if (object.ref.kind === "work") return storeRead(store, object as WorkItem, at);
     store.put(object, ACTOR, at);
     return true;
   };

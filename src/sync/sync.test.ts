@@ -10,6 +10,7 @@ import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { createSync } from "./sync.ts";
+import { storeRead } from "./storeRead.ts";
 import { cursorKey, lastOkKey, runnersKey, syncHost } from "./syncHost.ts";
 
 const ref = (kind: Ref["kind"], id: string): Ref => ({ host: "fake", kind, id });
@@ -472,4 +473,43 @@ test("GitHub: an issue whose time went back for good is stored again some second
     await read();
     assert.equal(stored().title, "Another issue", by);
   }
+});
+
+test("GitHub: after the project's repository changed, a full pass brings the new one's older issue of the same number (#543)", async () => {
+  const { fake, store, one, stored } = await onGitHub();
+  const other = fakeIssues("harbour/lights", [1]);
+  Object.assign(other.issues.get("1")!, { title: "Another repository's issue", updated_at: "2026-11-01T09:00:00Z" });
+  assert.ok(Date.parse(stored().updatedAt) > Date.parse("2026-11-01T09:00:00Z"));
+  const host = createGitHubHost({ token: "t", repo: "harbour/lights", apiUrl: ISSUES_API, fetchImpl: other.fetch, conventions: true, now: () => Date.parse(fake.clock) });
+  const at = new Date(Date.parse(fake.clock) + 60_000).toISOString();
+  await syncHost(store, host, { full: true, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => at);
+  assert.equal(store.get<WorkItem>(one)?.title, "Another repository's issue");
+});
+
+test("an older read of an Item with a log on GitHub is refused too, and one of a meta branch Item is not (#543)", () => {
+  for (const [host, refused] of [["github", true], ["jira", true], ["meta", false]] as const) {
+    const store = openStore(":memory:");
+    const item = (updatedAt: string): WorkItem => ({ ref: { host, kind: "work", id: "1" }, title: updatedAt, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt, log: [] });
+    storeRead(store, item("2026-11-22T09:00:05Z"), "2026-11-22T09:00:06Z");
+    assert.equal(storeRead(store, item("2026-11-22T09:00:01Z"), "2026-11-22T09:00:07Z"), !refused, host);
+    assert.equal(storeRead(store, item("2026-11-22T09:00:01Z"), "2026-11-22T09:00:16Z"), true, host);
+  }
+});
+
+test("GitHub: comments from an old copy beside a fresh issue do not keep the open question out of the store until the next full pass (#543)", async () => {
+  const { fake, host, store, one, sync, stored } = await onGitHub();
+  const open = (): string[] => (stored().openQuestions ?? []).map((each) => each.question);
+  assert.deepEqual(open(), ["Metric?"]);
+  // A direct read: the issue is fresh, its comments come from a copy from before the question was posted.
+  const before = structuredClone(fake.state());
+  before.comments.set("1", []);
+  const real = fake.fetch;
+  fake.fetch = (url, init) => {
+    if (url.includes("/issues/1/comments")) fake.behind = structuredClone(before);
+    return real(url, init);
+  };
+  store.put((await host.work.getWork(one))!, "sync", fake.clock);
+  fake.fetch = real;
+  for (let n = 0; n < 3; n++) await sync();
+  assert.deepEqual(open(), ["Metric?"]);
 });
