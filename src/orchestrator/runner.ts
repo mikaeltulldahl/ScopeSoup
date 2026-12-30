@@ -710,7 +710,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       // In the pool, the clone that has the branch, or any clone to reach the remote from: no clone holding it is no error.
       const repo = branchRepo(config, branch) ?? poolRepos(config)[0] ?? null;
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-      else await deleteBranch(git, config.repoPath, branch);
+      else await deleteBranch(git, config.repoPath, branch, config.workspacesDir);
       // The work branch pushed while the Item waited for a person (#271) goes with it.
       if (repo !== null && !only?.localOnly) await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
     },
@@ -742,6 +742,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (await unpushedCommits(git, repo, config.mainBranch, config.remote, branch, strict)) return true;
       const path = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
       return path !== null && existsSync(path) && (await hasUncommitted(git, path));
+    },
+
+    async pushedHead(branch) {
+      const config = deps.config();
+      const repo = await repoWithBranch(config, branch);
+      if (repo === null || (await git(["remote", "get-url", config.remote], repo)).code !== 0) return null;
+      const there = await remoteBranch(git, repo, config.remote, branch);
+      return there === null ? null : (await git(["rev-parse", "--verify", "--quiet", `${there}^{commit}`], repo)).stdout.trim() || null;
     },
 
     async clearBranches(closed) {
@@ -805,7 +813,7 @@ export function createRunner(deps: RunnerDeps): Runner {
             continue;
           }
           if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch);
+          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch, config.workspacesDir);
           // With a lease on the head that was judged: one another machine pushed since is not deleted.
           if (there !== undefined) await deleteRemoteBranch(git, repos[0]!, config.remote, branch, true, there);
           deleted.push(branch);

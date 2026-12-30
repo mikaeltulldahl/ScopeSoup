@@ -251,6 +251,17 @@ test("unsafe fields are refused, at the top and inside the safe ones", async () 
   assert.equal(texts(file), before);
 });
 
+test("a budget as a field of its own is refused with where it is set: the Usage page, not the configuration (#537)", async () => {
+  const file = setup();
+  const before = texts(file);
+  for (const key of ["budgetFiveHour", "budgetSevenDay"]) {
+    const result = await edit(file, { [key]: 1 });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.deepEqual(result.errors, [`${key} cannot be changed here, and is not in the configuration: set it for the whole machine with its marker on the Usage page.`]);
+  }
+  assert.equal(texts(file), before);
+});
+
 test("prototype names are refused, top level and nested, and the file is unchanged", async () => {
   const file = setup();
   const before = texts(file);
@@ -401,7 +412,7 @@ test("readConfigView proposes level 4's missing needs, and reads no git for them
   assert.deepEqual([view.mergeQueue?.checkCommand, view.mergeQueue?.checkCommandFrom, view.mergeQueue?.remoteUrl], [null, "the project has no package.json to propose one from", "git@example.invalid:demo.git"]);
   const ready = viewOf(setup({ remoteUrl: "git@example.invalid:demo.git" }), { ...found, mergeQueue });
   // The check question is still shown (with the file's command), but git is not read for a URL the file has.
-  assert.equal(ready.present && ready.mergeQueue?.checkCommandFrom, "the configuration file");
+  assert.equal(ready.present && ready.mergeQueue?.checkCommandFrom, "the project's shared settings");
   assert.equal(reads, 1);
 });
 

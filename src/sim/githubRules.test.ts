@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { GITHUB_RULES } from "./githubRules.ts";
+import type { MultiAction, MultiOptions } from "./multi.ts";
+import { playMulti } from "./multi.ts";
 import type { RunOptions } from "./play.ts";
 import { play } from "./play.ts";
 import type { Action } from "./world.ts";
@@ -16,7 +18,31 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
 
+/** As `holdsOn`, for a run of several machines on one GitHub (`multi.ts`): a rule of either list holds on it. The seed says the machines' clocks. */
+async function holdsOnMachines(id: string, seed: number, options: MultiOptions, actions: MultiAction[]): Promise<void> {
+  const result = await playMulti(seed, options, undefined, actions, id);
+  assert.deepEqual(result.failures.map((f) => f.message), []);
+}
+
 describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
+  // The hold for a quick answer ended, and the session that asked was resumed to wrap up beside the person.
+  for (const rule of ["A4", "B6"]) {
+    test(`${rule}: seed 6115, shrunk: a question nobody answered in time does not resume its implementor on an Item a person took`, async () => {
+      await holdsOn(rule, { items: 5, level: 3, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+        { kind: "tick" },
+        { kind: "end", item: "1001", v: 980827 },
+        { kind: "tick" },
+        { kind: "clock", ms: 60000 },
+        { kind: "tick" },
+        { kind: "claim", item: "1001" },
+        { kind: "end", item: "1001", v: 590011 },
+        { kind: "tick" },
+        { kind: "clock", ms: 10800000 },
+        { kind: "tick" },
+      ]);
+    });
+  }
+
   test("G2: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
     await holdsOn("G2", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
       { kind: "tick" },
@@ -679,6 +705,36 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
+    ]);
+  });
+
+  test("A1: two machines: a blocked Item another machine has claimed is In progress on this board (#543)", async () => {
+    await holdsOnMachines("A1", 1, { machines: 2, items: 2, level: 4, slots: 1, steps: 80, profile: "calm", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1001", v: 3 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 1000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "link", v: 1 } },
+      { m: 1, kind: "fetch" },
+    ]);
+  });
+
+  test("P1: seed 1, two machines, shrunk: a fetch ends when the poll that carrying out a pick asked for has ended", async () => {
+    await holdsOnMachines("P1", 1, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "calm", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1001", v: 886587 },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1004", v: 919817 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1005", v: 214029 },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1005", v: 964951 },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 15681 } },
+      { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 0 } },
     ]);
   });
 });

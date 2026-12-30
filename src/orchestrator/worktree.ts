@@ -1,8 +1,9 @@
 // Git worktrees for sessions. Scope Soup makes and removes them itself; the agent never does.
 
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { PathRefused } from "./paths.ts";
+import { within } from "../config/validate.ts";
+import { PathRefused, realish, samePath } from "./paths.ts";
 import type { Git } from "./process.ts";
 
 export interface WorktreeSpec {
@@ -434,30 +435,60 @@ export async function ensureWorktree(git: Git, spec: WorktreeSpec): Promise<void
   if (exists) await catchUpBranch(git, spec.path, spec.remote, spec.branch, undefined, false);
 }
 
-/** Removes the worktree and keeps the branch. Uncommitted work in it is lost. */
-export async function removeWorktree(git: Git, repoPath: string, path: string): Promise<void> {
+/** The repository's worktrees as git lists them, the main clone first, each with the ref it has checked out. */
+async function listWorktrees(git: Git, repoPath: string): Promise<{ path: string; ref: string | null }[]> {
+  const listed = await git(["worktree", "list", "--porcelain"], repoPath);
+  if (listed.code !== 0) throw new Error(`git worktree list failed in ${repoPath}: ${listed.stderr.trim()}`);
+  const trees: { path: string; ref: string | null }[] = [];
+  for (const line of listed.stdout.split("\n")) {
+    if (line.startsWith("worktree ")) trees.push({ path: line.slice("worktree ".length).trim(), ref: null });
+    else if (line.startsWith("branch ") && trees.length > 0) trees[trees.length - 1]!.ref = line.slice("branch ".length).trim();
+  }
+  return trees;
+}
+
+/**
+ * Why the folder may not be deleted, or null when it is known to be a worktree of Scope Soup's (#568): it neither is nor holds the main
+ * clone (git's first entry, and `repoPath`: for a submodule git names another folder), it lies inside the workspaces folder, and it is
+ * no clone of its own. Compared by the folders' real paths: a mapped drive, a link or a short name spells one folder in several ways.
+ */
+function notOwnWorktree(path: string, main: string | undefined, repoPath: string, workspacesDir: string): string | null {
+  const real = realish(path);
+  for (const clone of main === undefined ? [repoPath] : [main, repoPath]) if (within(real, realish(clone))) return `it is, or holds, the main clone ${clone}`;
+  if (samePath(path, workspacesDir) || !within(realish(workspacesDir), real)) return `it is not inside Scope Soup's workspaces folder ${workspacesDir}`;
+  if (statSync(join(path, ".git"), { throwIfNoEntry: false })?.isDirectory()) return "it is a clone of its own";
+  return null;
+}
+
+/**
+ * Removes a worktree of Scope Soup's and keeps the branch. Uncommitted work in it is lost. Anything else is refused, before git is asked
+ * to remove it: git refuses the main clone, and what git does not remove (a file held open on Windows) is deleted by hand.
+ */
+export async function removeWorktree(git: Git, repoPath: string, path: string, workspacesDir: string): Promise<void> {
   if (existsSync(path)) {
+    const refused = notOwnWorktree(path, (await listWorktrees(git, repoPath))[0]?.path, repoPath, workspacesDir);
+    if (refused) throw new PathRefused(`${path} is not deleted: ${refused}.`);
     const result = await git(["worktree", "remove", "--force", path], repoPath);
     if (result.code !== 0) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
   }
   await git(["worktree", "prune"], repoPath);
 }
 
-/** Deletes the branch, after removing any other worktree that has it checked out. A missing branch is fine. */
-export async function deleteBranch(git: Git, repoPath: string, branch: string): Promise<void> {
+/**
+ * Deletes the branch, after removing any worktree of Scope Soup's that has it checked out. Checked out anywhere else (the main clone, a
+ * worktree a person made) it is refused, and nothing is removed. A missing branch is fine.
+ */
+export async function deleteBranch(git: Git, repoPath: string, branch: string, workspacesDir: string): Promise<void> {
   await git(["worktree", "prune"], repoPath);
-  const listed = await git(["worktree", "list", "--porcelain"], repoPath);
-  let path = "";
-  const holders: string[] = [];
-  for (const line of listed.stdout.split("\n")) {
-    if (line.startsWith("worktree ")) path = line.slice("worktree ".length).trim();
-    else if (line.trim() === `branch refs/heads/${branch}`) holders.push(path);
-  }
-  const main = realpathSync(repoPath);
+  const trees = await listWorktrees(git, repoPath);
+  const main = trees[0]?.path;
+  const holders = trees.filter((tree) => tree.ref === `refs/heads/${branch}`).map((tree) => tree.path);
   for (const holder of holders) {
-    if (realpathSync(holder) === main) throw new Error(`${branch} is checked out in the main clone ${repoPath}.`);
-    await removeWorktree(git, repoPath, holder);
+    if (holder === main || samePath(holder, repoPath)) throw new Error(`${branch} is checked out in the main clone ${holder}.`);
+    const refused = notOwnWorktree(holder, main, repoPath, workspacesDir);
+    if (refused) throw new Error(`${branch} is checked out in ${holder}, which is not deleted: ${refused}.`);
   }
+  for (const holder of holders) await removeWorktree(git, repoPath, holder, workspacesDir);
   if ((await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repoPath)).code !== 0) return;
   const result = await git(["branch", "-D", branch], repoPath);
   if (result.code !== 0) throw new Error(`git branch -D ${branch} failed: ${result.stderr.trim()}`);

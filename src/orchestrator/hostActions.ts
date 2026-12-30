@@ -12,7 +12,7 @@ import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
 import { KEPT_LINK_TYPES, refKey } from "../model/types.ts";
 import type { AnswerWrite, AssumptionWrite, LinkDelta, RewriteWrite, Host, QuestionWrite, WorkPatch, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered } from "../ports/host.ts";
+import { AlreadyAnswered, WriteLater } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import type { Actions } from "./ports.ts";
 import { inertText } from "./hostText.ts";
@@ -187,9 +187,22 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       const since = (read?.log ?? []).filter((line) => line.kind === "claimed" && line.by.agent && line.by.machine === host.info.machine && typeof line.fields.until === "string" && Date.parse(line.fields.until) >= Date.parse(until)).length;
       for (let attempt = 0; attempt < 2; attempt++) {
         const lasts = new Date(Date.parse(until) + (since + attempt) * 1000).toISOString();
-        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } });
-        // Other machines see the claim only once it is shared; one that is not shared protects nothing.
-        if (outcome.shared === "pending") return { won: false, why: `the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}` };
+        // Other machines see the claim only once it is shared; one that is not shared protects nothing, and must not take the Item from
+        // the machine that has it when it is pushed later (#565): also not a renewal, once the claim it renews ran out and another took it.
+        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, { onlyShared: true }).catch((error: unknown) => {
+          if (error instanceof WriteLater) return { shared: "pending" as const, problem: error.message };
+          throw error;
+        });
+        if (outcome.shared === "pending") {
+          // The pushes that were refused brought the others' lines: they may say who has it.
+          const now = await host.work?.getWork(item);
+          if (now?.holder && me && now.holder.actor.id !== me && holdStands(now.holder, Date.parse(at))) {
+            deps.store.put(now, "sync", new Date().toISOString());
+            return { won: false, why: `held by ${now.holder.actor.name}` };
+          }
+          // Nobody else has it, so it is not lost: it is tried again, and work under way goes on under the claim that stands.
+          throw new WriteLater(`the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}`);
+        }
         // The claim is written and shared; the fold of the log says whose it is. The earliest claim stands. Read back into the store,
         // so the next tick sees the new `until` and does not renew it again.
         const after = await host.work?.getWork(item);
