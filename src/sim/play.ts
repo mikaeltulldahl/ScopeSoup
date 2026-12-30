@@ -17,6 +17,7 @@ import { askOf, keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrat
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
+import { hasConflict } from "../hosts/metaBranch/map.ts";
 
 export type Profile = "calm" | "normal" | "rough";
 
@@ -134,6 +135,9 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const owedOverSession = !world.shared && options.long === true && open.some((i) => owesHandOver(jobs[refKey(i.ref)]) && live.includes(i.ref.id));
   if (owedOverSession && rnd.chance(0.8)) return { kind: "tick" };
   if (world.wantedBack !== undefined && rnd.chance(0.3)) return { kind: "reopen", item: world.wantedBack };
+  // Drawn only while an Item has a version put aside, so runs without one stay as they were.
+  const conflicts = items.filter(hasConflict).map((i) => i.ref.id);
+  if (conflicts.length > 0 && rnd.chance(0.15)) return { kind: "settle", item: rnd.pick(conflicts)!, v: v() };
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
   const asking = [...open.filter((i) => parkedOf(jobs[refKey(i.ref)]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);
@@ -240,6 +244,7 @@ export function fairRound(world: SimWorld, round: number): Action[] {
   // the clock, so for half the Items that would be answered within it the clock first runs past it (the answer then meets the wrap-up).
   if (holding.some((id) => numberOf(id) % 6 === 2)) out.push({ kind: "clock", ms: 61 * 60_000 }, { kind: "tick" });
   for (const item of world.items()) {
+    if (hasConflict(item)) out.push({ kind: "settle", item: item.ref.id, v: round });
     // An abandoned Item's question about its branch (#342) is answered too.
     if (item.state === "abandoned" && openBranchQuestion(item)) out.push({ kind: "answer", item: item.ref.id, v: round });
     if (item.state === "done" || item.state === "abandoned") continue;

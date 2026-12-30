@@ -5,13 +5,14 @@
 // (#589), as the real writer's commits are, unless it was only wanted shared (`onlyShared`).
 // The remote refuses a write that changes or removes a log line (rule E2).
 
+import { createHash } from "node:crypto";
 import { patched } from "../hosts/metaBranch/adapter.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import { mapItems } from "../hosts/metaBranch/map.ts";
 import { parseLog } from "../hosts/metaBranch/log.ts";
-import { mergeLogs } from "../hosts/metaBranch/merge.ts";
-import { canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
+import { conflictName, mergeLogs } from "../hosts/metaBranch/merge.ts";
+import { RefusedWrite, canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
 import { WriteLater, loggedLines } from "../ports/host.ts";
 import type { Host, LogLineInput, NewWork, Page, SharedWrite, WorkPatch, WriteOutcome, WritePort } from "../ports/host.ts";
@@ -19,6 +20,8 @@ import type { Host, LogLineInput, NewWork, Page, SharedWrite, WorkPatch, WriteOu
 export interface MetaFiles {
   itemMd: string;
   log: string;
+  /** Versions of `itemMd` put aside, by file name: it was changed on two machines, and waits for a person. */
+  aside?: ReadonlyMap<string, string>;
 }
 
 /** A write of an Item's file: `before` is missing when it made the Item. */
@@ -34,6 +37,8 @@ const fieldsIn = (id: string, itemMd: string): ItemFields => {
   return parsed.fields;
 };
 
+const blobOf = (text: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+
 /** The remote cannot be reached, or kept moving: a write is not on it, and stays in the clone. */
 export class NotReached extends WriteLater {}
 
@@ -46,7 +51,7 @@ export class MetaClone {
 
   /**
    * What waits here merged into `files`, by the real merge's rules (`merge.ts`): both sides' log lines, and of an Item's text changed on
-   * both sides the other side's. The version it puts aside for a person to settle is left out: nobody settles one in the simulator.
+   * both sides the other side's, with this one put aside for a person to settle.
    */
   on(files: ReadonlyMap<string, MetaFiles>): Map<string, MetaFiles> {
     const next = new Map(files);
@@ -60,7 +65,11 @@ export class MetaClone {
       }
       const log = mergeLogs(base?.log ?? "", mine.log, other.log);
       if (!log.ok) throw new Error(log.problem);
-      next.set(id, { itemMd: other.itemMd === base?.itemMd ? mine.itemMd : other.itemMd, log: log.text });
+      const conflict = mine.itemMd !== base?.itemMd && other.itemMd !== base?.itemMd && mine.itemMd !== other.itemMd;
+      // A version that one side settled is gone; the others of both sides stay.
+      const aside = new Map([...(mine.aside ?? []), ...(other.aside ?? [])].filter(([name]) => !base?.aside?.has(name) || (mine.aside?.has(name) && other.aside?.has(name))));
+      if (conflict) aside.set(conflictName(blobOf(mine.itemMd)), mine.itemMd);
+      next.set(id, { itemMd: other.itemMd === base?.itemMd ? mine.itemMd : other.itemMd, log: log.text, ...(aside.size > 0 ? { aside } : {}) });
     }
     return next;
   }
@@ -147,6 +156,11 @@ export function metaHost(options: MetaHostOptions): Host {
       }
       remote.retries++;
     }
+    // Each lost race fetched and merged what got in ahead, so the clone has it.
+    const { files } = remote.read();
+    if (clone.ours) clone.ours = clone.on(files);
+    clone.seen = files;
+    clone.version++;
     throw new NotReached("the remote kept moving");
   }
 
@@ -179,7 +193,7 @@ export function metaHost(options: MetaHostOptions): Host {
 
   function readAll(): { works: WorkItem[]; changes: Change[]; version: string } {
     const { version, files } = read();
-    const mapped = mapItems(scope(), [...files].map(([id, f]) => ({ id, itemMd: f.itemMd, log: f.log })));
+    const mapped = mapItems(scope(), [...files].map(([id, f]) => ({ id, itemMd: f.itemMd, log: f.log, conflicts: [...(f.aside?.keys() ?? [])] })));
     return { works: mapped.works, changes: mapped.changes, version };
   }
 
@@ -234,7 +248,7 @@ export function metaHost(options: MetaHostOptions): Host {
     return write(id, (files) => {
       const there = files.get(id);
       if (!there) throw new Error(`There is no item ${id}.`);
-      files.set(id, { itemMd: there.itemMd, log: `${there.log}${text(there.log)}` });
+      files.set(id, { ...there, log: `${there.log}${text(there.log)}` });
     }, how);
   };
 
@@ -259,9 +273,23 @@ export function metaHost(options: MetaHostOptions): Host {
     async editWork(target: Ref, patch: WorkPatch, how) {
       const id = idOf(target);
       return write(id, (files) => {
+        if (files.get(id)?.aside) throw new RefusedWrite(`${id} is in conflict: item.md was changed on two machines and the other version is kept beside it. Resolve the conflict to edit it.`);
         const next = patched(fieldsOf(files, id), patch, idOf);
         files.set(id, { itemMd: serializeItem(id, next), log: files.get(id)!.log });
       }, how);
+    },
+    async conflictVersions(target: Ref) {
+      const there = read().files.get(idOf(target));
+      return there?.aside ? { current: there.itemMd, aside: [...there.aside].map(([name, text]) => ({ id: blobOf(text), name, text })) } : null;
+    },
+    async resolveConflict(target: Ref, text: string, supersedes: string[]) {
+      const id = idOf(target);
+      const settled = supersedes.map(conflictName);
+      return write(id, (files) => {
+        const there = files.get(id)!;
+        const left = new Map([...(there.aside ?? [])].filter(([name]) => !settled.includes(name)));
+        files.set(id, { itemMd: serializeItem(id, canonicalItem(fieldsIn(id, text))), log: there.log, ...(left.size > 0 ? { aside: left } : {}) });
+      });
     },
     async appendLog(target: Ref, input: LogLineInput, how) {
       return append(idOf(target), [input], how);

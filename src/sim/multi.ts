@@ -149,7 +149,7 @@ export interface Machine {
   othersActedAt: number;
   /** Ticks run with the remote up and no race due (M9). */
   onlineTicks: number;
-  /** The step at which the writes of its requests made offline reached the remote. */
+  /** For each request whose writes stayed in the clone (it was offline): the step at which they reached the remote, `Infinity` while they wait. */
   reached: Map<Request, number>;
 }
 
@@ -504,6 +504,7 @@ export class MultiWorld {
           const has = (files: ReadonlyMap<string, MetaFiles> | null): boolean => files?.get(id)?.log.includes(`"answer":${JSON.stringify(a.text)}`) === true;
           return has(m.world.clone.ours) && !has(this.remote.files);
         },
+        reachedAt: (r: Request) => m.reached.get(r) ?? r.step,
         letGo: [...(m.world.clone.ours ?? [])].filter(([id, mine]) => letsGo(mine.log.slice(m.world.clone.seen.get(id)?.log.length ?? 0))).map(([id]) => m.world.key(id)),
         owesJobLines: m.world.items().filter((item) => owedJobLine(m.world.store, item.ref) !== undefined).map((item) => refKey(item.ref)),
       })),
@@ -529,12 +530,10 @@ function letsGo(log: string): boolean {
  */
 export function reachedSince(requests: readonly Request[], reached: ReadonlyMap<Request, number>, since: number, now: number): Request[] {
   return requests.filter((r) => {
-    const at = waited(r) ? (reached.get(r) ?? Infinity) : r.step;
+    const at = reached.get(r) ?? r.step;
     return at > since && at <= now;
   });
 }
-
-const waited = (r: Request): boolean => (r.response as { shared?: string } | null | undefined)?.shared === "pending";
 
 /** The issues as the rules across machines read an Item on the meta remote: its state and text, and its record as the log. */
 function filesOf(site: GithubSite): Map<string, MetaFiles> {
@@ -664,9 +663,8 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     if (recent.length > 10) recent.shift();
     if (options.trace) console.log(`seed ${seed} step ${world.step}: ${multiActionText(world, step)}`);
     options.inspect?.(world, step);
-    for (const each of world.machines) {
-      if (!each.world.clone.ours) for (const r of each.world.ledger.requests) if (waited(r) && !each.reached.has(r)) each.reached.set(r, world.step);
-    }
+    if (m.world.clone.ours) for (const r of m.world.ledger.requests) if (r.step === world.step) m.reached.set(r, Infinity);
+    for (const each of world.machines) if (!each.world.clone.ours) for (const [r, at] of each.reached) if (at === Infinity) each.reached.set(r, world.step);
     // Each machine is checked after its own steps. Its rules read the steps of this profile as a fetch (a sync) or, for the
     // others (offline, a race, a pick), as a step that is neither a tick nor a sync.
     const action: Action = step.kind === "act" ? step.a : step.kind === "fetch" ? { kind: "sync" } : { kind: "host-down", steps: 0 };

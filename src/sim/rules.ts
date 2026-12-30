@@ -11,6 +11,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
+import { hasConflict } from "../hosts/metaBranch/map.ts";
 import type { Request, Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
@@ -1618,6 +1619,8 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== "todo" || before !== "backlog") return null;
+        // The text that says Backlog may be put aside, with another machine's in its place: nothing starts until a person chooses (#589).
+        if (hasConflict(i.item)) return null;
         // Or a person moved its parent, and the answer says it came along (#362).
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
         const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
@@ -2290,6 +2293,8 @@ function movedTo(r: { path: string; body: Record<string, unknown> }): "triage" |
 function personIntoTodo(r: { path: string; body: Record<string, unknown> }): boolean {
   if (r.path === "/api/item/edit") return r.body.lane === "todo";
   if (r.path === "/api/item/claim" || r.path === "/api/item/handback") return true;
+  // The version a person chose of a text changed on two machines, when it does not say Backlog.
+  if (r.path === "/api/item/resolve") return !/^lane: backlog$/m.test(String(r.body.text));
   if (r.path === "/api/item/move") return r.body.to === "implement";
   if (r.path === "/api/item/pick") {
     const steps = Array.isArray(r.body.steps) ? (r.body.steps as Record<string, unknown>[]) : [];

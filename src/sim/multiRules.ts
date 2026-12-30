@@ -16,7 +16,7 @@ import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import { recordOf } from "./waits.ts";
-import type { Ledger } from "./world.ts";
+import type { Ledger, Request } from "./world.ts";
 
 export interface MachineObs {
   name: string;
@@ -53,6 +53,8 @@ export interface MachineObs {
   owesJobLines: string[];
   /** Whether an answer given here is only in this machine's clone: it has not reached the remote yet. */
   waits?(answer: { item: string; text: string }): boolean;
+  /** The step a request's writes reached the remote: its own, or a later one when it was made offline; `Infinity` while they wait. */
+  reachedAt?(r: Request): number;
   /** Items this machine let go in its clone, by a line that has not reached the remote yet. */
   letGo?: string[];
 }
@@ -259,7 +261,7 @@ export const MULTI_RULES: MultiRule[] = [
   {
     id: "M5",
     final: true,
-    why: "No edit lost across machines: an Item's description on the meta remote is the last a person wrote or accepted on any machine.",
+    why: "No edit lost across machines: an Item's description on the meta remote is the last a person wrote or accepted on any machine, or that text is put aside there for a person to choose from.",
     check(o, memo) {
       void memo;
       const last = (memo.last ??= {}) as Record<string, { step: number; body: string; on: string }>;
@@ -269,6 +271,8 @@ export const MULTI_RULES: MultiRule[] = [
         const body = /\n---\n([\s\S]*)$/.exec(files.itemMd)?.[1] ?? "";
         const item = o.machines[0]!.items.find((i) => refKey(i.ref) === key);
         const now = squash(item?.body ?? body);
+        const aside = [...(files.aside?.values() ?? [])].map((text) => squash(/\n---\n([\s\S]*)$/.exec(text)?.[1] ?? ""));
+        if (aside.includes(squash(entry.body))) continue;
         if (now !== squash(entry.body)) return `${idOf(key)}'s description is "${now.slice(0, 60)}", not the last a person wrote or accepted ("${squash(entry.body).slice(0, 60)}", on ${entry.on} at step ${entry.step})`;
       }
       return null;
@@ -394,7 +398,7 @@ export const MULTI_RULES: MultiRule[] = [
       for (const m of o.machines) {
         for (const a of m.ledger.answers) note(a.item, a.step);
         for (const r of m.ledger.requests) {
-          if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/scope|start-over|rewrite|proposal)$/.test(r.path)) continue;
+          if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/scope|item\/resolve|start-over|rewrite|proposal)$/.test(r.path)) continue;
           const item = m.items.find((each) => each.ref.id === r.item);
           if (r.path === "/api/item/scope" && (r.body.size === "large" || r.step <= sized || !split.includes(r.item))) continue;
           if (item) note(refKey(item.ref), r.step);
@@ -498,6 +502,7 @@ export const MULTI_RULES: MultiRule[] = [
       const read = (memo.requests ??= {}) as Record<string, number>;
       // Per Item, the step of: the last restart (a To do move or a Start over carried out on some board), a person's last other input,
       // and the last triage session started on any machine.
+      const waiting = (memo.waiting ??= {}) as Record<string, Request[]>;
       const restarts = (memo.restarts ??= {}) as Record<string, number>;
       const inputs = (memo.inputs ??= {}) as Record<string, number>;
       const triaged = (memo.triaged ??= {}) as Record<string, number>;
@@ -508,7 +513,11 @@ export const MULTI_RULES: MultiRule[] = [
       for (const m of o.machines) {
         const from = read[m.name] ?? 0;
         read[m.name] = m.ledger.requests.length;
-        for (const r of m.ledger.requests.slice(from)) {
+        // One made offline counts from when the other machines can read it (#589).
+        const shared = (r: Request): boolean => (m.reachedAt?.(r) ?? r.step) <= o.step;
+        const known = [...(waiting[m.name] ?? []), ...m.ledger.requests.slice(from)];
+        waiting[m.name] = known.filter((r) => !shared(r));
+        for (const r of known.filter(shared)) {
           if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/handback|start-over|rewrite|proposed-rewrite|answers?)$/.test(r.path)) continue;
           const key = keyOf(m, r.item);
           if (!key) continue;
@@ -519,7 +528,7 @@ export const MULTI_RULES: MultiRule[] = [
           const heldElsewhere = !!holder && holder.machine !== m.name && holder.until > m.now;
           const restart = r.status === 200 && !heldElsewhere && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
           const into = restart ? restarts : inputs;
-          into[key] = Math.max(into[key] ?? 0, r.step);
+          into[key] = Math.max(into[key] ?? 0, m.reachedAt?.(r) ?? r.step);
         }
         for (const a of m.ledger.answers) inputs[a.item] = Math.max(inputs[a.item] ?? 0, a.step);
       }
@@ -701,13 +710,13 @@ export const multiRulesFor = (on?: "github"): MultiRule[] => (on === "github" ? 
  */
 export function noteTexts(o: MultiObs, memo: Record<string, unknown>): void {
   const last = (memo.last ??= {}) as Record<string, { step: number; body: string; on: string }>;
-  const seen = (memo.seenTexts ??= {}) as Record<string, string>;
+  const seen = (memo.seenTexts ??= {}) as Record<string, unknown>;
   for (const m of o.machines) {
     for (const [key, text] of m.ledger.texts) {
       const id = `${m.name}|${key}`;
-      const now = JSON.stringify(text);
-      if (seen[id] === now) continue;
-      seen[id] = now;
+      // Each write is an object of its own: the same text written again is the last one again.
+      if (seen[id] === text) continue;
+      seen[id] = text;
       last[key] = { step: o.step, body: text.body, on: m.name };
     }
   }

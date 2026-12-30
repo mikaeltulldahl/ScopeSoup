@@ -898,6 +898,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
       assert.equal(fires("J2", at("backlog"), by(path, body)), null, path);
     }
     assert.match(fires("J2", at("backlog"), by("/api/item/move", { to: "todo" })) ?? "", /no person's move/);
+    // A text changed on two machines (#589): the version a person chose says the lane.
+    const torn = at("todo");
+    torn.items[0]!.item.hostState = "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-0.md";
+    assert.equal(fires("J2", at("backlog"), torn), null, "nothing starts on it until a person chooses");
+    assert.equal(fires("J2", at("backlog"), by("/api/item/resolve", { text: "---\nid: A-1\n---\n" })), null);
+    assert.match(fires("J2", at("backlog"), by("/api/item/resolve", { text: "---\nid: A-1\nlane: backlog\n---\n" })) ?? "", /no person's move/);
   });
   it("J3", "a new Item lands in To do (#221)", () => {
     const inTodo = obs({ items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: "todo" as never }) })] });

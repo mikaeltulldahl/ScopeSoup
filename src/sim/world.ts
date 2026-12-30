@@ -56,6 +56,8 @@ export type Action =
   | { kind: "end"; item: string; v: number }
   | { kind: "answer"; item: string; v: number }
   | { kind: "edit"; item: string; v: number }
+  /** A person settles an Item whose text was changed on two machines: one of its versions (#589). */
+  | { kind: "settle"; item: string; v: number }
   | { kind: "close"; item: string; state: "done" | "abandoned" }
   | { kind: "reopen"; item: string }
   | { kind: "claim"; item: string }
@@ -816,6 +818,19 @@ export class SimWorld {
         if (got.status === 200 && !(got.json as { unchanged?: boolean } | null)?.unchanged) {
           this.ledger.texts.set(this.key(action.item), { title: item.title, body: body.trim() });
           this.count("edit");
+        }
+        return;
+      }
+      case "settle": {
+        const versions = await this.host.write!.conflictVersions?.(this.ref(action.item));
+        if (!versions) return;
+        const texts = [versions.current, ...versions.aside.map((each) => each.text)];
+        const text = texts[action.v % texts.length]!;
+        const got = await this.request("POST", "/api/item/resolve", { ref: this.key(action.item), text, supersedes: versions.aside.map((each) => each.id) }, action.item);
+        const parsed = parseItem(text, action.item);
+        if (got.status === 200 && parsed.ok) {
+          this.ledger.texts.set(this.key(action.item), { title: parsed.fields.title, body: (parsed.fields.body ?? "").trim() });
+          this.count("conflict-settled");
         }
         return;
       }

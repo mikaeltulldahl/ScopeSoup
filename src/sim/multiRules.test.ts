@@ -7,7 +7,7 @@ import type { Job } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
 import { reachedSince } from "./multi.ts";
 import type { MachineObs, MultiObs } from "./multiRules.ts";
-import { MULTI_RULES } from "./multiRules.ts";
+import { MULTI_RULES, noteTexts } from "./multiRules.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { Ledger, Request } from "./world.ts";
 
@@ -246,7 +246,7 @@ describe("J2 across machines: a move made offline (#589)", () => {
     const offline = moved(5, "pending");
     const at = (since: number, now: number, reached = new Map([[offline, 20]])) => reachedSince([offline], reached, since, now);
     assert.deepEqual(at(12, 25), [offline], "another machine synced at 12, before the push");
-    assert.deepEqual(at(3, 10, new Map()), [], "it still waits in the clone: nobody else can have read it");
+    assert.deepEqual(at(3, 10, new Map([[offline, Infinity]])), [], "it still waits in the clone: nobody else can have read it");
     assert.deepEqual(at(20, 30), [], "read by an earlier sync: a move to To do since then has no person's move");
     const online = moved(5, "shared");
     assert.deepEqual([reachedSince([online], new Map(), 4, 9), reachedSince([online], new Map(), 5, 9)], [[online], []]);
@@ -278,6 +278,13 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
     assert.match(firesOf("M11", before, after) ?? "", /A-1 was put back in To do or Triage \(or started over\) by a person at step 2, and laptop-b started a implement session on it at step 4 with no triage since/);
   });
 
+  it("counts a move made offline from when it reached the remote, and fires for a start after that (#589)", () => {
+    const board = (at: number) => machine("laptop-a", { ledger: moved(2), reachedAt: () => at });
+    const other = (step?: number) => machine("laptop-b", step ? { started: [start(step, "implement")] } : {});
+    assert.equal(firesOf("M11", obs([board(Infinity), other()], [], 2), obs([board(Infinity), other(4)], [], 4)), null, "laptop-b cannot have read it");
+    assert.match(firesOf("M11", obs([board(Infinity), other()], [], 2), obs([board(5), other()], [], 5), obs([board(5), other(7)], [], 7)) ?? "", /laptop-b started a implement session on it at step 7/);
+  });
+
   it("fires for a Triage move too", () => {
     const toTriage = obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b", { started: [start(4, "implement")] })], [], 4);
     assert.match(firesOf("M11", obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b")], [], 2), toTriage) ?? "", /laptop-b started a implement session on it at step 4 with no triage since/);
@@ -296,6 +303,33 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
     const held = [claimed(0, "laptop-b")];
     const stale = obs([a(), machine("laptop-b")], held, 2);
     assert.equal(firesOf("M11", stale, obs([a(), machine("laptop-b", { started: [start(4, "review")] })], held, 4)), null, "laptop-a's board acted on a stale job while laptop-b held the Item");
+  });
+});
+
+describe("M5 and a text changed on two machines (#589)", () => {
+  const md = (body: string): string => `---\nid: A-1\ntitle: Item 1\nstate: todo\n---\n\n${body}\n`;
+  const wrote = (body: string) => ({ texts: new Map([[KEY, { title: "Item 1", body }]]) });
+  const end = (body: string, aside: string[], machines: MachineObs[]): MultiObs =>
+    ({ ...obs(machines, [], 9), final: true, remote: new Map([["A-1", { itemMd: md(body), log: "", ...(aside.length > 0 ? { aside: new Map(aside.map((text, i) => [`item.conflict-${i}.md`, md(text)])) } : {}) }]]) });
+  const check = (o: MultiObs, before: MachineObs[] = []) => {
+    const memo = {};
+    if (before.length > 0) noteTexts(obs(before, [], 1), memo);
+    noteTexts(o, memo);
+    return MULTI_RULES.find((rule) => rule.id === "M5")!.check(o, memo);
+  };
+
+  it("holds while the last text is put aside for a person, and fires when it is in neither place", () => {
+    const b = machine("laptop-b", { ledger: ledger(wrote("Mine.")) });
+    assert.equal(check(end("Theirs.", ["Mine."], [b])), null);
+    assert.match(check(end("Theirs.", [], [b])) ?? "", /"Theirs.", not the last a person wrote or accepted \("Mine."/);
+    assert.match(check(end("Theirs.", ["An older one."], [b])) ?? "", /not the last a person wrote/);
+  });
+
+  it("takes the same text chosen again as the last one written", () => {
+    const [a, b] = [machine("laptop-a", { ledger: ledger(wrote("Theirs.")) }), machine("laptop-b", { ledger: ledger(wrote("Mine.")) })];
+    const chosen = machine("laptop-a", { ledger: ledger(wrote("Theirs.")) });
+    assert.equal(check(end("Theirs.", [], [chosen, b]), [a, b]), null);
+    assert.match(check(end("Mine.", [], [chosen, b]), [a, b]) ?? "", /"Mine.", not the last/);
   });
 });
 
