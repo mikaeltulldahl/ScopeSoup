@@ -1600,7 +1600,9 @@ async function reviewAgain(ctx: Context, job: Job, session: Session, pushed?: st
   const max = persistenceLimits(ctx.config.settings.persistence.value).maxAttempts;
   if (times > max) {
     delete job.movedInReview;
-    return parkByStep(ctx, job, "escalated", `Commits came to ${job.branch} during ${plural(times, "review")} in a row, and it was reviewed again ${plural(max, "time")}, the limit. Last: ${what}. See who commits there (the reviewer is told to change nothing), and answer here to have it reviewed again.`);
+    // The answer repeats the hand-over, which sends a change with no approval to review (#591), not back to triage.
+    delete job.reviewedHead;
+    return park(ctx, job, { as: "escalated", retry: "hand-over" }, `Commits came to ${job.branch} during ${plural(times, "review")} in a row, and it was reviewed again ${plural(max, "time")}, the limit. Last: ${what}. See who commits there (the reviewer is told to change nothing), and answer here to have it reviewed again.`);
   }
   job.movedInReview = times;
   return next(ctx, job, "review", `A commit came during the review: ${what}. Next: review of the branch as it is now.`);

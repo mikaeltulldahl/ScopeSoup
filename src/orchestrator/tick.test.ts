@@ -969,9 +969,9 @@ test("review roles: a commit made while one role works has it review again (#612
   assert.deepEqual(w.runner.requests.filter((each) => each.role === "review").map((each) => each.reviewer?.name), ["security", "style", "security", "style"]);
 });
 
-for (const byRoles of [false, true]) {
-  test(`a branch that moves during every review${byRoles ? " of the second role" : ""} goes to a person, not round and round (#612)`, async () => {
-    const w = world(config({ level: 4, ...MERGES, ...(byRoles ? { review: { roles: ROLES_463 } } : {}) }), [item("1")]);
+for (const [level, byRoles] of [[4, false], [4, true], [3, false]] as const) {
+  test(`level ${level}: a branch that moves during every review${byRoles ? " of the second role" : ""} goes to a person, whose answer has it reviewed again (#612)`, async () => {
+    const w = world(config({ level, ...(level === 4 ? MERGES : {}), ...(byRoles ? { review: { roles: ROLES_463 } } : {}) }), [item("1")]);
     w.queue = fakeQueue();
     w.store.addUsageSample(usage(0.1, 0.1));
     await w.run();
@@ -985,6 +985,14 @@ for (const byRoles of [false, true]) {
       assert.equal(parkedOf(w.job("1"))?.as, n < 4 ? undefined : "escalated");
     }
     assert.match(parkedOf(w.job("1"))?.reason ?? "", /during 4 reviews in a row/);
+    const before = roles(w).length;
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "It has stopped."));
+    for (let n = 0; n < 3; n++) {
+      w.clock.ms += 5000;
+      await w.run();
+    }
+    assert.deepEqual(roles(w).slice(before), ["review"]);
+    assert.equal(w.job("1")?.queued, undefined);
   });
 }
 
