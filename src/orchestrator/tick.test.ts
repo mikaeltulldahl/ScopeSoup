@@ -1446,6 +1446,7 @@ test("the job cycle: triage, implement, review, the implementor resumed with the
   const between = await w.run();
   assert.equal(between.started.length, 0);
   assert.equal(between.wakeAt, new Date(T0 + 1000).toISOString());
+  assert.match(between.idle ?? "", /1 waits until \d\d:\d\d before its implement step/, "a time as the board words it, not a timestamp (#522)");
   w.clock.ms += 1000;
   await w.run();
   assert.equal(w.runner.requests[1]?.role, "implement");
