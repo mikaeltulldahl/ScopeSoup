@@ -190,12 +190,18 @@ function changedSince(ctx: Context, other: WorkItem, askedBy: string, from: stri
   return true;
 }
 
-/** The entries for `item` without the rewrites made from a text that was changed since; their questions stay. Call it in a transaction. */
+/** `questions` with a note under the first that a rewrite came with them and was dropped, so the person who answers knows of it. */
+function notingDrop(questions: readonly Decision[], askedBy: string): Decision[] {
+  const note = `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} also gave a rewrite of the description. It was dropped, as the description was changed meanwhile.`;
+  return questions.map((question, index) => (index === 0 ? { ...question, context: question.context ? `${question.context}\n\n${note}` : note } : question));
+}
+
+/** The entries for `item` without the rewrites made from a text that was changed since; their questions stay, and say so. Call it in a transaction. */
 export function currentRewrites(ctx: Context, item: WorkItem, entries: readonly WaitingAbout[]): WaitingAbout[] {
   return entries.map((entry) => {
     if (entry.rewrite === undefined || !changedSince(ctx, item, entry.askedBy, entry.from, entry.read)) return entry;
     const { rewrite: _, read: __, ...rest } = entry;
-    return rest;
+    return { ...rest, questions: notingDrop(entry.questions, entry.askedBy) };
   });
 }
 
@@ -251,7 +257,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
     }
     store.tx(() => {
       const waiting = readWaitingAbouts(store);
-      waiting[key] = [...(waiting[key] ?? []), { askedBy, from: subject, questions, ...(rewrite ? { rewrite, ...(read !== undefined ? { read } : {}) } : {}), at: ctx.at }];
+      waiting[key] = [...(waiting[key] ?? []), { askedBy, from: subject, questions: changed ? notingDrop(questions, askedBy) : questions, ...(rewrite ? { rewrite, ...(read !== undefined ? { read } : {}) } : {}), at: ctx.at }];
       writeWaitingAbouts(store, waiting);
       ctx.commit("orchestrator.about_other_kept", `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} asked ${plural(questions.length, "question")}${rewrite ? " and gave a rewrite of its description" : ""} about ${other.ref.id}; Scope Soup writes them there once no session runs on it, nobody holds it and it is not a draft.`, key, { from: subject, questions: questions.length, rewrite: rewrite !== undefined });
     });
