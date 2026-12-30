@@ -4038,6 +4038,25 @@ test("a store lost after the queue pushed an Item's change: the job rebuilt from
   assert.deepEqual([v.job("1")?.at.kind === "merged", v.reasons("orchestrator.merged"), v.closes], [false, [], []]);
 });
 
+test("a claim behind a person's assignment or on a closed Item goes back once this machine has nothing under way there; another machine's stays (#543)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const until = new Date(T0 + 50 * 60_000).toISOString();
+  const person = { holder: { actor: { id: "kim", name: "Kim" } } };
+  const at = new Date(T0).toISOString();
+  const w = world(config(), [
+    item("1", { ...person, claimBehind: { actor: mine, until } }),
+    item("2", { state: "done", claimBehind: { actor: mine, until } }),
+    item("3", { ...person, claimBehind: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until } }),
+    // Work under way here keeps its claim behind the person: it goes on after they let go of the Item.
+    item("4", { ...person, claimBehind: { actor: mine, until } }),
+  ]);
+  w.claimant = mine.id;
+  w.claims = true;
+  saveJobs(w.store, { [refKey(ref("4"))]: { ...pickedReview("4", { pick: undefined }), startedAt: at } });
+  await w.run();
+  assert.deepEqual(w.calls.filter((call) => call.startsWith("claim") || call.startsWith("release ")), ["release 1", "release 2"]);
+});
+
 test("claims across machines: a wait for a person's answers holds no claim; the step after the answer claims, and a job another machine won is dropped here without acting (#271)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const other = { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true };

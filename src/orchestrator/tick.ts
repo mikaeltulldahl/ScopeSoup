@@ -213,7 +213,8 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     // Read again: a job closed earlier in this tick released its claim already.
     const item = store.get<WorkItem>(listed.ref) ?? listed;
     const key = refKey(item.ref);
-    const holder = item.holder;
+    // This machine's claim: as the holder, or behind a person who took the Item or closed it on its host. Theirs is never touched.
+    const claim = [item.holder, item.claimBehind].find((each) => each?.actor.id === actions.claimant);
     // A job holds its claim while its work is under way here (#243): a session runs, its next step waits to start, or its change is
     // queued or handed over. A merged one holds nothing (what is left is closing the Item), nor does a wait for a person's answers: every
     // machine reads those in the Item's log, and the machine that wins the claim after the answer goes on (#271).
@@ -228,7 +229,7 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     // another machine went on with the Item already and asks a person about it now: the claim would keep that machine from going on.
     const owes = item.state !== "done" && item.state !== "abandoned" && owed.has(key) && !othersAsk(ctx, item);
     if (owes) continue;
-    if (!holder || holder.actor.id !== actions.claimant || holds || live.has(key)) continue;
+    if (!claim || holds || live.has(key)) continue;
     // A wait names its park (`parkSet`): the meta log's fold drops a line identical to an earlier one, so the release after a second
     // park in the same second as the first must not be the first park's line again.
     const reason = job && waitsForAnswer(job)

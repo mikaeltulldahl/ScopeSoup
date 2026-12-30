@@ -63,6 +63,8 @@ export interface WorkItem {
   children?: number;
   /** A claim or an assignee. */
   holder?: { actor: Actor; until?: string };
+  /** A machine's live claim that is not the holder, as the host shows an assignee or a closed issue (GitHub, Jira): only that machine lets it go. */
+  claimBehind?: { actor: Actor; until: string };
   /** How the item is proved done, when the project uses verification. */
   verification?: string;
   priority?: Priority;
