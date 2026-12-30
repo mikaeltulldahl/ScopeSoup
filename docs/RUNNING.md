@@ -353,7 +353,7 @@ An item may carry a priority (`priority: blocker | critical | major | minor` in 
 
 ### The review
 
-From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review.
+From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review. An approval counts for the revision the reviewer started on: commits that come while it works, here or pushed, are reviewed too, and a branch that keeps moving during its reviews goes to you.
 
 ### Focused reviewers
 

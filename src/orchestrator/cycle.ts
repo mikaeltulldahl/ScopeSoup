@@ -1527,13 +1527,16 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
   const roles = reviewRoles(ctx.config);
   const name = session.reviewer ?? "";
   // The head this role read (a catch-up may have moved it, #282); an empty branch's check that nothing is left has none.
-  if (job.nothingLeft === undefined || (await emptyBranch(ctx, job)) === null) await writeRevision(ctx, job);
+  const nothing = job.nothingLeft !== undefined && (await emptyBranch(ctx, job)) !== null;
+  if (!nothing) await writeRevision(ctx, job);
   if (changedSince(ctx, job)) return undefined;
   const head = job.head ?? "";
+  // It approves another revision than the branch is at now: that one was not reviewed (#612).
+  const outrun = !nothing && passes(own) && job.head !== session.headAtStart;
   const key = session.reviewerKey ?? "";
-  if (name) {
+  if (name && !(outrun && session.headAtStart === undefined)) {
     await ctx.act("write the reviewer's verdict to the item's log", refKey(job.item), async () => {
-      const sha = job.head ?? (await ctx.deps.runner.head(job.branch));
+      const sha = (outrun ? session.headAtStart : job.head) ?? (await ctx.deps.runner.head(job.branch));
       if (changedSince(ctx, job)) return;
       await logLine(ctx, job.item, "reviewer", { sha, reviewer: name, focus: key, ...reviewFields(own), ...(session.model ? { model: session.model } : {}), ...(job.personAsked ? { criterion: job.personAsked } : {}) }, `The ${name} review of ${sha.slice(0, 7)} ${passes(own) ? "passed" : "asks for changes"}.`);
     });
@@ -1541,6 +1544,10 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
   }
   await keepDrafts(ctx, job, "reviewer", own.drafts);
   if (changedSince(ctx, job)) return undefined;
+  if (outrun) {
+    await reviewAgain(ctx, job, session);
+    return undefined;
+  }
   const { drafts: _kept, ...verdict } = own;
   job.reviewers = [...(job.reviewers ?? []).filter((each) => each.head === head && !(each.role === name && each.key === key)), { role: name, key, head, review: verdict, ...(job.personAsked ? { asked: job.personAsked } : {}) }];
   const said = `The ${name || "one reviewer's"} review ${passes(own) ? "approves" : `asks for changes (${plural(own.findings.length, "finding")})`}`;
@@ -1565,6 +1572,42 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
   return combined;
 }
 
+/**
+ * The head of the pushed branch when commits came to it since the review started that the branch here lacks. Those there before could not be
+ * merged in at its start, and the reviewer was told so (#282). A remote that cannot be read holds nothing back: only
+ * what was reviewed is merged.
+ */
+async function pushedSince(ctx: Context, job: Job, session: Session): Promise<string | null> {
+  try {
+    const { runner } = ctx.deps;
+    const there = (await runner.pushedHead?.(job.branch)) ?? null;
+    if (there === null || there === session.pushedAtStart) return null;
+    return (await runner.contains(job.branch, there, await runner.head(job.branch))) === true ? null : there;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The branch moved while the reviewer worked, so its approval is not for what is on the branch now (#612): the change is reviewed again. A
+ * branch that moves during every review (a reviewer that commits although it is told to change nothing) goes to a person once it was
+ * reviewed again as often as the limit of attempts says.
+ */
+async function reviewAgain(ctx: Context, job: Job, session: Session, pushed?: string): Promise<void> {
+  const from = session.headAtStart;
+  const what = `the reviewer approved ${from ? from.slice(0, 7) : "a revision that is not known"}, and ${job.branch} ${pushed ? `on ${ctx.config.remote} has other commits, up to ${pushed.slice(0, 7)}` : job.head ? `is at ${job.head.slice(0, 7)} now` : "moved"}`;
+  const times = (job.movedInReview ?? 0) + 1;
+  const max = persistenceLimits(ctx.config.settings.persistence.value).maxAttempts;
+  if (times > max) {
+    delete job.movedInReview;
+    // The answer repeats the hand-over, which sends a change with no approval to review (#591), not back to triage.
+    delete job.reviewedHead;
+    return park(ctx, job, { as: "escalated", retry: "hand-over" }, `Commits came to ${job.branch} during ${plural(times, "review")} in a row, and it was reviewed again ${plural(max, "time")}, the limit. Last: ${what}. See who commits there (the reviewer is told to change nothing), and answer here to have it reviewed again.`);
+  }
+  job.movedInReview = times;
+  return next(ctx, job, "review", `A commit came during the review: ${what}. Next: review of the branch as it is now.`);
+}
+
 /** A review's verdict as its log line has it: pass or fail, and its findings marked `[must]` or `[should]`. */
 function reviewFields(answer: ReviewAnswer): { verdict: "pass" | "fail"; findings: string[]; person?: string } {
   // The `must` findings first, so a clipped line (20 here, and a host's own limit) keeps them.
@@ -1577,7 +1620,7 @@ function reviewFields(answer: ReviewAnswer): { verdict: "pass" | "fail"; finding
 async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer, byRoles: boolean): Promise<void> {
   const { runner } = ctx.deps;
   await ctx.act("write the review to the item's log", refKey(job.item), async () => {
-    const sha = job.head ?? (await runner.head(job.branch));
+    const sha = job.reviewedHead ?? (await runner.head(job.branch));
     if (changedSince(ctx, job)) return;
     const fields = reviewFields(answer);
     // The reviewer's word on a person's review criterion (#462) goes with it, so a machine without the store reads it back.
@@ -1925,9 +1968,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     // The head the reviewer saw: one a fresh session's catch-up moved (work another machine pushed, merged in before the review, #282)
     // is a revision of its own, and the one reviewed.
     if (!nothing) await writeRevision(ctx, job);
-    if (job.head !== undefined) job.reviewedHead = job.head;
+    // An approval counts for the revision the reviewer started on: a commit made while it worked, by anyone, was not reviewed (#612).
+    const outrun = !nothing && passes(answer) && job.head !== session.headAtStart;
+    const reviewed = outrun ? session.headAtStart : job.head;
+    if (reviewed !== undefined) job.reviewedHead = reviewed;
     else delete job.reviewedHead;
-    await writeReview(ctx, job, answer, byRoles);
+    if (!outrun || reviewed !== undefined) await writeReview(ctx, job, answer, byRoles);
     if (changedSince(ctx, job)) return;
     await keepDrafts(ctx, job, "reviewer", answer.drafts);
     if (changedSince(ctx, job)) return;
@@ -1940,6 +1986,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (answer.verdict === "approve" && must.length === 0) {
       // A person overturned a decision while it was in review: back to the implementor, not on to the merge.
       if (overturnsBack(ctx, job)) return;
+      if (outrun) return reviewAgain(ctx, job, session);
+      // Commits another machine or a person pushed meanwhile: the next review's start brings them here, and that reviewer reads them.
+      const pushed = nothing ? null : await pushedSince(ctx, job, session);
+      if (changedSince(ctx, job)) return;
+      if (pushed !== null) return reviewAgain(ctx, job, session, pushed);
+      delete job.movedInReview;
       // The `should` findings go back to the implementor once ("fix"), or become one draft and the merge goes on.
       const should = answer.findings.filter((finding) => finding.severity === "should" && finding.text.trim());
       if (should.length > 0 && reviewSettings(ctx.config).shouldFindings === "fix" && job.shouldSent === undefined) {
@@ -1960,6 +2012,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       // Level 3: Scope Soup merges nothing below level 4. The implementor's own session is resumed to merge it.
       return backToImplementor(ctx, job, APPROVED, "The review approves. Next: the implementor merges it as the project's CLAUDE.md says.", { merge: true });
     }
+    delete job.movedInReview;
     const max = persistenceLimits(ctx.config.settings.persistence.value).maxFixRounds;
     if (job.fixRounds >= max) {
       const open = answer.findings.map((finding) => finding.text).join(" / ") || "none listed";

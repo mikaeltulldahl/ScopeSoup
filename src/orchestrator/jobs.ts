@@ -419,6 +419,8 @@ export interface Job {
   reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
+  /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
+  movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
   personApproved?: string;
   /** The criterion in words the newest review was asked to judge (#462), set when it starts: a later change of it asks a person. */
