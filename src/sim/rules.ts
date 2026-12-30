@@ -275,8 +275,12 @@ export const RULES: Rule[] = [
         // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine.
         if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level < 4) {
           const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
-          if (says && !says.test(card.reason) && !/not pushed yet|remote can be read/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
+          if (says && !says.test(card.reason) && !/not pushed yet/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
         }
+        // The tick looks for an owed hand-over's work only while the merge queue is on: a read that failed before says nothing now.
+        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level >= 4 && o.switches.mergeQueue !== "started" && /remote can be read/.test(card.reason)) return `${i.id} owes a hand-over and the merge queue is ${o.switches.mergeQueue}, but the card says "${card.reason}"`;
+        // No tick goes on with an Item in Backlog that has nothing under way: a person moves it to To do first.
+        if (i.w.kind === "not-started" && i.item.backlog && /the next tick/.test(card.reason)) return `${i.id} is in Backlog with nothing under way, but the card says "${card.reason}"`;
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
