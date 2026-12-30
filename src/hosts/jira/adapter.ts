@@ -343,12 +343,12 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     return readJiraThread(ref, comments, self, (id) => may.has(id), handbackFrom);
   }
 
-  /** Issues with an open question: read again each listing, so a deleted question comment is seen. */
+  /** Issues with an open question or a rewrite that waits: read again each listing, so a deleted comment of theirs is seen. */
   const parked = new Set<string>();
   const recordsHere = async (): Promise<RecordsView | null> => (await records?.read("none")) ?? null;
   const fill = (item: WorkItem, read: JiraRead, view: RecordsView | null): WorkItem => {
     const filled = applyJiraThread(item, read, recordIn(view, item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
-    if ((filled.openQuestions?.length ?? 0) > 0) parked.add(item.ref.id);
+    if ((filled.openQuestions?.length ?? 0) > 0 || filled.hostRecord?.rewrite) parked.add(item.ref.id);
     else parked.delete(item.ref.id);
     return filled;
   };

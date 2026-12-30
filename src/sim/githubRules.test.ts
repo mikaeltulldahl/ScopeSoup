@@ -943,4 +943,40 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("B7: a rewrite with no question whose comment was deleted on GitHub is asked no more once a poll has read the issue: seed 47, two machines, shrunk, with 20 seconds before the next tick", async () => {
+    await holdsOnMachines("B7", 47, { machines: 2, items: 4, level: 3, slots: 1, steps: 80, profile: "calm", personReviews: true, on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1001", v: 790641 },
+      { m: 0, kind: "pick", item: "1002", v: 84978 },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "close", item: "1003", state: "done" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1004", v: 641699 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1004", act: "delete-comment", v: 697677 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "move", item: "1004", v: 230182 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 644995 } },
+      { m: 0, kind: "act", a: { kind: "fair" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 0 } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 20000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "answer", item: "1004", v: 0 } },
+      { m: 1, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 1 } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "sync" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 2 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1004", v: 1066 } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 1860000 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1004", act: "reply", v: 3 } },
+    ]);
+  });
 });

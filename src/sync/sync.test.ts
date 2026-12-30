@@ -513,3 +513,15 @@ test("GitHub: comments from an old copy beside a fresh issue do not keep the ope
   for (let n = 0; n < 3; n++) await sync();
   assert.deepEqual(open(), ["Metric?"]);
 });
+
+test("GitHub: a waiting rewrite with no question, whose comment is deleted, leaves the store at the next poll, not at the next full pass (#543)", async () => {
+  const { fake, host, one, question, sync, stored } = await onGitHub();
+  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
+  const posted = await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+  for (let n = 0; n < 3; n++) await sync();
+  assert.equal(stored().hostRecord?.rewrite?.id, posted!.id);
+  assert.deepEqual(stored().openQuestions ?? [], []);
+  fake.deleteComment(Number(posted!.id));
+  await sync();
+  assert.equal(stored().hostRecord?.rewrite, undefined);
+});

@@ -5,6 +5,9 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "./sync.ts";
 import { createJiraHost } from "../hosts/jira/adapter.ts";
 import { FAKE_SITE, fakeJira } from "../hosts/jira/fakeJira.ts";
+import { writable } from "../hosts/jira/testHost.ts";
+import { syncHost } from "./syncHost.ts";
+import type { WorkItem } from "../model/types.ts";
 import { CLOUD_EMAIL, CLOUD_ROBIN, cloudIssues, TOKEN } from "../hosts/jira/fixtures.ts";
 
 test("a Jira project's Items reach the board's snapshot through the sync, and a later change comes in from the cursor", async () => {
@@ -25,4 +28,27 @@ test("a Jira project's Items reach the board's snapshot through the sync, and a 
   three.fields.updated = "2026-11-20T11:30:00.000+0000";
   await sync.refreshNow();
   assert.equal(works().get("DEMO-3")?.state, "done");
+});
+
+test("Jira: a waiting rewrite with no question, whose comment is deleted, leaves the store at the next poll (#543)", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const jira = writable(deployment);
+    const store = openStore(":memory:");
+    const sync = async (): Promise<void> => {
+      assert.deepEqual(await syncHost(store, jira.host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => new Date(jira.clock.ms).toISOString()), []);
+    };
+    const { work } = await jira.write.createWork!({ title: "Tide table", body: "Show the tides.", verification: "", lane: "todo" });
+    const posted = (await jira.write.postRewrite!(work, { round: 1, text: "Show the tides in metres.", original: "Show the tides." }))!;
+    const waiting = () => store.get<WorkItem>(work)?.hostRecord?.rewrite?.id;
+    await sync();
+    assert.equal(waiting(), posted.id);
+    // Another issue changes much later, so the next listing starts after this one's last change.
+    jira.clock.ms += 60 * 60_000;
+    await jira.write.createWork!({ title: "Harbour list", body: "", verification: "", lane: "todo" });
+    await sync();
+    jira.clock.ms += 60 * 60_000;
+    jira.fake.comments[work.id] = jira.fake.comments[work.id]!.filter((each) => each.id !== posted.id);
+    await sync();
+    assert.equal(waiting(), undefined, deployment);
+  }
 });
