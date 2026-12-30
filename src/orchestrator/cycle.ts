@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { keepsOf, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -684,6 +684,8 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   const texts = parkedOf(job)?.texts ?? [];
   // A person's review is approved or answered with findings by the answer's text (#462).
   const answer = ids.flatMap((id) => (item.answers ?? []).filter((given) => given.to === id).map((given) => given.answer)).join("\n");
+  // The Item starts again and the job goes: what an implementor that held for a quick answer left only here is pushed first (#271).
+  if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return false;
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
@@ -694,6 +696,24 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
     if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
   }
   return true;
+}
+
+/**
+ * A job that holds for a quick answer (#5) has not said that it owes a push, as any other wait has (`park`). Before it is forgotten its
+ * hold ends and its work goes to the remote. False when the job stays: the push failed (it is owed now, and tried again on its own), or a
+ * person changed the job meanwhile.
+ */
+async function savedHeldWork(ctx: Context, job: Job): Promise<boolean> {
+  if (keepsOf(job)?.is !== "holding" || job.unpushed) return true;
+  const local = await hasLocalWork(ctx, job);
+  if (changedSince(ctx, job)) return false;
+  setKeeps(job, undefined);
+  if (local) {
+    job.unpushed = { owed: true };
+    if (await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when its question was deleted`)) return false;
+  }
+  await ctx.act("remove the worktree", refKey(job.item), () => ctx.deps.runner.releaseWorkspace(job.workspace));
+  return !changedSince(ctx, job);
 }
 
 /**
