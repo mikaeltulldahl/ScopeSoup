@@ -32,7 +32,7 @@ test("each level needs what the ones below it need: claude from level 1, a check
 
 test("level 4 with mergeQueue.ci github needs a GitHub host with writes on and the remote's URL, not a check command", () => {
   const remoteUrl = "git@example.invalid:demo.git";
-  const off = levelChoices(config({ remoteUrl, mergeQueue: { ci: "github" }, host: { kind: "github", repo: "acme/widgets", write: false } }), () => true)[4];
+  const off = levelChoices(config({ remoteUrl, multiplayer: false, mergeQueue: { ci: "github" }, host: { kind: "github", repo: "acme/widgets", write: false } }), () => true)[4];
   assert.equal(off?.blocked, 'Level 4 needs a GitHub host with writes on (host: kind "github", write true), since mergeQueue.ci is "github".');
   assert.deepEqual([off?.asks, off?.pickable], [[], false]);
   assert.match(off?.text ?? "", /a pull request for each batch, every check on GitHub waited for.*needs a GitHub host with writes on/);

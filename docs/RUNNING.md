@@ -98,7 +98,7 @@ From a release, `scopesoup start` in the project's repository does the same with
 | Variable | Does |
 |---|---|
 | `SCOPESOUP_META_REPO` | A local git repository (its own top level, a bare repository or a submodule folder) whose meta ref (`refs/scopesoup/meta`) holds the items ([`META_BRANCH.md`](META_BRANCH.md), "Items on a meta branch"). Read from its object store, never checked out. |
-| `SCOPESOUP_META_WRITE` | `1` lets Scope Soup create and edit items, append to logs, and fetch and push the meta ref. Without it the ref is only read. Needs git 2.29 or newer. |
+| `SCOPESOUP_META_WRITE` | `1` lets Scope Soup create and edit items, append to logs, and fetch and push the meta ref. Without it only this machine's log lines are added to it, and only with a configuration in singleplayer ("Writes off"). Needs git 2.29 or newer. |
 | `SCOPESOUP_META_AUTHOR_NAME`, `SCOPESOUP_META_AUTHOR_EMAIL` | With `SCOPESOUP_META_WRITE=1`, required: the person meta commits are made as. The machine's git config is not used. |
 | `SCOPESOUP_META_PREFIX` | With `SCOPESOUP_META_WRITE=1`: this machine's prefix for the ids of items made here (`A` gives `A-12`). Never the same on two machines. Without it no item is created here, and Scope Soup says so at start. |
 | `SCOPESOUP_META_REMOTE` | The remote the meta ref is pushed to and fetched from. Default `origin`; `none` keeps it local. A push runs the repository's own `pre-push` hook. |
@@ -156,7 +156,7 @@ A project's settings are in two places, and each key is in exactly one of them. 
 - `keepAwake`: `true` (default) keeps a Windows laptop from sleeping while sessions run or work is waiting. See "Windows".
 - `labels.aiGenerated` (shared): off by default. `true` or a label name (default `"ai-generated"`) puts that label on an Item Scope Soup creates from an agent's output or whose description an accepted triage rewrite changed. Scope Soup never removes it.
 - `promptCacheTtl` (shared): how long the prompt cache of every Claude Code session stays warm, `"5m"` or `"1h"` (default). An implementor that stopped to ask keeps its claim, worktree, slot and session for a quick answer until just before the cache goes cold (58 minutes at `"1h"`, 3 at `"5m"`); then it wraps up and its work is pushed. Within a subscription's usage `"1h"` costs nothing extra; on usage credits or an API key a 1-hour cache write costs 2x the input price (5-minute: 1.25x). Copilot keeps about 5 minutes and has no choice.
-- `multiplayer` (private): `true` (default) shares `refs/scopesoup/*` on `remote` (Items, shared settings, Scope Soup's records of GitHub and Jira issues, leases, images with `media.push`). `false` keeps them in this clone, for a project with one machine ("Who can read Scope Soup's records" and "Singleplayer and claims" below). Work branches, the main branch and a GitHub or Jira host's Items are unchanged. Switching on reads the remote's shared settings first and asks when they name another project or host (#125, #127).
+- `multiplayer` (private): `true` (default) shares `refs/scopesoup/*` on `remote` (Items, shared settings, Scope Soup's records of GitHub and Jira issues, leases, images with `media.push`). `false` keeps them in this clone, for a project with one machine ("Who can read Scope Soup's records" and "Singleplayer and claims" below). Work branches, the main branch and a GitHub or Jira host's Items are unchanged. `true` needs `host.write: true` ("Writes off" below). Switching on reads the remote's shared settings first and asks when they name another project or host (#125, #127).
 - `level`: how much Scope Soup does on its own, 0 to 4 (default 0). See "Levels".
 - `claude` (private): the Claude Code provider's settings: `path` (see "Windows"), `prefixArgs` and `extraArgs`, `promptVia` (`"stdin"` default, or `"arg"`) and `dropApiKeyEnv` (default `true`: `ANTHROPIC_API_KEY` is taken out of the session's environment, so sessions draw from the subscription).
 - **The machine's store: `<home>/pace/`**, beside the list of projects in Scope Soup's home (`data/pace/` for a development checkout). The usage windows, the budgets and Copilot's month belong to the account, so the projects on one machine pace as one: `budgets.json` holds the two budgets, and each project's server writes its newest usage reading, its running sessions and its recent history there for the others to read. Deleting the folder loses only the budgets (back to 80 %). Another machine on the same account is not in it: what it uses shows as outside Scope Soup.
@@ -404,7 +404,7 @@ A job that waits at the review step when the level is lowered to 2 is resumed to
 
 `host` says where the items live: `{ "kind": "github", ... }`, `{ "kind": "metaBranch", ... }` or `{ "kind": "jira", ... }`. A relative path in the private file is relative to that file. A token is never in either file; a key with "token" in its name is refused.
 
-- **github**: `repo` (`owner/name`) and `write` (like `SCOPESOUP_WRITE=1`; with `write: false` the board says to close the issue by hand). The token is `SCOPESOUP_GITHUB_TOKEN`.
+- **github**: `repo` (`owner/name`) and `write` (like `SCOPESOUP_WRITE=1`; "Writes off" below). The token is `SCOPESOUP_GITHUB_TOKEN`.
   - **A fine-grained token's repository permissions** (with `write: false`, read is enough for each):
     - "Issues", read and write: the Items, their comments, labels, assignees, sub-issues and blocked-by links, and the relationships read once a minute.
     - "Pull requests", read and write: changes and their reviews; write opens a batch's pull request and comments on or closes it.
@@ -426,6 +426,8 @@ A job that waits at the review step when the level is lowered to 2 is resumed to
   - Jira has no pull requests, so changes stay on the git remote, as with the meta branch host: branches are `scopesoup/DEMO-12`, at levels 2 and 3 the session merges to the main branch of `remote`, at level 4 the merge queue pushes there. `mergeQueue.ci: "github"` is refused. Jira for Items with GitHub for changes (mixed hosts) is not built. The item commands work on a Jira host ("Item commands").
 
 **Who can read Scope Soup's records of GitHub and Jira issues.** They are on the meta branch of the code repository, not on the issue: session summaries, review findings, questions, verdicts and answers with the person's name, links, sizes, votes and machine names. In multiplayer, anyone who can read that repository can read them. **With a private tracker and a public code repository, this makes that text public.** Scope Soup warns when it sees that, on the board, at start and in the Connect dialog, but does not stop it. Singleplayer pushes none of it.
+
+**Writes off** (`write: false` in `host`, the default; #551) goes only with singleplayer (`"multiplayer": false`). A configuration with writes off in multiplayer is not valid, and Settings refuses the switch that would make one: with writes off the log of the work stays on each machine, so no machine would see what the others do. In singleplayer the agents run at every level, Scope Soup writes nothing on the host, and every line of its log (sessions, questions, answers, revisions, reviews, merges) goes on this machine's own meta ref, never pushed, from which the board is rebuilt when its database is lost. Items cannot be edited on the board. `write` is about the Items: work branches and merges go to the remote as the level says.
 
 **Singleplayer and claims.** Two singleplayer machines on one GitHub or Jira project do not see each other's claims, so both may start the same Item. Use multiplayer when more than one machine works on a project.
 
@@ -691,7 +693,7 @@ Validates the private file together with the project's shared settings, with the
 
 ## A GitHub project
 
-GitHub is the source of truth for a GitHub project: the issue is the Item, and Scope Soup's store is a cache of it ([`github-mapping.md`](github-mapping.md)). Look first with `SCOPESOUP_GITHUB_REPO` and a token and no configuration, or with `level: 0`. With writes on, Scope Soup's questions and rewrites appear as comments on the issues, and it closes the issue once main contains the branch. When it needs you, the issue carries `scopesoup:needs-decision`.
+GitHub is the source of truth for a GitHub project: the issue is the Item, and Scope Soup's store is a cache of it ([`github-mapping.md`](github-mapping.md)). Look first with `SCOPESOUP_GITHUB_REPO` and a token and no configuration, or with `level: 0`, or let agents work with nothing written on GitHub ("Writes off", singleplayer only). With writes on, Scope Soup's questions and rewrites appear as comments on the issues, and it closes the issue once main contains the branch. When it needs you, the issue carries `scopesoup:needs-decision`.
 
 ## The meta branch's format and upgrades
 

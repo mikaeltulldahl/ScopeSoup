@@ -4,7 +4,7 @@ The format of the data machines share, and how it is written. It is fixed: machi
 
 ## Items on a meta branch
 
-For a project whose items live in its own repository, the host is `src/hosts/metaBranch`. It reads one ref, `refs/scopesoup/meta` (a fixed name; the shared settings are on it too), straight from the object store with `git rev-parse`, `git ls-tree` and `git cat-file --batch`. It never checks the branch out, and fetches and writes only when writes are switched on ("Writing to the meta branch"). A repository without the ref is an empty project. The cursor of a listing is the meta commit plus the ids it returned, so a listing on an unchanged ref is free.
+For a project whose items live in its own repository, the host is `src/hosts/metaBranch`. It reads one ref, `refs/scopesoup/meta` (a fixed name; the shared settings are on it too), straight from the object store with `git rev-parse`, `git ls-tree` and `git cat-file --batch`. It never checks the branch out, and fetches, and writes more than its log lines, only when writes are switched on ("Writing to the meta branch"). A repository without the ref is an empty project. The cursor of a listing is the meta commit plus the ids it returned, so a listing on an unchanged ref is free.
 
 ```
 format                  the meta branch's format: a whole number and a line end
@@ -108,7 +108,7 @@ There is a change when there is a `revision` line: it has the item's id, the bra
 
 ## Writing to the meta branch
 
-With writes switched on (`SCOPESOUP_META_WRITE=1`), `src/hosts/metaBranch/writer.ts` creates items, edits `item.md` and appends log lines, through the write port (`createWork`, `editWork`, `appendLog`). Each returns the item (whose id may have moved, see below), whether it is shared, pending or local only, and whether the item is in conflict. Without writes the host changes nothing in the repository, not even by a fetch.
+With writes switched on (`SCOPESOUP_META_WRITE=1`), `src/hosts/metaBranch/writer.ts` creates items, edits `item.md` and appends log lines, through the write port (`createWork`, `editWork`, `appendLog`). Each returns the item (whose id may have moved, see below), whether it is shared, pending or local only, and whether the item is in conflict. With writes off, Scope Soup in singleplayer only appends log lines, on this machine's ref (`src/hosts/localLog.ts`, #551); otherwise the host then changes nothing in the repository, not even by a fetch.
 
 **One write, one commit.** The writer builds the new files with `git hash-object`, the changed directories with `git mktree --batch`, the commit with `git commit-tree`, and moves the ref with `git update-ref <ref> <new> <old>`. No checkout, no working directory, no index. When another writer on the machine moved the ref first, the write is planned again from the new value. The ref is never moved while a working copy has it checked out.
 

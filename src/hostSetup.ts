@@ -5,9 +5,11 @@
 // SCOPESOUP_META_* variables are then not read. The machine's name is only the file's `machineName`.
 
 import { metaPartOf } from "./config/edit.ts";
+import { writesOffShared } from "./config/validate.ts";
 import type { HostConfig, ProjectConfig } from "./config/types.ts";
 import { createGitHubHost } from "./hosts/github/index.ts";
 import { createJiraHost } from "./hosts/jira/index.ts";
+import { logLinesOnly } from "./hosts/localLog.ts";
 import type { MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import { createMetaBranchHost, DEFAULT_META_REF } from "./hosts/metaBranch/index.ts";
 import type { Records } from "./hosts/records.ts";
@@ -37,6 +39,11 @@ export interface HostSettings {
   machine?: string;
   /** Scope Soup's records of the GitHub or Jira issues (#399); absent, the ones on `meta` when that is there too. */
   records?: Records;
+  /**
+   * The Items' logs are written on this machine where writes to the host are off (#551): Scope Soup itself, with a project configuration.
+   * Writes off go with singleplayer only. Absent for the item commands, which then only read.
+   */
+  localLog?: true;
   /** For a command that only reads: the meta branch is fetched and never pushed. */
   fetchOnly?: boolean;
 }
@@ -88,6 +95,16 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
 }
 
 /**
+ * Why Scope Soup does not start with these hosts, or null: the project is in multiplayer and one of them may not be written (#551). A file with
+ * both is refused where it is read (validate.ts); this is for a host the environment names. The item commands may still read it.
+ */
+export function writesOffRefusal(config: ProjectConfig, settings: HostSettings): string | null {
+  const kind = [settings.github, settings.meta].find((host) => host?.write === false)?.kind;
+  if (settings.from !== "environment" || !config.multiplayer || !kind) return null;
+  return `${writesOffShared(kind)} The host is from the environment here: ${kind === "github" ? "SCOPESOUP_WRITE=1" : "SCOPESOUP_META_WRITE=1"} turns writes on.`;
+}
+
+/**
  * The meta branch beside a GitHub or Jira project's host, in the project's clone, with writes on: its drafts (#339) and Scope
  * Soup's records of its issues (#399). Its commits are by the author `meta` in this machine's file names, else by Scope Soup, and
  * a draft's id has its prefix, else one made from the machine's name. Singleplayer (`shares`): this machine's meta ref only.
@@ -95,11 +112,12 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
 export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean, fetchOnly = false): MetaBranchHost {
   const part = metaPartOf(configFile);
   const prefix = part.prefix || `D${config.machineName.replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 16);
-  return createMetaBranchHost({
-    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, fetchOnly, idPrefix: prefix,
-    person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
-  });
+  return createMetaBranchHost({ repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, fetchOnly, idPrefix: prefix, person: authorOf(part) });
 }
+
+/** The author of this machine's meta commits: the one its file names, else Scope Soup. */
+const authorOf = (part: { authorName?: string; authorEmail?: string }): { name: string; email: string } =>
+  part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" };
 
 /**
  * Creates the hosts. A GitHub or Jira host that may be written never runs without Scope Soup's records: without them it would make no claim,
@@ -112,12 +130,13 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
   const meta = settings.meta;
   if (meta) {
     if (meta.write && !meta.prefix) log("Warning: no id prefix is set (meta.prefix in this machine's scopesoup.config.json, or SCOPESOUP_META_PREFIX), so no item can be created on this machine. Give each machine its own prefix (A, B, ...).");
-    const host = createMetaBranchHost({
+    const logOnly = !meta.write && settings.localLog === true && settings.machine !== undefined;
+    const made = createMetaBranchHost({
       repoDir: meta.repoPath,
-      ...(meta.write && meta.authorName && meta.authorEmail
+      ...((meta.write && meta.authorName && meta.authorEmail) || logOnly
         ? {
           allowWrites: true,
-          person: { name: meta.authorName, email: meta.authorEmail },
+          person: authorOf(meta),
           ...(settings.machine ? { machine: settings.machine } : {}),
           remote: meta.remote,
           ...(settings.shares ? { shares: settings.shares } : {}),
@@ -127,6 +146,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
         }
         : {}),
     });
+    const host = logOnly ? logLinesOnly(made) : made;
     configured.push(host);
     records ??= host.records ?? undefined;
   }

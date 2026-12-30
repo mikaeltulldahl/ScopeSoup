@@ -153,8 +153,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
   const wasSha = (item: Ref): string => sha256((deps.store.get<WorkItem>(item)?.body ?? "").trim());
 
   return {
-    // The meta branch: nothing closes an Item when its change merges but Scope Soup (#184).
-    ...(!write?.closeWork && write?.appendLog && write.editWork ? { closesItself: true as const } : {}),
+    // The meta branch, and any host with writes off (#551): nothing says that a change merged but Scope Soup (#184).
+    ...(!write?.closeWork && write?.appendLog ? { closesItself: true as const } : {}),
     ...(claimMachine ? { claimant: `${SCOPESOUP.who}@${claimMachine}` } : {}),
     // Claims are written by themselves where other machines can see them: a shared meta branch, or the records of a GitHub or Jira project.
     // Read each time: a meta branch is shared only in multiplayer, which can be switched while Scope Soup runs.

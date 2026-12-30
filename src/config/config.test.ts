@@ -370,7 +370,7 @@ test("claude.path with a directory is resolved against the configuration file; a
 });
 
 test("host: a meta branch host is the meta ref of the project's repository, shared with its remote", () => {
-  const plain = good({ project: "p", machineName: "laptop-a", repoPath: "clone", host: { kind: "metaBranch" } });
+  const plain = good({ project: "p", machineName: "laptop-a", repoPath: "clone", multiplayer: false, host: { kind: "metaBranch" } });
   assert.deepEqual(plain.host, { kind: "metaBranch", repoPath: resolve(BASE, "clone"), write: false, remote: "origin", fetchSeconds: 60 });
   const full = good({
     project: "p", machineName: "laptop-a", repoPath: "/srv/clone", remote: "upstream",
@@ -600,4 +600,24 @@ test("roles.implement.modelBySize names a model per triage size; only the implem
   assert.match(bad({ ...core, roles: { implement: { modelBySize: { small: "" } } } }), /roles\.implement\.modelBySize\.small must be a model name/);
   assert.match(bad({ ...core, roles: { implement: { modelBySize: "opus" } } }), /roles\.implement\.modelBySize must be an object/);
   assert.match(bad({ ...core, roles: { review: { modelBySize: { small: "haiku" } } } }), /roles\.review/);
+});
+
+test("writes off go with singleplayer only (#551): a file with both is refused, for each host, and says why and what to do", () => {
+  const base = { project: "p", machineName: "laptop-a", repoPath: "/srv/clone" };
+  const hosts = {
+    GitHub: { kind: "github", repo: "harbour/tides" },
+    Jira: { kind: "jira", site: "https://example.atlassian.net", project: "DEMO", deployment: "cloud", email: "robin@example.test" },
+    "the meta branch": { kind: "metaBranch" },
+  };
+  for (const [name, host] of Object.entries(hosts)) {
+    for (const said of [{}, { multiplayer: true }]) {
+      for (const write of [{}, { write: false }]) {
+        const why = bad({ ...base, ...said, host: { ...host, ...write } });
+        assert.ok(why.includes(`Writes to ${name} are off and the project is in multiplayer, which cannot go together`), why);
+        assert.match(why, /no machine would see what the others do\. Use singleplayer: put "multiplayer": false in this machine's scopesoup\.config\.json.*turn writes on first/);
+      }
+      assert.equal(good({ ...base, ...said, host: { ...host, write: true } }).multiplayer, true);
+    }
+    assert.equal(good({ ...base, multiplayer: false, host: { ...host, write: false } }).host?.write, false);
+  }
 });

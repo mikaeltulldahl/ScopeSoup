@@ -30,6 +30,13 @@ type Obj = Record<string, unknown>;
 /** `machineName` has no default: two machines with the same name would treat each other's claims as their own. */
 export const MACHINE_NAME_MISSING = `machineName is required: this machine's name in claims and log lines, for example "machineName": "desk". Give every machine that shares the project its own name: two machines with the same name treat each other's claims as their own.`;
 
+/**
+ * Why a project cannot be in multiplayer with writes to its host off (#551): said by a file with both, and by each switch that would
+ * make one (Players, and Connect with writes off).
+ */
+export const writesOffShared = (kind: HostConfig["kind"]): string =>
+  `Writes to ${kind === "github" ? "GitHub" : kind === "jira" ? "Jira" : "the meta branch"} are off and the project is in multiplayer, which cannot go together: with writes off, Scope Soup's log of the work stays on each machine, so no machine would see what the others do. Use singleplayer: put "multiplayer": false in this machine's scopesoup.config.json, and Scope Soup starts with writes off. To work with other machines, turn writes on first, while in singleplayer ("Let Scope Soup write" where Settings connects a host), then switch Players to multiplayer.`;
+
 /** In setupCommand, this machine's own clone. */
 export const OWN_CLONE = "{{ownClone}}";
 
@@ -394,9 +401,7 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
   if (mergeQueue?.ci === "github" && host !== undefined && host.kind !== "github") {
     err(`mergeQueue.ci is "github", but the host is ${host.kind}: Scope Soup waits for CI on GitHub only for a project whose host is GitHub. Remove mergeQueue.ci, or set it to "local" to run checkCommand.`);
   }
-  if (host?.kind === "jira" && !host.write && level > 0) {
-    err(`level is ${level}, but the Jira host has writes off (host.write): Scope Soup can only show the Jira project's Items. Set host.write to true, or level to 0 (Watch).`);
-  }
+  if (host && !host.write && multiplayer) err(writesOffShared(host.kind));
 
   // --- core rule 1 ---
   for (const real of realPaths) {

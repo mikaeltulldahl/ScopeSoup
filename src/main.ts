@@ -52,7 +52,7 @@ import { metaSettings } from "./config/metaSettings.ts";
 import { repositoryOf } from "./config/shared.ts";
 import { takeTokens } from "./config/tokens.ts";
 import { recommendations } from "./config/recommend.ts";
-import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
+import { createHosts, describeHosts, hostSettings, writesOffRefusal, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
 import { remoteBranches } from "./items/remoteBranch.ts";
 import { jiraBoard } from "./items/jiraBackend.ts";
 import type { JiraHost } from "./hosts/jira/index.ts";
@@ -73,7 +73,7 @@ import type { Loop } from "./orchestrator/loop.ts";
 import { createKeepAwake, shouldStayAwake } from "./orchestrator/keepAwake.ts";
 import type { KeepAwake } from "./orchestrator/keepAwake.ts";
 import { readOnlyActions } from "./orchestrator/ports.ts";
-import { aiLabelOf } from "./config/types.ts";
+import { aiLabelOf, type ProjectConfig } from "./config/types.ts";
 import type { KeptLinkType, LabelChange, Ref, Session, WorkItem } from "./model/types.ts";
 import { itemDiff } from "./orchestrator/diff.ts";
 import { openInDiffTool } from "./orchestrator/diffTool.ts";
@@ -95,7 +95,7 @@ import { HEARTBEAT_MS, HISTORY_EVERY_MS, openMachineStore } from "./orchestrator
 import { historyWithMachine, isLive, shareWithMachine } from "./orchestrator/pacing.ts";
 import { watchLocalLogs } from "./orchestrator/localUse.ts";
 import type { Runner } from "./orchestrator/runner.ts";
-import type { AnswerWrite, Host, WorkPatch } from "./ports/host.ts";
+import type { AnswerWrite, Host, WorkPatch, WritePort } from "./ports/host.ts";
 import { createServer } from "./server/server.ts";
 import type { PickRequestPort, ScopeSoupServer } from "./server/server.ts";
 import { pickNeeds } from "./config/levels.ts";
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
     // Read each time: singleplayer (nothing fetched or pushed) can be switched on the Settings page.
     const repository = existsSync(configFile) ? privateWhere(configFile) : null;
     if (!repository?.machine) return;
-    const report = await shared.fetch(repository.repoPath, repository.remote, repository.machine, repository.multiplayer);
+    const report = await shared.fetch(repository.repoPath, repository.remote, repository.machine, repository.multiplayer && !neverShared);
     try {
       shareState = recordShare(store, report, iso(), repository.machine);
     } catch {
@@ -202,6 +202,8 @@ async function main(): Promise<void> {
   };
   /** Set below; the fetch carries out the picks requested of this machine once it is there. */
   let server: ScopeSoupServer | undefined;
+  /** Set below: this process may not share the meta ref, whatever the file says. */
+  let neverShared = false;
   await fetchShared();
   const sharedTimer = setInterval(() => void fetchShared(), 60_000);
   sharedTimer.unref();
@@ -209,6 +211,8 @@ async function main(): Promise<void> {
   const first = config?.load();
   if (first && !first.config) throw new Error(`${configFile}: ${first.error ?? "could not be read"}`);
   const hostSet = hostSettings(first?.config ?? null, env, (path) => resolve(path));
+  const refused = first?.config ? writesOffRefusal(first.config, hostSet) : null;
+  if (refused) throw new Error(refused);
   // What this machine lacks for the project's host (a token, the Jira Cloud email): the board asks for it ("Set up this machine"),
   // and until it is there the host is not read and no agent starts (#127).
   const setup = machineSetup(first?.config ?? null, env);
@@ -218,9 +222,16 @@ async function main(): Promise<void> {
     delete hostSet.meta;
     console.log(`This machine is not set up for the project's ${setup.kind === "jira" ? "Jira" : setup.kind === "github" ? "GitHub" : "meta branch"} host: ${setup.missing.join(" and ")} missing. The board asks for it; no agent starts until it is there and Scope Soup is started again.`);
   }
+  // A host the environment names, with writes off, is never shared: Settings refuses the switch, and a file edited by hand while Scope
+  // Soup runs shares nothing (#551).
+  const environmentHost = { ...hostSet };
+  const configRefusal = (config: ProjectConfig): string | null => writesOffRefusal(config, environmentHost);
+  neverShared = first?.config ? configRefusal({ ...first.config, multiplayer: true }) !== null : false;
   // Singleplayer or multiplayer as the file says now: a switch on the Settings page holds from the next sharing round.
-  const multiplayer = (): boolean => config?.load().config?.multiplayer ?? first?.config?.multiplayer ?? true;
+  const multiplayer = (): boolean => !neverShared && (config?.load().config?.multiplayer ?? first?.config?.multiplayer ?? true);
   if (hostSet.shares) hostSet.shares = multiplayer;
+  // With writes off (singleplayer only), the Items' logs are kept on this machine's meta ref (#551).
+  if (first?.config && !first.config.multiplayer) hostSet.localLog = true;
   // The Jira filter and components as the shared settings have them now (Settings changes them, #141).
   if (hostSet.jira) hostSet.jiraLive = () => { const host = config?.load().config?.host; return host?.kind === "jira" ? host : undefined; };
   const ignored = ignoredVariables(hostSet, env);
@@ -304,6 +315,8 @@ async function main(): Promise<void> {
   let queue: QueueDriver | undefined;
   // Set below: why nothing is written to the project's host, for the board's status line; absent while writes are on.
   let readOnly: string | undefined;
+  // Set below: with writes to the host off, the port that adds lines to its Items' logs on this machine (#551).
+  let logPort: { host: string; write: WritePort } | undefined;
   // Set below: where an approved draft goes on a GitHub or Jira project (its writable host), and how its link is written there.
   let draftsMoveTo: DraftsPort["moveTo"];
   if (config && first?.config && !setup) {
@@ -326,15 +339,16 @@ async function main(): Promise<void> {
     // Whether another machine may push an Item's work is the host actions' claims, made below (#271).
     let shared = (): boolean => false;
     runner = createRunner({ store, config: current, env: { ...env, SCOPESOUP_CONFIG: configFile }, onFinished: () => loop?.refresh(), stopped: (role) => roleStopped(store, role), resources: units, media, sharedWork: () => shared() });
-    // Without a host that may be written to, finished work stays on its local branch and the board says why (hostWrites).
+    // Without a host that may be written to the board says why (hostWrites).
     // Writing items (meta branch) is not that; a host that keeps items' logs itself (meta branch) gets the check and merging lines.
     const writes = await hostWrites(configured, hostSet.github?.repo, realGit, first.config.repoPath, first.config.remote);
     const writable = "host" in writes ? writes.host : undefined;
-    if ("off" in writes) readOnly = writes.off;
+    readOnly = writes.off;
+    if (writable?.write && writes.off) logPort = { host: writable.info.id, write: writable.write };
     restructureHost = writable?.write?.createWork ? writable : undefined;
     const actions = writable ? createHostActions({ host: writable, git: realGit, config: current, store }) : readOnlyActions;
     shared = () => actions.claims === true;
-    console.log("host" in writes ? `Writes to ${writes.host.info.id} are on.` : writes.off);
+    console.log(writes.off ?? `Writes to ${writable!.info.id} are on.`);
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
     if (writable && actions.editItem) {
       const logged = loggedLinkTypes(writable.write);
@@ -342,7 +356,7 @@ async function main(): Promise<void> {
     }
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
     const editLinks = actions.editItem;
-    if (beside && writable && writable.info.id !== beside.info.id) {
+    if (beside && writable && !writes.off && writable.info.id !== beside.info.id) {
       const labelMade = existsSync(configFile) ? (repo: string, name: string) => void recordInManifest(configFile, [{ kind: "label", repo, name }], "scopesoup") : undefined;
       draftsMoveTo = { kind: hostSet.github ? "github" : "jira", open: () => draftMoveTarget(hostSet, env, labelMade), ...(editLinks ? { link: (item: Ref, source: Ref) => editLinks(item, { links: { related: { add: [source], remove: [] } } }) } : {}) };
     }
@@ -540,6 +554,7 @@ async function main(): Promise<void> {
     port: env.SCOPESOUP_PORT ? Number(env.SCOPESOUP_PORT) : 0,
     allowLan: env.SCOPESOUP_ALLOW_LAN === "1",
     ...(itemHost?.write ? { items: { host: itemHost.info.id, write: itemHost.write, ...(itemHost.work ? { work: itemHost.work } : {}) } } : {}),
+    ...(logPort ? { logs: logPort } : {}),
     ...(itemHost?.info.machine ? { machine: itemHost.info.machine } : {}),
     ...(first?.config ? { requests: pickRequests(shared, configFile, first.config.machineName) } : {}),
     votes: (id: string) => configured.find((host) => host.info.id === id)?.votes,
@@ -642,6 +657,7 @@ async function main(): Promise<void> {
           configFile,
           onConfigChanged: () => loop?.refresh(),
           sharedSettings: shared,
+          configRefusal,
           recordShare: (report: SharingReport, machine: string) => {
             shareState = recordShare(store, report, iso(), machine);
           },

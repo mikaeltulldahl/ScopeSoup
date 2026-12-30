@@ -196,6 +196,8 @@ export interface EditOptions {
    * up under `backupRef`, the remote's used) or "mine" (this clone's settings pushed over the project's, for every machine).
    */
   players?: "join" | "mine";
+  /** Why this process refuses a configuration that is valid by itself, or null: a host the environment names, with writes off (#551). */
+  refuses?: (config: ProjectConfig) => string | null;
 }
 
 let defaultShared: SharedSettings | null = null;
@@ -362,6 +364,8 @@ export async function editConfig(file: string, change: unknown, options: EditOpt
   const nextShared = applied(shared.raw, parts.shared);
   const result = validateFiles(nextOwn, nextShared, dirname(path));
   if (!result.ok) return { ok: false, status: 400, errors: result.errors };
+  const refused = options.refuses?.(result.config);
+  if (refused) return { ok: false, status: 400, errors: [refused] };
   // Level 4's fields are set only with level 4; a null removes one below level 4, and at level 4 it is refused (the level needs it).
   const mergeQueue = MERGE_QUEUE_FIELDS.filter((key) => Object.hasOwn(change, key) && change[key] !== null);
   if (mergeQueue.length > 0 && result.config.level !== 4) {

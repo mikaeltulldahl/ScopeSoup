@@ -8,9 +8,10 @@ import { afterEach, test } from "node:test";
 import type { ProjectConfig } from "./config/types.ts";
 import { MACHINE_NAME_MISSING, validateConfig } from "./config/validate.ts";
 import { fakeIssues, ISSUES_API } from "./hosts/github/fakeIssues.ts";
-import { createTestRepo, itemMd } from "./hosts/metaBranch/testRepo.ts";
-import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
+import { cloneTestRepo, createTestRepo, itemMd } from "./hosts/metaBranch/testRepo.ts";
+import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside, writesOffRefusal } from "./hostSetup.ts";
 import { createServer } from "./server/server.ts";
+import type { WorkItem } from "./model/types.ts";
 import { openStore } from "./store/store.ts";
 import { createSync } from "./sync/index.ts";
 
@@ -58,7 +59,7 @@ const ENV = {
 };
 
 test("a host in the file wins over the environment, and the ignored variables are named", () => {
-  const settings = hostSettings(config({ repoPath: "/srv/clone", host: { kind: "metaBranch" } }, "/srv"), ENV, resolve);
+  const settings = hostSettings(config({ repoPath: "/srv/clone", multiplayer: false, host: { kind: "metaBranch" } }, "/srv"), ENV, resolve);
   assert.equal(settings.from, "file");
   assert.equal(settings.github, undefined);
   assert.equal(settings.meta?.repoPath, resolve("/srv/clone"));
@@ -97,13 +98,13 @@ test("a GitHub host that may be written never runs without records: a read-only 
 });
 
 test("a github host from the file still takes its token from the environment only", () => {
-  const settings = hostSettings(config({ repoPath: "/srv/clone", host: { kind: "github", repo: "owner/name" } }, "/srv"), {}, resolve);
+  const settings = hostSettings(config({ repoPath: "/srv/clone", multiplayer: false, host: { kind: "github", repo: "owner/name" } }, "/srv"), {}, resolve);
   assert.throws(() => createHosts(settings, {}), /SCOPESOUP_GITHUB_TOKEN is not set/);
 });
 
 test("the fetch watch sees a github host's requests (so the meta branch test below can fail)", async () => {
   const calls = watchFetch();
-  const settings = hostSettings(config({ repoPath: "/srv/clone", host: { kind: "github", repo: "owner/name" } }, "/srv"), { SCOPESOUP_GITHUB_TOKEN: "test-token" }, resolve);
+  const settings = hostSettings(config({ repoPath: "/srv/clone", multiplayer: false, host: { kind: "github", repo: "owner/name" } }, "/srv"), { SCOPESOUP_GITHUB_TOKEN: "test-token" }, resolve);
   const store = openStore(":memory:");
   const sync = createSync({ store, hosts: createHosts(settings, { SCOPESOUP_GITHUB_TOKEN: "test-token" }), intervalMs: 60_000 });
   await sync.refreshNow().catch(() => undefined);
@@ -222,7 +223,7 @@ test("machineName is required, and says why", () => {
 });
 
 test("the older host.machine loads with a notice and names nothing; SCOPESOUP_MACHINE is not read", () => {
-  const result = validateConfig({ project: "p", machineName: "desk", repoPath: "/srv/clone", host: { kind: "metaBranch", machine: "laptop-a" } }, "/srv");
+  const result = validateConfig({ project: "p", machineName: "desk", repoPath: "/srv/clone", multiplayer: false, host: { kind: "metaBranch", machine: "laptop-a" } }, "/srv");
   assert.ok(result.ok);
   assert.deepEqual(result.notices, ["host.machine was dropped: the top-level machineName names the machine now."]);
   assert.equal(result.config.host?.kind === "metaBranch" && "machine" in result.config.host, false);
@@ -242,9 +243,81 @@ test("machineSetup names what this machine lacks for the project's host: a token
   assert.deepEqual(machineSetup(config({ repoPath: "/srv/clone", host: jira }, "/srv"), {}), { kind: "jira", missing: ["jira.email", "SCOPESOUP_JIRA_TOKEN"] });
   assert.equal(machineSetup(config({ repoPath: "/srv/clone", host: { ...jira, email: "robin@example.test" } }, "/srv"), { SCOPESOUP_JIRA_TOKEN: "x" }), null);
   assert.deepEqual(machineSetup(config({ repoPath: "/srv/clone", host: { ...jira, deployment: "datacenter" } }, "/srv"), {}), { kind: "jira", missing: ["SCOPESOUP_JIRA_TOKEN"] });
-  assert.deepEqual(machineSetup(config({ repoPath: "/srv/clone", host: { kind: "github", repo: "acme/widgets", write: false } }, "/srv"), {}), { kind: "github", missing: ["SCOPESOUP_GITHUB_TOKEN"] });
-  assert.equal(machineSetup(config({ repoPath: "/srv/clone", host: { kind: "metaBranch" } }, "/srv"), {}), null);
+  assert.deepEqual(machineSetup(config({ repoPath: "/srv/clone", multiplayer: false, host: { kind: "github", repo: "acme/widgets", write: false } }, "/srv"), {}), { kind: "github", missing: ["SCOPESOUP_GITHUB_TOKEN"] });
+  assert.equal(machineSetup(config({ repoPath: "/srv/clone", multiplayer: false, host: { kind: "metaBranch" } }, "/srv"), {}), null);
   assert.deepEqual(machineSetup(config({ repoPath: "/srv/clone", host: { kind: "metaBranch", write: true } }, "/srv"), {}), { kind: "metaBranch", missing: ["meta.authorName", "meta.authorEmail", "meta.prefix"] });
   assert.deepEqual(machineSetup(config({ repoPath: "/srv/clone", host: { kind: "metaBranch", write: true, authorName: "Test Person", authorEmail: "test@example.invalid" } }, "/srv"), {}), { kind: "metaBranch", missing: ["meta.prefix"] });
   assert.equal(machineSetup(config({ repoPath: "/srv/clone", host: { kind: "metaBranch", write: true, authorName: "Test Person", authorEmail: "test@example.invalid", prefix: "A" } }, "/srv"), {}), null);
 });
+
+test("a host from the environment with writes off is refused in multiplayer, naming the variable that turns them on (#551)", () => {
+  const both = config({ repoPath: "/srv/clone" }, "/srv");
+  const meta = { SCOPESOUP_META_REPO: "/srv/meta" };
+  const github = { SCOPESOUP_GITHUB_REPO: "owner/name" };
+  assert.match(writesOffRefusal(both, hostSettings(both, meta, resolve)) ?? "", /meta branch are off .* SCOPESOUP_META_WRITE=1 turns writes on/);
+  assert.match(writesOffRefusal(both, hostSettings(both, github, resolve)) ?? "", /GitHub are off .* SCOPESOUP_WRITE=1 turns writes on/);
+  assert.equal(writesOffRefusal(both, hostSettings(both, { ...github, SCOPESOUP_WRITE: "1" }, resolve)), null);
+  // Of two hosts, one with writes off is enough: its Items' logs would stay here.
+  const author = { SCOPESOUP_META_AUTHOR_NAME: "Ada", SCOPESOUP_META_AUTHOR_EMAIL: "ada@example.com" };
+  assert.match(writesOffRefusal(both, hostSettings(both, { ...github, ...meta, ...author, SCOPESOUP_META_WRITE: "1" }, resolve)) ?? "", /GitHub are off .* SCOPESOUP_WRITE=1 turns writes on/);
+  assert.match(writesOffRefusal(both, hostSettings(both, { ...github, ...meta, SCOPESOUP_WRITE: "1" }, resolve)) ?? "", /meta branch are off .* SCOPESOUP_META_WRITE=1 turns writes on/);
+  assert.equal(writesOffRefusal(both, hostSettings(both, { ...github, ...meta, ...author, SCOPESOUP_WRITE: "1", SCOPESOUP_META_WRITE: "1" }, resolve)), null);
+  const alone = config({ repoPath: "/srv/clone", multiplayer: false }, "/srv");
+  assert.equal(writesOffRefusal(alone, hostSettings(alone, meta, resolve)), null);
+});
+
+// Writes off in singleplayer (#551), over real git: the log is on this clone's meta ref, and neither the host nor the remote gets anything.
+for (const kind of ["metaBranch"] as ("metaBranch" | "github")[]) {
+  test(`writes off in singleplayer: the log of an Item of ${kind} is on this machine's meta ref only`, async () => {
+    const fake = fakeIssues("harbour/tides", [1]);
+    globalThis.fetch = (async (input: string, init?: Parameters<typeof fake.fetch>[1]) => fake.fetch(String(input).replace("https://api.github.com", ISSUES_API), init)) as unknown as typeof fetch;
+    const origin = createTestRepo();
+    origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
+    const clone = cloneTestRepo(origin);
+    const start = createTestRepo();
+    if (kind === "metaBranch") {
+      start.commit("refs/scopesoup/meta", { "items/T-1/item.md": itemMd("T-1", "Sweep the yard", "todo") }, "2026-11-18T09:00:00Z");
+      clone.git(["fetch", "--quiet", start.dir, "refs/scopesoup/meta:refs/scopesoup/meta"]);
+    }
+    const project = config({ repoPath: clone.dir, multiplayer: false, host: kind === "github" ? { kind, repo: "harbour/tides", write: false } : { kind, write: false } }, clone.dir);
+    const beside = metaBeside(project, join(clone.dir, "scopesoup.config.json"), () => false);
+    const make = () => createHosts({ ...hostSettings(project, {}, resolve), localLog: true, shares: () => false, ...(kind === "github" ? { records: beside.records! } : {}) }, { SCOPESOUP_GITHUB_TOKEN: "test-token" }, () => undefined)[0]!;
+    const host = make();
+    const id = kind === "github" ? "1" : "T-1";
+    const item = { host: host.info.id, kind: "work" as const, id };
+    const file = kind === "github" ? "records/github/1.jsonl" : "items/T-1/log.jsonl";
+    try {
+      assert.deepEqual(Object.keys(host.write!).sort(), ["appendLog", "appendLogs"]);
+      const refs = origin.git(["for-each-ref"]);
+      const sha = "a".repeat(40);
+      const fields: Record<string, Record<string, unknown>> = {
+        question: { question: "Metres?" }, answer: { answer: "yes" }, session: { role: "implement", outcome: "succeeded", summary: "Built it." },
+        revision: { sha, branch: `scopesoup/${id}` }, review: { sha, verdict: "pass", findings: [] }, merged: { sha, target: "main" },
+      };
+      const kinds = Object.keys(fields);
+      for (const each of kinds) await host.write!.appendLog!(item, { kind: each, by: { who: "scopesoup", agent: true }, fields: fields[each]! });
+      const lines = clone.git(["show", `refs/scopesoup/meta:${file}`]).split("\n").map((line) => JSON.parse(line) as { kind: string; by: { machine: string } });
+      assert.deepEqual(lines.map((line) => line.kind), kinds);
+      assert.deepEqual([...new Set(lines.map((line) => line.by.machine))], ["laptop-a"]);
+      if (kind === "metaBranch") assert.equal(clone.git(["show", "refs/scopesoup/meta:items/T-1/item.md"]), itemMd("T-1", "Sweep the yard", "todo").trim());
+      assert.equal(origin.git(["for-each-ref"]), refs, "nothing went to the remote");
+      assert.deepEqual(fake.calls.filter((call) => !call.startsWith("GET ")), []);
+
+      // A new store reads the whole log back.
+      const store = openStore(":memory:");
+      const again = make();
+      const sync = createSync({ store, hosts: [again], intervalMs: 600_000, useWatch: false });
+      await sync.refreshNow();
+      assert.deepEqual(store.list<WorkItem>("work")[0]!.log?.map((line) => line.kind), kinds);
+      sync.stop();
+      await again.stop?.();
+      store.close();
+    } finally {
+      await host.stop?.();
+      await beside.stop();
+      clone.cleanup();
+      origin.cleanup();
+      start.cleanup();
+    }
+  });
+}

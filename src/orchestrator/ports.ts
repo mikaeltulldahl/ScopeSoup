@@ -284,7 +284,7 @@ export interface Actions {
    * `reason` says so in the close (a comment on the host, or the meta branch log's `edited` line). "by-hand": writes are off.
    */
   closeDone?(item: Ref, reason: string): Promise<"closed" | "by-hand">;
-  /** True where nothing closes an item when its change merges but Scope Soup itself (meta branch, writes on): a merge by a person is looked for too. */
+  /** True where nothing says an item's change merged but Scope Soup itself (meta branch; any host with writes off): a merge by a person is looked for too. */
   closesItself?: true;
   /**
    * Closes the item on its host as a duplicate of `of`, on the answer, written through; false when the item is not

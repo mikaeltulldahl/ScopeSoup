@@ -49,8 +49,13 @@ export async function remoteMismatch(git: Git, repo: string, remote: string, exp
   return null;
 }
 
-/** Where the orchestrator's writes go, decided once at start: a host, or why nothing is written, in words for the board. */
-export type HostWrites = { host: Host } | { off: string };
+/**
+ * Where the orchestrator's writes go, decided once at start: a host, or why nothing is written. `off` is in words for the board, and
+ * comes with a host whose writes are off but for the Items' logs, kept on this machine (`src/hosts/localLog.ts`).
+ */
+export type HostWrites = { host: Host; off?: string } | { off: string };
+
+const HOST_NAMES: Record<string, string> = { github: "GitHub", jira: "Jira", metaBranch: "the meta branch" };
 
 /**
  * The host the orchestrator writes to: one that can open changes or comment, else one that keeps items' logs (meta
@@ -60,6 +65,10 @@ export type HostWrites = { host: Host } | { off: string };
 export async function hostWrites(hosts: readonly Host[], github: string | undefined, git: Git, repo: string, remote: string): Promise<HostWrites> {
   const host = hosts.find((each) => each.write?.openChange || each.write?.comment) ?? hosts.find((each) => each.write?.appendLog);
   const why = host?.write?.openChange && github ? await remoteMismatch(git, repo, remote, `https://github.com/${github}`) : null;
-  if (host && !why) return { host };
-  return { off: `Read-only host: nothing is written to it${why ? ` (${why})` : ""}, and finished work stays on its local branch.` };
+  if (host && !why) {
+    // One that keeps only logs opens no change, comments nowhere and edits no Item.
+    const { openChange, comment, editWork } = host.write!;
+    return openChange || comment || editWork ? { host } : { host, off: `Writes to ${HOST_NAMES[host.info.id] ?? host.info.id} are off: Scope Soup changes no Item there. What it logs of the work stays on this machine.` };
+  }
+  return { off: `Read-only host: nothing is written to it${why ? ` (${why})` : ""}, and what the agents do is not logged.` };
 }
