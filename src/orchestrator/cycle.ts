@@ -1090,7 +1090,7 @@ async function workHeld(ctx: Context, job: Job): Promise<string | null> {
 export async function afterBuild(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
   if (ctx.config.level >= 3) {
     dropMark(job, "merge");
-    return next(ctx, job, "review", "Built. Next: review by another model.");
+    return next(ctx, job, "review", "Built. Next: review.");
   }
   return handOver(ctx, job, item);
 }
@@ -1367,7 +1367,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     afterAnswer(ctx, job, name, askedBy);
     return true;
   }
-  const where = (item ? itemRepository(ctx.deps.store, ctx.config, item.ref) : null) ?? (ctx.config.workspaces.kind === "pool" ? null : ctx.config.repoPath);
+  const where = itemRepository(ctx.deps.store, ctx.config, job.item);
   await park(
     ctx, job, { as: "escalated", retry: "hand-over" },
     `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${whereIsIt(ctx.config.remote, job.branch, null, where)} Answer here once it is merged, and Scope Soup looks again.`,

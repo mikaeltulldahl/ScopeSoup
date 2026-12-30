@@ -162,7 +162,7 @@ Show, in plain words:
 
 ```json
 {
-  "version": 1,
+  "version": <format>,
   "repoPath": "repo",
   "remote": "origin",
   "realPaths": ["C:/Work/shop"],
@@ -172,7 +172,7 @@ Show, in plain words:
 }
 ```
 
-  (with `"multiplayer": false` for singleplayer) and, on a new project only, the project's shared settings, written to its meta ref as one commit named after the person and pushed in multiplayer (Scope Soup reads them from there at once; the setup script goes on the branch `scopesoup/onboard` for the person to merge):
+  `<format>` is the format of the private file that this install reads: copy the number of `version` in `SCOPESOUP/src/config/example.config.json`, never one from memory. (With `"multiplayer": false` for singleplayer.) And, on a new project only, the project's shared settings, written to its meta ref as one commit named after the person and pushed in multiplayer (Scope Soup reads them from there at once; the setup script goes on the branch `scopesoup/onboard` for the person to merge):
 
 ```json
 {
@@ -227,7 +227,7 @@ pnpm --silent --dir "SCOPESOUP" settings:init "<config folder>/settings.json" --
 
 If it says the project has shared settings already, a teammate was first: nothing was written; go on as for joining. Then delete `<config folder>/settings.json` (the meta ref holds them now; they are changed on the Settings page), commit the script in `repoPath` (`git add .scopesoup`, then `git commit -m "Scope Soup's setup of a fresh clone"`, with the person's own git identity) and push the branch: `git push <remote> scopesoup/onboard`. Note it on offboarding's record (the manifest beside the config file): `pnpm --silent --dir "SCOPESOUP" offboard record setup-script --config "<absolute path to scopesoup.config.json>"`. Tell the person to merge it the way the project's changes merge (a pull request, or a merge); until it is on the main branch a setup fails and says the script is missing.
 
-`"version": 1` is the format of the private file. If there is no `settings:init`, the install is older than the shared settings on the meta ref: offer a newer one.
+If there is no `settings:init`, the install is older than the shared settings on the meta ref: offer a newer one.
 
 Exit code 1 lists each problem: fix what is plainly a mistake, ask about the rest, and run it again. Exit code 0: the file is valid; show any recommendations.
 
