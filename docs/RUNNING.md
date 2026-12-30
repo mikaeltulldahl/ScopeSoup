@@ -233,7 +233,7 @@ Four switches, each on the overview lane it feeds, and the stop switch in the bo
 
 A paused lane has a muted header and says "paused" ("stopped" after Stop). Below the level that uses a role its switch is not shown, and with no configuration file none are. `GET /api/status` carries the four switches, `agents` and `level`.
 
-**Items with no triage.** At level 0 the overview says once there are ready Items that have none. Level 1 with triage started triages every one. From level 1 the Backlog has a divider: above it the Items that passed a triage, in planned order; below it, "Not triaged yet · N", in the order their triages run (oldest first, `priority:blocker` or `priority:critical` ahead, `priority:minor` behind), `maxParallelSessions` at a time.
+**Items with no triage.** At level 0 the overview says once there are ready Items that have none. Level 1 with triage started triages every one in To do, and none in Backlog. From level 1 To do has a divider: above it the Items that passed a triage, in planned order; below it, "Not triaged yet · N", in the order their triages run (oldest first, `priority:blocker` or `priority:critical` ahead, `priority:minor` behind), `maxParallelSessions` at a time.
 
 **The merge queue switch and the queue's own pause are two things.** The queue pauses itself when it cannot go on safely (a refused push, an unusable check): `orchestrator.queue_paused`, and only **Resume the queue** on the Merge queue page lets it go on. The switch is a person's switch over all merging. The queue merges only while both are clear.
 
