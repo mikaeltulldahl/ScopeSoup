@@ -17,7 +17,7 @@ import { overlaps, within } from "../config/validate.ts";
 import type { Ref, Session } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
-import { BRANCH_PREFIX, PathRefused, realish, workspaceKey } from "./paths.ts";
+import { BRANCH_PREFIX, PathRefused, realish, samePath, workspaceKey } from "./paths.ts";
 import { slotPathFor } from "./slots.ts";
 import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } from "./leftovers.ts";
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
@@ -119,12 +119,6 @@ function commit(store: Store, at: string, change: (holdings: Holdings) => void |
 function pool(config: ProjectConfig): { paths: string[]; projectSubdir: string } {
   if (config.workspaces.kind !== "pool") throw new Error("The project does not use a pool of clones.");
   return config.workspaces;
-}
-
-/** Whether two paths name one folder, links followed (macOS /var is /private/var; a Windows 8.3 short name is the long one). */
-export function samePath(a: string, b: string): boolean {
-  const [x, y] = [realish(a), realish(b)];
-  return within(x, y) && within(y, x);
 }
 
 /**

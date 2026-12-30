@@ -11,6 +11,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import type { Ref } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
+import { substDrive } from "./fixtures/drive.ts";
 import { git, isolateGitConfig } from "./fixtures/git-env.ts";
 import { createCheckRunner } from "./checkRunner.ts";
 import { realGit, realProcesses } from "./process.ts";
@@ -80,15 +81,15 @@ interface Switches {
   onCheck?: () => void;
 }
 
-function world(over: { remoteUrl?: string; rerunFiles?: boolean; settings?: Record<string, number>; ambient?: Record<string, string>; switches?: Switches; setup?: string[]; resources?: Record<string, unknown>[] } = {}): World {
+function world(over: { remoteUrl?: string; rerunFiles?: boolean; settings?: Record<string, number>; ambient?: Record<string, string>; switches?: Switches; setup?: string[]; check?: string[]; spaces?: string; resources?: Record<string, unknown>[] } = {}): World {
   const name = `w${++count}`;
   const remote = join(dir, `${name}.git`);
   git(dir, "clone", "-q", "--bare", seed, remote);
   const work = join(dir, `${name}-work`);
   git(dir, "clone", "-q", remote, work);
   const result = validateConfig({
-    project: "p", machineName: "laptop-a", repoPath: work, workspacesDir: join(dir, `${name}-spaces`), level: 4,
-    remoteUrl: over.remoteUrl ?? remote, checkCommand: checkCommand(join(dir, `${name}-marker`)),
+    project: "p", machineName: "laptop-a", repoPath: work, workspacesDir: over.spaces ?? join(dir, `${name}-spaces`), level: 4,
+    remoteUrl: over.remoteUrl ?? remote, checkCommand: over.check ?? checkCommand(join(dir, `${name}-marker`)),
     ...(over.setup ? { setupCommand: over.setup } : {}),
     ...(over.resources ? { resources: over.resources } : {}),
     ...(over.rerunFiles ? { rerunFilesCommand: rerunCommand(join(dir, `${name}-rerun.txt`)) } : {}),
@@ -149,6 +150,8 @@ test("failedFiles reads node's report and FAIL lines, and names the whole check 
   const out = "\u2716 failing tests:\n\ntest at file:///C:/work/queue/test/a.test.js:3:1\n\u2716 x (1ms)\nFAIL src/b.spec.ts > thing\n";
   assert.deepEqual(failedFiles(out, "C:\\work\\queue"), ["test/a.test.js", "src/b.spec.ts"]);
   assert.deepEqual(failedFiles("Segmentation fault"), [WHOLE_CHECK]);
+  // A tool may name its files by the drive the check ran on, or by where that drive really is.
+  assert.deepEqual(failedFiles("FAIL R:\\queue\\test\\a.test.js\nFAIL C:\\work\\queue\\src\\b.spec.ts", "R:\\queue", "C:\\work\\queue"), ["test/a.test.js", "src/b.spec.ts"]);
 });
 
 test("failedFiles reads a file right after a cross, not one a test's name mentions", () => {
@@ -198,6 +201,25 @@ test("a green batch merges: three changes are built into one chain, checked once
   assert.equal(git(w.remote, "rev-list", "--merges", "--count", "main"), "0");
   assert.equal(git(w.remote, "rev-list", "--count", "main"), "4");
   assert.equal(w.driver.state().batches.at(-1)?.status, "done");
+});
+
+// `share`: the drive stands for a folder on a network share, as a mapped drive does. This machine's own administrative share, where it
+// is reachable.
+for (const share of [false, true]) test(`with the queue's clone on a ${share ? "drive of a network share" : "subst drive"}, a check run by cmd.exe runs in that folder`, { skip: process.platform !== "win32" && "Windows only" }, async (t) => {
+  const local = join(dir, `drive-${share}`);
+  mkdirSync(local);
+  const target = share ? `\\\\localhost\\${local.replace(":", "$")}` : local;
+  if (!existsSync(target)) return t.skip(`${target} cannot be reached`);
+  const drive = substDrive(target);
+  try {
+    const w = world({ spaces: drive.root, check: ["cmd.exe", "/d", "/c", "cd> where.log&& if exist f1.txt (exit 0) else (exit 1)"] });
+    await ready(w, "1", "f1.txt");
+    await w.driver.drain(w.sink);
+    assert.deepEqual(merged(w), ["1"], w.notes.join("\n"));
+    assert.equal(readFileSync(join(drive.root, "queue", "where.log"), "utf8").trim(), join(drive.root, "queue"));
+  } finally {
+    drive.remove();
+  }
 });
 
 test("the setup runs in the queue's clone once before the first check, not again while nothing watched changes", async () => {
