@@ -628,10 +628,10 @@ export async function deleteBranchInPool(deps: PoolDeps, branch: string): Promis
 }
 
 /**
- * Where the item's branch is checked out: the directory to run git in for its diff or its merge.
- * Worktrees: the reused worktree the item holds. Pool: the project's repository in the clone the item holds (or
- * held last, while its branch is there). Null when the item has none. Throws PathRefused when a
- * path check fails.
+ * Where the item's branch can be read: the directory to run git in for its diff or its merge.
+ * Worktrees: the reused worktree the item holds, else (it was freed, or holds another item now) the project's
+ * repository, whose branches every worktree shares. Pool: the project's repository in the clone the item holds (or
+ * held last, while its branch is there); null when the item has none. Throws PathRefused when a path check fails.
  */
 export function itemRepository(store: Store, config: ProjectConfig, item: Ref): string | null {
   if (config.workspaces.kind === "pool") {
@@ -641,5 +641,5 @@ export function itemRepository(store: Store, config: ProjectConfig, item: Ref): 
   }
   // The reused worktree the Item holds (or one an older Scope Soup made for it alone).
   const path = slotPathFor(store, config, workspaceKey(item));
-  return path !== null && existsSync(join(path, ".git")) ? path : null;
+  return path !== null && existsSync(join(path, ".git")) ? path : config.repoPath;
 }

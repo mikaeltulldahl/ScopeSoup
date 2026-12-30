@@ -40,8 +40,7 @@ export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
   }
   let enqueued;
   try {
-    // A change parked for a person has no worktree any more (park removes it); its branch is still in the main clone.
-    const repo = itemRepository(store, config, job.item) ?? (config.workspaces.kind === "pool" ? null : config.repoPath);
+    const repo = itemRepository(store, config, job.item);
     enqueued = await queue.enqueue(job.item, job.branch, repo, await runner.changedPaths(job.branch));
   } catch (error) {
     enqueued = { ok: false as const, reason: errorText(error) };
