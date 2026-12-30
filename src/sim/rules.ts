@@ -561,8 +561,9 @@ export const RULES: Rule[] = [
         // Another machine's question is that machine's to withdraw, and its own check of this rule judges it (multiplayer).
         const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!o.machine && !!q.by.agent && !!q.by.machine && q.by.machine !== o.machine;
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
-          // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
-          const words = q.question.replace(/"[^"]*"/g, '""');
+          // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count. Nor does who
+          // asked, in the question's last words (#515).
+          const words = q.question.replace(/"[^"]*"/g, '""').replace(/ \(asked by (?:triage|the implementor) of [^\s()]+\)$/, "");
           // The host has a link proposal until the first tick after the close was read; no board shows it (above).
           const waits = linksAsked(q.question).filter((id) => readAt[id] === ticks);
           const named = closed.find((id) => !waits.includes(id) && new RegExp(`\\b${id}\\b`).test(words));

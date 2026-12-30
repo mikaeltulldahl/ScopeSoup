@@ -33,7 +33,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 21, long: true, what: "as seed 6, with a question whose needs-decision label GitHub did not take" },
   { rule: "M9", seed: 15, long: true, what: "a person assigned on GitHub during a triage: the machine's own claim stays in the record while the Item waits for answers" },
   // A job that another machine's work or answer has overtaken stays where it was.
-  { rule: "A7", seed: 2, long: false, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
   { rule: "A7", seed: 2, long: true, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
   { rule: "A7", seed: 14, long: true, what: "as seed 2" },
   { rule: "P7", seed: 38, long: true, what: "the job stays parked on a rewrite that a newer question or rewrite of the other machine has replaced" },
