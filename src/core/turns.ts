@@ -298,7 +298,7 @@ function textWaitTurn(situation: Situation, ctx: TurnContext): Draft | null {
 
 /**
  * The last three causes of #211, after the lane's own switch, level and usage words: the retry timer, a claim by an agent (another
- * machine's, or Scope Soup's own left over), then `slot`, the words for a free agent slot.
+ * machine's, or Scope Soup's own left over with no job here: with one, the claim is for its next step, #527), then `slot`, the words for a free agent slot.
  */
 function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draft {
   const { item, session } = situation;
@@ -312,7 +312,8 @@ function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draf
     return { actor: "agent", tone: "waiting", reason: `its ${job.step} step starts in ${left}` };
   }
   if (session?.status === "limit") return sessionTurn(session, ctx);
-  if (item.holder && item.holder.actor.bot && holdStands(item.holder, ctx.now.getTime())) return heldTurn(item, ctx);
+  const ours = !!job && item.holder?.actor.id === ctx.index.snapshot.claimant;
+  if (item.holder?.actor.bot && !ours && holdStands(item.holder, ctx.now.getTime())) return heldTurn(item, ctx);
   const away = elsewhereTurn(job);
   if (away) return away;
   // The review found nothing left and the close waits to read the remote (#424): nobody is asked.

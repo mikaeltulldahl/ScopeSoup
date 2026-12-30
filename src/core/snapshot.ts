@@ -53,6 +53,8 @@ export interface QueueHealth {
 export type { AgentsState, MergeQueueState };
 
 export interface Snapshot {
+  /** This machine's claimant, as its agents' claims name it (`scopesoup@<machine>`). Absent when the machine has no name. */
+  claimant?: string;
   works: WorkItem[];
   changes: Change[];
   runs: Run[];
