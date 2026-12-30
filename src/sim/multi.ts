@@ -24,7 +24,7 @@ import type { PickRequestPort } from "../server/server.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { FakeGit, GitOrigin } from "./git.ts";
 import { GithubSite } from "./github.ts";
-import { answerStands, GITHUB_RULES } from "./githubRules.ts";
+import { answerDeleted, answerStands, GITHUB_RULES } from "./githubRules.ts";
 import { MetaRemote } from "./metaHost.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { MultiObs, MultiRule } from "./multiRules.ts";
@@ -482,7 +482,7 @@ export class MultiWorld {
     return {
       step: this.step,
       final,
-      ...(site ? { host: "github", answerStands: (a: { item: string; text: string }) => answerStands({ posted: site.posted, asked: new Map([...site.fake.issues.keys()].map((id) => [id, this.machines[0]!.world.github!.answered(id)])) }, a) } : {}),
+      ...(site ? { host: "github", answerStands: (a: { item: string; text: string }) => answerStands({ posted: site.posted, asked: new Map([...site.fake.issues.keys()].map((id) => [id, this.machines[0]!.world.github!.answered(id)])) }, a), answerDeleted: (a: { item: string; text: string }) => answerDeleted(site.posted, a) } : {}),
       machines: this.machines.map((m) => ({
         name: m.name,
         items: m.world.items(),

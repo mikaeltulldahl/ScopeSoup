@@ -803,6 +803,7 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     const orphan = /rewrite comment 50000 waits on GitHub, and no job here is parked on it, after 3 ticks/;
     assert.equal(fires("P7", ...four(seen("1001", notStarted, waits, {}, decided))), null, "P1 says when it must be read");
     assert.match(fires("P7", ...four(seen("1001", notStarted, waits))) ?? "", orphan);
+    assert.match(fires("P7", ...four(seen("1001", notStarted, waits, {}, decided), { polled: true, full: true })) ?? "", /rewrite comment 50000 waits on GitHub by this machine's store, though it does not there/, "a poll read every issue, and the store keeps it");
 
     const posting = (w: W, machine: string): Observation[] => four(
       seen("1001", w, waits, { job: jobAt("1001", { kind: "parked", step: "triage", parked: { as: "escalated", reason: "github could not be written", at: AT, retry: "post" } } as JobAt) }),
@@ -842,6 +843,7 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.equal(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "fetch failed" }] })), null);
     assert.equal(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "GitHub 502 on /repos/harbour/tides/issues/1002: Server Error" }] })), null);
     assert.match(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "under way in Backlog" }] })) ?? "", stayed, "nothing runs on it");
+    assert.match(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "GitHub 422 on /repos/harbour/tides/issues/1002: Validation Failed" }] })) ?? "", stayed, "Scope Soup's own request was wrong");
     assert.match(fires("J5", before, moved({ moved: [], stayed: [] })) ?? "", stayed, "the board did not say so");
     assert.equal(fires("J5", watch(poll, [parent, child(false, true)]), moved({ moved: [], stayed: [] })), null, "in To do here, put in Backlog on GitHub");
   });
@@ -908,11 +910,13 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     const stopped = [event("orchestrator.stopped", "1001"), event("orchestrator.job_closed", "1001")];
     const start = { session: "s2", item: key("1002"), role: "triage", request: {} } as unknown as StartObs;
     const created: ScopeSoupEvent = { seq: 2, at: AT, kind: "session.created", actor: "orchestrator", data: { subject: ref("1002") } };
-    const next = (events: ScopeSoupEvent[], starts: StartObs[] = []): Observation => watch(tick, [seen("1001", { kind: "nothing" }, { state: "done" }), seen("1002", starts.length > 0 ? session : notStarted, {}, starts.length > 0 ? { job: jobAt("1002") } : {})], { events, started: starts });
+    const next = (events: ScopeSoupEvent[], starts: StartObs[] = []): Observation => watch(tick, [seen("1001", { kind: "nothing" }, { state: "done" }), seen("1002", starts.length > 0 ? session : notStarted, {}, starts.length > 0 ? { job: jobAt("1002"), live: [{ id: "s2", role: "triage" as const }] } : {})], { events, started: starts });
     assert.equal(fires("F3", running, read, next(stopped)), null);
     assert.equal(fires("F3", running, read, next([...stopped, created, event("orchestrator.started", "1002")], [start])), null);
     assert.match(fires("F3", running, read, next([created, event("orchestrator.started", "1002")], [start])) ?? "", /wrote session.created/, "no session ended, so no slot was freed");
     assert.match(fires("F3", running, read, next([...stopped, event("orchestrator.step", "1002")])) ?? "", /wrote orchestrator.step about 1002/, "another Item");
+    assert.match(fires("F3", running, read, next([...stopped, created, { ...created, seq: 3 }], [start])) ?? "", /wrote session.created/, "a second session on it");
+    assert.match(fires("F3", running, read, next([...stopped, created, event("orchestrator.job_closed", "1002")], [start])) ?? "", /wrote orchestrator.job_closed about 1002/, "more than its start");
     assert.match(fires("F3", running, read, read, next(stopped)) ?? "", /wrote orchestrator.stopped about 1001/, "read two ticks before");
   });
 
@@ -924,13 +928,18 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     ], made ? { requests: [{ step: 1, path: "/api/item/link", item: "1003", body: { add: { type: "blockedBy", item: "1001" } }, status: 200, response: {}, onGithub: true }] } : {});
     assert.equal(fires("H2", ring(true)), null);
     assert.match(fires("H2", ring(false)) ?? "", /1001 waits for itself through its blockers/);
+    // The person's link came first, and closed no ring: the parent 1001 was given to 1003 after it, by Scope Soup.
+    const first = watch(poll, [seen("1001", notStarted), seen("1003", { kind: "blocker", on: [key("1001")] }, { blockedBy: [ref("1001")] })], ring(true).requests.length > 0 ? { requests: ring(true).requests } : {});
+    assert.match(fires("H2", first, ring(false)) ?? "", /1001 waits for itself through its blockers/, "Scope Soup closed it");
   });
 
   test("A4: a held implementor's wrap-up runs while its question waits to be posted, and no other implementor starts then", () => {
     const start = (over: object): Observation => watch(tick, [seen("1004", { kind: "session", role: "implement" })], { started: [{ session: "s", item: key("1004"), role: "implement", limitAtStart: 2, request: { role: "implement", subject: ref("1004"), attempt: 1, workspace: "w", branch: "b", vars: {}, ...over } } as unknown as StartObs] });
-    const posting = watch(poll, [seen("1004", { kind: "posting" })]);
+    const asks = (keeps: object): Observation => watch(poll, [seen("1004", { kind: "posting" }, {}, { job: jobAt("1004", { kind: "parked", step: "implement", parked: { as: "escalated", reason: "github could not be written", at: AT, retry: "post" }, ...keeps } as JobAt) })]);
+    const posting = asks({ keeps: { is: "holding", until: AT } });
     assert.equal(fires("A4", posting, start({ resume: "agent-1", message: WRAP_UP })), null);
     assert.match(fires("A4", posting, start({})) ?? "", /implement started on 1004 while W was posting/);
+    assert.match(fires("A4", asks({}), start({ resume: "agent-1", message: WRAP_UP })) ?? "", /implement started on 1004 while W was posting/, "its implementor did not hold it");
     assert.match(fires("A4", posting, start({ resume: "agent-1", message: "Answered: yes." })) ?? "", /implement started on 1004 while W was posting/);
   });
 

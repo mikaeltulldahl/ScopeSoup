@@ -5,10 +5,12 @@ import { describe, it } from "node:test";
 import type { WorkItem } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
+import type { MultiAction } from "./multi.ts";
+import { playMulti } from "./multi.ts";
 import type { MachineObs, MultiObs } from "./multiRules.ts";
 import { MULTI_RULES } from "./multiRules.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
-import type { Ledger } from "./world.ts";
+import type { Action, Ledger } from "./world.ts";
 
 const T0 = Date.parse("2026-11-18T10:00:00.000Z");
 const iso = (minutes: number): string => new Date(T0 + minutes * 60_000).toISOString();
@@ -393,11 +395,27 @@ describe("on GitHub, the rules across machines read what a person did there, and
     assert.match(fires(first, after({ rewrite: true }, { jobs: {} }), both) ?? "", /laptop-b went on after the last person's input on it \(step 3\), and laptop-a started a triage session on it too, at step 5/);
   });
 
+  it("M9: a deleted comment counts as that decision only when its rewrite still waits", async () => {
+    // Two rounds of a triage: the first rewrite (50000) was answered, and the second (50003) waits.
+    const act = (a: Action): MultiAction => ({ m: 0, kind: "act", a });
+    const deletes = async (v: number): Promise<unknown> => {
+      let body: unknown;
+      await playMulti(1, { machines: 2, items: 1, level: 4, slots: 1, steps: 80, profile: "calm", on: "github", inspect: (world) => { body = world.machines[0]!.world.ledger.requests.find((r) => r.path === "/api/item/delete-comment")?.body; } }, undefined, [
+        act({ kind: "tick" }), act({ kind: "end", item: "1001", v: 2 }), act({ kind: "tick" }), act({ kind: "answer", item: "1001", v: 5 }), act({ kind: "tick" }), act({ kind: "tick" }),
+        act({ kind: "end", item: "1001", v: 0 }), act({ kind: "tick" }), act({ kind: "on-github", item: "1001", act: "delete-comment", v }),
+      ], "M9");
+      return body;
+    };
+    assert.deepEqual(await deletes(7), { ref: GH.replace("A-1", "1001"), comment: 50000, asked: false, rewrite: false });
+    assert.deepEqual(await deletes(4), { ref: GH.replace("A-1", "1001"), comment: 50003, asked: false, rewrite: true });
+  });
+
   it("M1: only one machine still has an answer whose comment a person deleted from a closed issue", () => {
     const has = (state: "done" | "todo", answers: string[]) => (name: string) => gh({ name, items: [{ ...issue, state }], answers: answers.map((answer) => ({ subject: issue.ref, answer })) as unknown as MachineObs["answers"] });
-    const end = (state: "done" | "todo", stands: boolean): string | null => firesOf("M1", on([has(state, ["yes 0"])("laptop-a"), has(state, [])("laptop-b")], [], 9, { final: true, answerStands: () => stands }));
+    const end = (state: "done" | "todo", stands: boolean, deleted = !stands): string | null => firesOf("M1", on([has(state, ["yes 0"])("laptop-a"), has(state, [])("laptop-b")], [], 9, { final: true, answerStands: () => stands, answerDeleted: () => deleted }));
     assert.equal(end("done", false), null);
     assert.match(end("done", true) ?? "", /act on different answers on A-1: only laptop-a has \["yes 0"\], only laptop-b \[\]/, "its comment stands: laptop-b missed it");
+    assert.match(end("done", false, false) ?? "", /act on different answers on A-1/, "it was never posted");
     assert.match(end("todo", false) ?? "", /act on different answers on A-1/, "an open issue is read again");
   });
 });

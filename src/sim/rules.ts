@@ -89,13 +89,13 @@ function ringIn(edges: ReadonlyMap<string, readonly string[]>): string | undefin
   });
 }
 
-/** Whether the only change of a wait for blockers since `before` is that a child not read here yet is now read, and is waited for by its id. */
-function becameKnown(before: string, i: ItemObs, o: Observation): boolean {
+/** Whether the only change of a wait for blockers since `before` is that a child not read here yet is now read (`known`: read since), and is waited for by its id. */
+function becameKnown(before: string, i: ItemObs, known: readonly string[]): boolean {
   if (i.w.kind !== "blocker") return false;
   const unread = unreadChildKey(i.id);
   const was = (/^blocker\((.*)\)$/.exec(before)?.[1] ?? "").split(",");
   const now = i.w.on.map((key) => key.split(":").pop()!);
-  const kids = o.items.filter((each) => each.item.parent && refKey(each.item.parent) === i.key && now.includes(each.id)).map((each) => each.id);
+  const kids = known.filter((id) => now.includes(id));
   return was.includes(unread) && !now.includes(unread) && kids.length > 0 && was.every((id) => id === unread || now.includes(id)) && now.every((id) => was.includes(id) || kids.includes(id));
 }
 
@@ -388,7 +388,7 @@ export const RULES: Rule[] = [
         const w = before.w;
         if (w.kind === "not-started" || (w.kind === "start" && w.cause === "slot")) return null;
         // A held implementor's wrap-up starts no step (#5): it goes on in its own session, also while its question waits to be posted.
-        if (w.kind === "posting" && s.role === "implement" && s.request.resume !== undefined && s.request.message === WRAP_UP) return null;
+        if (w.kind === "posting" && s.role === "implement" && s.request.resume !== undefined && s.request.message === WRAP_UP && keepsOf(before.job)?.is === "holding") return null;
         if (actedOn(o, s.item) || (w.kind === "start" && ((w.cause === "switch" && prev.switches[s.role] !== "started" && switchedOn(o, prev, s.role)) || (w.cause === "level" && levelIn(o, prev) > prev.level)))) return null;
         // A session that ended is settled by the tick first, and what follows may start in the same tick.
         if (w.kind === "session" && w.settling) return null;
@@ -1084,8 +1084,9 @@ export const RULES: Rule[] = [
       const last = ((memo.last ??= {}) as Record<string, string>);
       // What each Item was at the last tick.
       const ticked = ((memo.ticked ??= {}) as Record<string, string>);
-      // How many open children each Item had then.
-      const children = ((memo.children ??= {}) as Record<string, number | undefined>);
+      // How many open children each Item had then, and which of its children were read here, open or not.
+      const children = ((memo.children ??= {}) as Record<string, { count: number; read: string[] }>);
+      const childrenOf = (i: ItemObs): string[] => o.items.filter((each) => each.item.parent && refKey(each.item.parent) === i.key).map((each) => each.id);
       const state = (i: ItemObs): string => `${wText(i.w)}|${i.job ? stepAt(i.job) : "none"}`;
       let found: string | null = null;
       for (const i of o.items) {
@@ -1096,15 +1097,16 @@ export const RULES: Rule[] = [
         // so: the comparison waits for that tick (#255), unless something was said about the Item already.
         if (!isTick(o) && was !== undefined && was !== now && (w0!.startsWith("blocker(") || now.startsWith("blocker(")) && !subjects[i.key]) continue;
         last[i.key] = now;
-        const count = children[i.key];
-        children[i.key] = i.item.openChildren;
+        const had = children[i.key];
+        const read = childrenOf(i);
+        children[i.key] = { count: i.item.openChildren, read };
         // A wait for a blocker that began and ended between two ticks (a sync read it, a person closed the blocker) is no change to the
         // tick, which finds the Item as it last saw it, and says nothing (#304).
         const sawBefore = ticked[i.key];
         if (isTick(o)) ticked[i.key] = now;
         if (isTick(o) && w0!.startsWith("blocker(") && sawBefore === now) continue;
         // A child known only by the parent's count is now read under its own name: the same wait, on the same number of children.
-        if (was !== undefined && count === i.item.openChildren && was.split("|")[1] === now.split("|")[1] && becameKnown(w0!, i, o)) continue;
+        if (was !== undefined && had?.count === i.item.openChildren && was.split("|")[1] === now.split("|")[1] && becameKnown(w0!, i, read.filter((id) => !had.read.includes(id)))) continue;
         if (found || was === undefined || was === now) continue;
         // Changes that follow from the world alone (the clock, a switch, usage, a slot) are said once on the status line.
         if (w0!.startsWith(`start(`) && now.startsWith("start(") && w0!.split(",")[0] === now.split(",")[0]) continue;

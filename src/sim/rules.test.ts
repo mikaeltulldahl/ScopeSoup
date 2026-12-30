@@ -966,11 +966,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const child = (parent: string) => item("A-2", { kind: "not-started" }, { item: workItem("A-2", { parent: { host: "metaBranch", kind: "work", id: parent } }) });
     const waits = (on: string[], openChildren: number, parent = "A-1") => obs({ action: tick, items: [item("A-1", { kind: "blocker", on: on.map((id) => (id.startsWith("A-") && !id.includes(" ") ? key(id) : id)) }, { item: workItem("A-1", { openChildren }) }), child(parent)] });
     const unread = unreadChildKey("A-1");
-    assert.equal(fires("F1", waits([unread], 1), waits(["A-2"], 1)), null);
-    assert.equal(fires("F1", waits(["A-2", unread], 1), waits(["A-2"], 1)), null, "it blocks its parent too");
-    assert.match(fires("F1", waits(["A-2", unread], 2), waits(["A-2"], 1)) ?? "", /A-1 went from blocker\(A-2,A-1's unread child\).* with no event about it/, "one child fewer");
+    // Whose child A-2 is was not read yet.
+    const no = "A-9";
+    assert.equal(fires("F1", waits([unread], 1, no), waits(["A-2"], 1)), null);
+    assert.equal(fires("F1", waits(["A-2", unread], 1, no), waits(["A-2"], 1)), null, "it blocks its parent too");
+    assert.match(fires("F1", waits([unread], 1), waits(["A-2"], 1)) ?? "", /with no event about it/, "A-2 was known as its child all along: the unread one is closed, and A-2 open again");
+    assert.match(fires("F1", waits(["A-2", unread], 2, no), waits(["A-2"], 1)) ?? "", /A-1 went from blocker\(A-2,A-1's unread child\).* with no event about it/, "one child fewer");
     assert.match(fires("F1", waits([unread], 1, "A-9"), waits(["A-2"], 1, "A-9")) ?? "", /with no event about it/, "A-2 is no child of it");
-    assert.match(fires("F1", waits(["A-3", unread], 1), waits(["A-2"], 1)) ?? "", /with no event about it/, "A-3 left the wait too");
+    assert.match(fires("F1", waits(["A-3", unread], 1, no), waits(["A-2"], 1)) ?? "", /with no event about it/, "A-3 left the wait too");
   });
   it("K3", "a link change answered with OK is not on the host as answered (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });

@@ -63,6 +63,8 @@ export interface MultiObs {
   host?: "github";
   /** On GitHub: whether an answer's comment still stands there, as a person may delete it. */
   answerStands?(answer: { item: string; text: string }): boolean;
+  /** And whether it was there and is deleted, which an answer that was never posted is not. */
+  answerDeleted?(answer: { item: string; text: string }): boolean;
   /** The meta remote's files, by Item id. */
   remote: ReadonlyMap<string, MetaFiles>;
   requestLines: string[];
@@ -170,7 +172,7 @@ export const MULTI_RULES: MultiRule[] = [
           const x = answers(first, key);
           const y = answers(other, key);
           // GitHub does not say that a comment of a closed issue was deleted, so a machine that read the answer before keeps it (as P1 allows).
-          const kept = (answer: string): boolean => o.host === "github" && (a.state === "done" || a.state === "abandoned") && !(o.answerStands?.({ item: key, text: answer }) ?? true);
+          const kept = (answer: string): boolean => o.host === "github" && (a.state === "done" || a.state === "abandoned") && !(o.answerStands?.({ item: key, text: answer }) ?? true) && o.answerDeleted?.({ item: key, text: answer }) === true;
           const more = (these: string[], those: string[]): string[] => those.reduce((left, each) => (left.includes(each) ? left.toSpliced(left.indexOf(each), 1) : left), these);
           const [onlyX, onlyY] = [more(x, y), more(y, x)].map((only) => only.filter((answer) => !kept(answer)));
           if (onlyX!.length + onlyY!.length > 0) return `the machines act on different answers on ${idOf(key)}: only ${first.name} has ${JSON.stringify(onlyX!.map((each) => each.slice(0, 120)))}, only ${other.name} ${JSON.stringify(onlyY!.map((each) => each.slice(0, 120)))}`;
