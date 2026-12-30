@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, ScopeSoupEvent } from "../model/types.ts";
 import { ACTIVITY_EVENTS, buildActivity, duration, foldSessions, type ActivityInput } from "./activity.ts";
+import { linkQuestion, rewriteAsks } from "./questions.ts";
 import { at, batch, change, member, ref, session, T0, work } from "./testing.ts";
 
 const SOUP = { who: "scopesoup", machine: "laptop-a", agent: true };
@@ -217,6 +218,19 @@ test("a leftover ref kept in Scope Soup's clone shows on its Item, with the sha"
   const events = [event(-5, "orchestrator.leftover_kept", "orchestrator", { ref: "refs/tags/wip-3", sha: "3333333dddd", reason: "kept for a person" }, "demo:work:3")];
   const rows = buildActivity(input({ works: [work(3)], events }), T0).rows;
   assert.deepEqual(rows.map((row) => [row.items[0]?.id, row.text, row.tone]), [["3", "Kept wip-3 at 3333333 in Scope Soup's clone: an agent left it, and it holds work found nowhere else", "bad"]]);
+});
+
+test("a rewrite's question row tells its questions from the links it proposes, so it does not contradict its session's row (#538)", () => {
+  const asks = ["Which datum?", "Which unit?", linkQuestion("1", "conflictsWith", "2", "Tide units"), linkQuestion("1", "conflictsWith", "3", "Tide weeks")];
+  const item = work(1, {
+    log: [
+      line(-20, SOUP, "question", { question: rewriteAsks(1, asks), rewrite: 1, asks }),
+      line(-19, SOUP, "session", { role: "triage", model: "sonnet", outcome: "succeeded", summary: "Ready, small. 2 questions for a person." }),
+    ],
+  });
+  const [session, question] = buildActivity(input({ works: [item] }), T0).rows;
+  assert.equal(session!.detail, "Ready, small. 2 questions for a person.");
+  assert.match(question!.text, /^The triage's rewrite \(round 1\) asks 2 questions and proposes 2 links: 1\. Which datum\? 2\. Which unit\? 3\. Triage proposes a link: 1 conflicts with 2 /);
 });
 
 test("a session on a plan shows its share of the windows, as an estimate, and the fold adds it up", () => {

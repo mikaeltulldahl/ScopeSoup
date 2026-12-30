@@ -9,6 +9,7 @@ import { isOwnActor, SCOPE_SOUP, shownWriter } from "../model/logWords.ts";
 import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
 import type { Batch, Change, LogRecord, ScopeSoupEvent, Session, WorkItem } from "../model/types.ts";
 import { asOptions, optionText, refKey } from "../model/types.ts";
+import { asksWords } from "./questions.ts";
 import { type SettingChangeLike, settingsWords } from "./settingsWords.ts";
 import { totalUse, useWords } from "./usage.ts";
 import type { SessionUse } from "./usage.ts";
@@ -159,7 +160,10 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           break;
         case "question": {
           const proposal = asProposedRestructuring(f.proposal);
-          const text = proposal ? `Proposed a restructuring: ${opsWords(proposal.ops)}` : `${typeof f.rewrite === "number" ? `The triage's rewrite (round ${f.rewrite}) asks` : "Asked"}: ${clip(str(f.question))}`;
+          const asks = Array.isArray(f.asks) ? f.asks.map(str) : [];
+          const text = proposal ? `Proposed a restructuring: ${opsWords(proposal.ops)}`
+            : typeof f.rewrite === "number" && asks.length > 0 ? `The triage's rewrite (round ${f.rewrite}) ${asksWords(asks)}: ${clip(asks.map((each, n) => (asks.length > 1 ? `${n + 1}. ${each}` : each)).join(" "))}`
+            : `${typeof f.rewrite === "number" ? `The triage's rewrite (round ${f.rewrite}) asks` : "Asked"}: ${clip(str(f.question))}`;
           add({ ...base, kind: "question", text });
           break;
         }
