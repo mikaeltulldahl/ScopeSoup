@@ -5,6 +5,9 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "./sync.ts";
 import { createJiraHost } from "../hosts/jira/adapter.ts";
 import { FAKE_SITE, fakeJira } from "../hosts/jira/fakeJira.ts";
+import { writable } from "../hosts/jira/testHost.ts";
+import type { WorkItem } from "../model/types.ts";
+import { syncHost } from "./syncHost.ts";
 import { CLOUD_EMAIL, CLOUD_ROBIN, cloudIssues, TOKEN } from "../hosts/jira/fixtures.ts";
 
 test("a Jira project's Items reach the board's snapshot through the sync, and a later change comes in from the cursor", async () => {
@@ -25,4 +28,51 @@ test("a Jira project's Items reach the board's snapshot through the sync, and a 
   three.fields.updated = "2026-11-20T11:30:00.000+0000";
   await sync.refreshNow();
   assert.equal(works().get("DEMO-3")?.state, "done");
+});
+
+/** Two Items with an open question each, the second Item asked last. A full pass took them in, and a later poll found nothing new. */
+async function twoAsked(deployment: "cloud" | "datacenter") {
+  const jira = writable(deployment);
+  const store = openStore(":memory:");
+  const sync = (full = false) => syncHost(store, jira.host, { full, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => new Date(jira.clock.ms).toISOString());
+  const asked = [];
+  for (const title of ["Tide table", "Harbour list"]) {
+    const { work } = await jira.write.createWork!({ title, body: "", verification: "", lane: "todo" });
+    await jira.write.askQuestions!(work, [{ question: "Metric?", options: [{ label: "Yes", description: "Metres." }, { label: "No", description: "Feet." }], parked: "needs-decision", step: "triage" }]);
+    asked.push(work);
+  }
+  assert.deepEqual(await sync(true), []);
+  jira.clock.ms += 60 * 60_000;
+  await jira.write.createWork!({ title: "Buoy list", body: "", verification: "", lane: "todo" });
+  assert.deepEqual(await sync(), []);
+  const [first, second] = asked as [typeof asked[number], typeof asked[number]];
+  return { jira, store, sync, first, second, there: (id: string) => store.get<WorkItem>({ host: "jira", kind: "work", id }) !== null };
+}
+
+test("Jira: an issue deleted there leaves the board though the poll that saw it failed on another issue", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    // Failing at the other issue itself, and at its comments, which are read after every issue.
+    for (const at of [(id: string) => new RegExp(`/issue/${id}(?!/|\\d)`), (id: string) => new RegExp(`/issue/${id}/comment`)]) {
+      const { jira, sync, first, second, there } = await twoAsked(deployment);
+      jira.fake.issues.delete(first.id);
+      jira.fake.fail(at(second.id), 403, 1);
+      assert.equal((await sync()).length, 1);
+      assert.equal(there(first.id), true);
+      assert.deepEqual(await sync(), []);
+      assert.equal(there(first.id), false, deployment);
+      assert.equal(there(second.id), true);
+    }
+  }
+});
+
+test("Jira: an issue that was gone and is there again is on the board again", async () => {
+  const { jira, sync, first, there } = await twoAsked("cloud");
+  const issue = jira.fake.issues.get(first.id)!;
+  jira.fake.issues.delete(first.id);
+  assert.deepEqual(await sync(), []);
+  assert.equal(there(first.id), false);
+  jira.fake.issues.set(first.id, issue);
+  assert.deepEqual(await sync(true), []);
+  for (let n = 0; n < 2; n++) assert.deepEqual(await sync(), []);
+  assert.equal(there(first.id), true);
 });
