@@ -6,7 +6,6 @@ import { uptime } from "node:os";
 import { endGroup, isWindows, ownProcessGroup } from "../hosts/platform.ts";
 import { endWindowsTree, trackSpawn, trackedWindow, windowAround } from "../hosts/processTree.ts";
 import { retryGitOnce } from "../hosts/gitRetry.ts";
-import type { StoppableGit } from "../hosts/metaBranch/git.ts";
 import { gitIn } from "../hosts/metaBranch/git.ts";
 import type { Reach } from "../hosts/reach.ts";
 import { longestMs, remoteAsked } from "../hosts/reach.ts";
@@ -156,27 +155,16 @@ const realGitOnce = (args: string[], cwd: string, input?: string, env?: Record<s
 
 /**
  * `realGit`, whose fetch, push, ls-remote and clone do not wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or
- * are not run, with code 1 as when the remote refuses. After `stop`, which ends those still running, none is run.
+ * are not run, with code 1 as when the remote refuses. As `realGit`, nothing ends them when Scope Soup stops: a push finishes.
  */
-export function reachingGit(reach: Reach, limitMs: (command: string) => number = longestMs): Git & { stop(): Promise<void> } {
-  const asking = new Map<string, StoppableGit>();
-  let stopped = false;
-  const git: Git = async (args, cwd, input, env) => {
+export function reachingGit(reach: Reach, limitMs: (command: string) => number = longestMs): Git {
+  return async (args, cwd, input, env) => {
     if (remoteAsked(args) === null) return realGit(args, cwd, input, env);
-    if (stopped) return { code: 1, stdout: "", stderr: "Scope Soup is stopping" };
-    const asks = asking.get(cwd) ?? gitIn(cwd, { timeoutMs: limitMs, reach, env: process.env, terminal: true });
-    asking.set(cwd, asks);
     try {
-      const { code, stdout, stderr } = await asks(args, input, env);
+      const { code, stdout, stderr } = await gitIn(cwd, { timeoutMs: limitMs, reach, env: process.env, terminal: true })(args, input, env);
       return { code, stdout: stdout.toString("utf8"), stderr: stderr || (code === 0 ? "" : `git ${args.join(" ")} exited with code ${code}`) };
     } catch (error) {
       return { code: 1, stdout: "", stderr: (error as Error).message };
     }
   };
-  return Object.assign(git, {
-    async stop() {
-      stopped = true;
-      await Promise.all([...asking.values()].map((each) => each.stop()));
-    },
-  });
 }

@@ -714,7 +714,6 @@ async function main(): Promise<void> {
     clearInterval(mediaTimer);
     await shared.stop();
     await Promise.all([...configured, ...(beside ? [beside] : [])].map((host) => host.stop?.()));
-    await git.stop();
     await loop?.stop();
     runner?.stopAll("Scope Soup is stopping.");
     await keepAwake?.stop();

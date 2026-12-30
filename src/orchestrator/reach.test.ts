@@ -8,7 +8,7 @@ import { reachingGit } from "./process.ts";
 import { fetchMain } from "./worktree.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { TestClone } from "../hosts/metaBranch/testRepo.ts";
-import { createReach, longestMs, noAnswer, patience, remoteAsked } from "../hosts/reach.ts";
+import { createReach, noAnswer, patience, remoteAsked } from "../hosts/reach.ts";
 import { silentRemote } from "../hosts/silentRemote.ts";
 
 const cleanups: (() => void)[] = [];
@@ -39,20 +39,23 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     assert.equal(remoteAsked(["rev-parse", "origin/main"]), null);
   });
 
-  test("git is told to end a silent connection, except where a person set that or their ssh command themselves", () => {
+  test("git is told to end a silent connection, and what a person set themselves stays", () => {
     const http = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" };
-    const ssh = { GIT_SSH_COMMAND: "ssh -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4" };
+    const options = "-o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
+    const ssh = { GIT_SSH_COMMAND: `ssh ${options}` };
     assert.deepEqual(patience({}, ""), { ...http, ...ssh });
-    assert.deepEqual(patience({ GIT_SSH_COMMAND: "ssh -i key" }, ""), http);
+    assert.deepEqual(patience({ GIT_SSH_COMMAND: "ssh -i key" }, "core.sshcommand ssh -i other\n"), { ...http, GIT_SSH_COMMAND: `ssh -i key ${options}` });
+    assert.deepEqual(patience({}, 'core.sshcommand "C:/Program Files/Git/usr/bin/ssh.exe" -i key\n'), { ...http, GIT_SSH_COMMAND: `"C:/Program Files/Git/usr/bin/ssh.exe" -i key ${options}` });
+    assert.deepEqual(patience({ GIT_SSH_COMMAND: "plink -batch" }, ""), http);
+    assert.deepEqual(patience({}, "ssh.variant plink\n"), http);
     assert.deepEqual(patience({ GIT_SSH: "plink" }, ""), http);
-    assert.deepEqual(patience({}, "core.sshcommand ssh -i key\n"), http);
     assert.deepEqual(patience({ GIT_HTTP_LOW_SPEED_TIME: "5" }, ""), ssh);
     assert.deepEqual(patience({}, "http.https://example.invalid/.lowspeedtime 5\n"), ssh);
   });
 
   test("what git, curl and ssh say of a dead connection is told from a refusal", () => {
     for (const said of ["Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds", "Timeout, server example.invalid not responding.", "Connection timed out during banner exchange", "Failed to connect to example.invalid port 443 after 130211 ms: Couldn't connect to server"]) assert.equal(noAnswer(said), true, said);
-    for (const said of ["Permission denied (publickey).", "Could not resolve host: example.invalid", "! [rejected] main -> main (fetch first)"]) assert.equal(noAnswer(said), false, said);
+    for (const said of ["Permission denied (publickey).", "Could not resolve host: example.invalid", "Repository acme/timeout-lib not found.", "! [rejected] main -> main (fetch first)"]) assert.equal(noAnswer(said), false, said);
   });
 
   test("git ends a silent HTTP connection itself, and leaves a slow one that lives alone", async () => {
@@ -81,16 +84,14 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     assert.match(dead.stderr, /too slow/);
     assert.doesNotMatch(alive.stderr, /too slow/);
     assert.ok(alive.ms > 6000, `ended after ${alive.ms} ms`);
-    await git.stop();
   });
 
-  test("where git measures nothing a fetch ends at its limit; nothing is asked during the pause, and it works again after it", async () => {
+  test("where git measures nothing a fetch ends at its limit, and the others to that address fail at once", async () => {
     const { dir, tip, clone: cloned } = project();
     const [clone, other] = [cloned(), cloned()];
     const silent = await silentRemote();
     cleanups.push(silent.close);
-    let now = 0;
-    const git = reachingGit(createReach({ now: () => now, answerMs: 1000, pauseMs: 1000 }), () => 1500);
+    const git = reachingGit(createReach({ now: () => 0, answerMs: 1000, pauseMs: 1000 }), () => 1500);
     clone.git(["remote", "set-url", "origin", silent.url]);
     await assert.rejects(fetchMain(git, clone.dir, "main", "origin"), /did not finish within/);
     // A fetch and a push of the same tick fail at once.
@@ -103,15 +104,6 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     assert.equal(await fetchMain(git, other.dir, "main", "origin"), tip);
     clone.git(["remote", "set-url", "origin", dir]);
     assert.equal(await fetchMain(git, clone.dir, "main", "origin"), tip);
-    clone.git(["remote", "set-url", "origin", silent.url]);
-    now = 1000;
-    await git.stop();
-    assert.match((await git(["fetch", "origin"], other.dir)).stderr, /stopping/);
-    assert.equal(silent.asked(), 2);
-  });
-
-  test("a push may take long: its hooks run", () => {
-    assert.ok(longestMs("push") > longestMs("fetch"));
   });
 
   test("a command whose connection died pauses the remote only until it answers the question", async () => {

@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { devNull } from "node:os";
-import { patientSsh } from "../reach.ts";
+import { sshProgram } from "../reach.ts";
 import type { RunGit } from "./git.ts";
 import { isItemId, isMetaRef, isSha } from "./ids.ts";
 import type { TreeEntry } from "./merge.ts";
@@ -434,18 +434,18 @@ export async function commonDir(git: RunGit): Promise<string> {
 /**
  * The ssh command for fetch and push: the user's own (`GIT_SSH_COMMAND`, else `core.sshCommand`)
  * with `-o BatchMode=yes` added, so ssh never asks for a password or a host key; plain ssh in batch
- * mode, which ends a silent connection (`src/hosts/reach.ts`), when there is none. Null when `GIT_SSH` names a program that cannot take ssh's options:
+ * mode when there is none. Null when `GIT_SSH` names a program that cannot take ssh's options:
  * then nothing is changed.
  */
 export function sshCommand(fromEnv: string | undefined, configured: string | undefined, gitSsh: string | undefined): string | null {
   const own = fromEnv?.trim() || configured?.trim();
   if (own) {
     // PuTTY's plink (and TortoisePlink) take -batch, not OpenSSH's -o.
-    const program = (/^"([^"]+)"|^(\S+)/.exec(own)?.slice(1).find(Boolean) ?? "").replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+    const program = sshProgram(own);
     return program === "plink" || program === "tortoiseplink" ? `${own} -batch` : `${own} -o BatchMode=yes`;
   }
   if (gitSsh?.trim()) return null;
-  return `ssh -o BatchMode=yes ${patientSsh()}`;
+  return "ssh -o BatchMode=yes";
 }
 
 /** The environment for fetch, push and ls-remote: ssh that cannot prompt. */

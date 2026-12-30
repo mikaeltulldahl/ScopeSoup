@@ -110,7 +110,7 @@ test("resolveRef reads a commit, a tag's commit and a missing ref, and refuses a
 });
 
 test("ssh never prompts, and the user's own ssh command is kept", () => {
-  assert.equal(sshCommand(undefined, undefined, undefined), "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4");
+  assert.equal(sshCommand(undefined, undefined, undefined), "ssh -o BatchMode=yes");
   assert.equal(sshCommand("ssh -i ~/.ssh/work", undefined, undefined), "ssh -i ~/.ssh/work -o BatchMode=yes");
   // GIT_SSH_COMMAND wins over core.sshCommand, as in git.
   assert.equal(sshCommand("ssh -p 2222", "ssh -i other\n", undefined), "ssh -p 2222 -o BatchMode=yes");

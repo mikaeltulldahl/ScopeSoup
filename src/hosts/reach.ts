@@ -1,7 +1,7 @@
 // Git commands that ask a remote which does not answer (#589). A connection that hangs fails no command: a fetch, a push or an
 // ls-remote just does not end, and the tick waits for it. So git is told to end a connection over which nothing came for a minute
 // (`patience`): git measures its own connection, so one that died while the laptop slept ends and a slow one goes on. Where git cannot be
-// told (a person's own ssh command, `git://`), each command has a limit. Then `createReach` keeps the other commands of a tick from
+// told (an ssh that is not OpenSSH, `git://`), each command has a limit. Then `createReach` keeps the other commands of a tick from
 // waiting for the same remote: they fail at once until it answers a question asked beside them.
 
 import { gitCommand } from "./gitRetry.ts";
@@ -9,23 +9,27 @@ import { gitCommand } from "./gitRetry.ts";
 /** How long a connection may say nothing before git ends it. */
 export const SILENT_S = 60;
 
-/** The limit of a command where git measures nothing: a push runs hooks and a clone takes everything, the others are short. */
-export const longestMs = (command: string): number => (command === "push" || command === "clone" ? 60 : 10) * 60_000;
+/** The limit of a command, whatever git measures: a push runs hooks, and a clone or a fetch may bring a large repository over a slow line. */
+export const longestMs = (command: string): number => (command === "ls-remote" ? 10 : 60) * 60_000;
 
-/** OpenSSH's options for the same: no answer to four questions in a row, or none while it connects. */
-export const patientSsh = (silentS: number = SILENT_S): string =>
-  `-o ConnectTimeout=${Math.ceil(silentS / 2)} -o ServerAliveInterval=${Math.ceil(silentS / 4)} -o ServerAliveCountMax=4`;
+/** The program of an ssh command, without its folder: `ssh`, `plink`. */
+export const sshProgram = (command: string): string =>
+  (/^"([^"]+)"|^(\S+)/.exec(command.trim())?.slice(1).find(Boolean) ?? "").replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
 
 /**
- * What to add to the environment `env` of a git command so that it ends a silent connection. What a person set stays theirs: their ssh
- * command or low speed limit, in `env` or in git's configuration (`configured`: the output of `git config --get-regexp` for `OWN_SETTINGS`).
+ * What to add to the environment `env` of a git command so that it ends a silent connection. A person's own low speed limit stays, and
+ * so does their ssh command: OpenSSH's gets options after its own, of which ssh takes the first; another program is left alone.
+ * `configured`: the output of `git config --get-regexp` for `OWN_SETTINGS`.
  */
 export function patience(env: Readonly<Record<string, string | undefined>>, configured: string, silentS: number = SILENT_S): Record<string, string> {
   const ownHttp = env.GIT_HTTP_LOW_SPEED_LIMIT || env.GIT_HTTP_LOW_SPEED_TIME || /^http\..*lowspeed/im.test(configured);
-  const ownSsh = env.GIT_SSH_COMMAND || env.GIT_SSH || /^(core\.sshcommand|ssh\.variant)/im.test(configured);
+  // As git: the environment's command, the configured one (the last), the environment's program.
+  const own = env.GIT_SSH_COMMAND || [...configured.matchAll(/^core\.sshcommand (.+)$/gim)].at(-1)?.[1] || env.GIT_SSH;
+  const openSsh = !/^ssh\.variant/im.test(configured) && (own === undefined || (own !== env.GIT_SSH && sshProgram(own) === "ssh"));
   return {
     ...(ownHttp ? {} : { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(silentS) }),
-    ...(ownSsh ? {} : { GIT_SSH_COMMAND: `ssh ${patientSsh(silentS)}` }),
+    // No answer to four questions in a row, or none while it connects.
+    ...(openSsh ? { GIT_SSH_COMMAND: `${own ?? "ssh"} -o ConnectTimeout=${Math.ceil(silentS / 2)} -o ServerAliveInterval=${Math.ceil(silentS / 4)} -o ServerAliveCountMax=4` } : {}),
   };
 }
 
@@ -57,8 +61,8 @@ export interface ReachOptions {
   silentS?: number;
 }
 
-/** What git, curl, ssh and `gitIn` say of a connection that got no answer. */
-const NO_ANSWER = /timed out|timeout|too slow|after \d{5,} ms|did not finish within/i;
+/** What git, curl, ssh and `gitIn` say of a connection that got no answer. Their sentences: a repository may be named `timeout`. */
+const NO_ANSWER = / timed out|Timeout, server |Timeout was reached|Operation too slow|after \d{5,} ms: |did not finish within \d/;
 
 /** Whether git says that the connection itself got no answer; any other failure is one. */
 export const noAnswer = (said: string): boolean => NO_ANSWER.test(said);
