@@ -744,6 +744,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       return path !== null && existsSync(path) && (await hasUncommitted(git, path));
     },
 
+    async pushedHead(branch) {
+      const config = deps.config();
+      const repo = await repoWithBranch(config, branch);
+      if (repo === null || (await git(["remote", "get-url", config.remote], repo)).code !== 0) return null;
+      const there = await remoteBranch(git, repo, config.remote, branch);
+      return there === null ? null : (await git(["rev-parse", "--verify", "--quiet", `${there}^{commit}`], repo)).stdout.trim() || null;
+    },
+
     async clearBranches(closed) {
       const config = deps.config();
       const repos = config.workspaces.kind === "pool" ? poolRepos(config) : [config.repoPath];

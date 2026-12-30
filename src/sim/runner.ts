@@ -160,6 +160,11 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       const tree = workspace === undefined ? undefined : git.worktrees.get(workspace);
       return git.unpushed(branch) || (!!tree && tree.branch === branch && (tree.dirty.length > 0 || tree.untracked.length > 0));
     },
+    async pushedHead(branch) {
+      if (ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
+      git.fetchBranch(branch);
+      return git.remoteBranches.get(branch) ?? null;
+    },
     async clearBranches(closed) {
       const deleted: string[] = [];
       const kept: string[] = [];
