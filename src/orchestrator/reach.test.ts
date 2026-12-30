@@ -1,11 +1,14 @@
 // A remote that does not answer (#589): a server that takes the connection and says nothing, as a hung network does. No real host.
 
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { reachingGit } from "./process.ts";
 import { fetchMain } from "./worktree.ts";
+import { createMetaBranchHost } from "../hosts/metaBranch/adapter.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { TestClone } from "../hosts/metaBranch/testRepo.ts";
 import { createReach, noAnswer, patience, remoteAsked } from "../hosts/reach.ts";
@@ -43,14 +46,16 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     const http = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" };
     const options = "-o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
     const ssh = { GIT_SSH_COMMAND: `ssh ${options}` };
-    assert.deepEqual(patience({}, ""), { ...http, ...ssh });
-    assert.deepEqual(patience({ GIT_SSH_COMMAND: "ssh -i key" }, "core.sshcommand ssh -i other\n"), { ...http, GIT_SSH_COMMAND: `ssh -i key ${options}` });
-    assert.deepEqual(patience({}, 'core.sshcommand "C:/Program Files/Git/usr/bin/ssh.exe" -i key\n'), { ...http, GIT_SSH_COMMAND: `"C:/Program Files/Git/usr/bin/ssh.exe" -i key ${options}` });
-    assert.deepEqual(patience({ GIT_SSH_COMMAND: "plink -batch" }, ""), http);
-    assert.deepEqual(patience({}, "ssh.variant plink\n"), http);
-    assert.deepEqual(patience({ GIT_SSH: "plink" }, ""), http);
-    assert.deepEqual(patience({ GIT_HTTP_LOW_SPEED_TIME: "5" }, ""), ssh);
-    assert.deepEqual(patience({}, "http.https://example.invalid/.lowspeedtime 5\n"), ssh);
+    assert.deepEqual(patience("fetch", {}, ""), { ...http, ...ssh });
+    // A push waits for the server's hooks, which may say nothing for minutes.
+    assert.deepEqual(patience("push", {}, ""), { ...http, GIT_HTTP_LOW_SPEED_TIME: "600", ...ssh });
+    assert.deepEqual(patience("fetch", { GIT_SSH_COMMAND: "ssh -i key" }, "core.sshcommand ssh -i other\n"), { ...http, GIT_SSH_COMMAND: `ssh -i key ${options}` });
+    assert.deepEqual(patience("fetch", {}, 'core.sshcommand "C:/Program Files/Git/usr/bin/ssh.exe" -i key\n'), { ...http, GIT_SSH_COMMAND: `"C:/Program Files/Git/usr/bin/ssh.exe" -i key ${options}` });
+    assert.deepEqual(patience("fetch", { GIT_SSH_COMMAND: "plink -batch" }, ""), http);
+    assert.deepEqual(patience("fetch", {}, "ssh.variant plink\n"), http);
+    assert.deepEqual(patience("fetch", { GIT_SSH: "plink" }, ""), http);
+    assert.deepEqual(patience("fetch", { GIT_HTTP_LOW_SPEED_TIME: "5" }, ""), ssh);
+    assert.deepEqual(patience("fetch", {}, "http.https://example.invalid/.lowspeedtime 5\n"), ssh);
   });
 
   test("what git, curl and ssh say of a dead connection is told from a refusal", () => {
@@ -112,6 +117,34 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     await assert.rejects(reach.guard(ORIGIN, async () => true, dead), /not responding/);
     await wait(1);
     assert.equal(await reach.guard(ORIGIN, never, async () => ok), ok);
+  });
+
+  test("a read that hits its own short limit asks, and pauses nothing until that gets no answer", async () => {
+    const reach = createReach();
+    let said: (answered: boolean) => void = () => undefined;
+    const short = async (): Promise<never> => Promise.reject(new Error("git fetch did not finish within 10000 ms; it was ended"));
+    await assert.rejects(reach.guard(ORIGIN, () => new Promise((answer) => (said = answer)), short), /did not finish/);
+    assert.equal(await reach.guard(ORIGIN, never, async () => ({ code: 1, stderr: "refused" })).then((got) => got.code), 1, "it runs");
+    said(false);
+    await wait(1);
+    await assert.rejects(reach.guard(ORIGIN, never, async () => ok), /origin did not answer/);
+  });
+
+  // Of what a stop ends, only the host asks the same remote; the loop waits for its tick.
+  test("a push of the project's under way when Scope Soup stops finishes", { skip: process.platform === "win32" }, async () => {
+    const { dir, clone: cloned } = project();
+    const clone = cloned();
+    const hooks = join(clone.dir, "slow-hooks");
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, "pre-push"), "#!/bin/sh\ntouch \"$0.ran\"\nsleep 1\n", { mode: 0o755 });
+    clone.git(["config", "core.hooksPath", hooks]);
+    const reach = createReach();
+    const host = createMetaBranchHost({ repoDir: clone.dir, allowWrites: true, person: { name: "a", email: "a@example.invalid" }, machine: "laptop-a", idPrefix: "A", reach });
+    const pushed = reachingGit(reach)(["push", "origin", "origin/main:refs/heads/work"], clone.dir);
+    while (!existsSync(join(hooks, "pre-push.ran"))) await wait(20);
+    await host.stop?.();
+    assert.equal((await pushed).code, 0);
+    assert.match(clone.git(["ls-remote", dir, "refs/heads/work"]), /refs\/heads\/work/);
   });
 
   test("a refusal pauses nothing", async () => {

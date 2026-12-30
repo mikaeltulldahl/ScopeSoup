@@ -243,7 +243,7 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
     const remote = reach ? remoteAsked(args) : null;
     if (!reach || remote === null) return go();
     const own = await runOnce(["config", "--get-regexp", OWN_SETTINGS]);
-    const env = { ...extra, ...patience({ ...(options.env ?? gitEnvironment()), ...extra }, own.stdout.toString("utf8"), reach.silentS) };
+    const env = { ...extra, ...patience(gitCommand(args), { ...(options.env ?? gitEnvironment()), ...extra }, own.stdout.toString("utf8"), reach.silentS) };
     // By its address: two repositories may each have an `origin`, and a remote may get another address. This asks no remote.
     const key = (await runOnce(["ls-remote", "--get-url", remote])).stdout.toString("utf8").trim() || remote;
     return reach.guard({ key, name: gitCommand(args) === "clone" ? "the remote" : remote }, () => answers(remote, env), () => go(env));

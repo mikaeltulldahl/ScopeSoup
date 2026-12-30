@@ -7,7 +7,10 @@
 import { gitCommand } from "./gitRetry.ts";
 
 /** How long a connection may say nothing before git ends it. */
-export const SILENT_S = 60;
+const SILENT_S = 60;
+
+/** For a push over HTTP, times this: the server's hooks run before it answers, and not every server says meanwhile that it lives. */
+const PUSH_TIMES = 10;
 
 /** The limit of a command, whatever git measures: a push runs hooks, and a clone or a fetch may bring a large repository over a slow line. */
 export const longestMs = (command: string): number => (command === "ls-remote" ? 10 : 60) * 60_000;
@@ -18,16 +21,17 @@ export const sshProgram = (command: string): string =>
 
 /**
  * What to add to the environment `env` of a git command so that it ends a silent connection. A person's own low speed limit stays, and
- * so does their ssh command: OpenSSH's gets options after its own, of which ssh takes the first; another program is left alone.
+ * so does their ssh command: OpenSSH's gets options after its own, of which ssh takes the first; another program is left alone. Options
+ * win over `~/.ssh/config`.
  * `configured`: the output of `git config --get-regexp` for `OWN_SETTINGS`.
  */
-export function patience(env: Readonly<Record<string, string | undefined>>, configured: string, silentS: number = SILENT_S): Record<string, string> {
+export function patience(command: string, env: Readonly<Record<string, string | undefined>>, configured: string, silentS: number = SILENT_S): Record<string, string> {
   const ownHttp = env.GIT_HTTP_LOW_SPEED_LIMIT || env.GIT_HTTP_LOW_SPEED_TIME || /^http\..*lowspeed/im.test(configured);
   // As git: the environment's command, the configured one (the last), the environment's program.
   const own = env.GIT_SSH_COMMAND || [...configured.matchAll(/^core\.sshcommand (.+)$/gim)].at(-1)?.[1] || env.GIT_SSH;
   const openSsh = !/^ssh\.variant/im.test(configured) && (own === undefined || (own !== env.GIT_SSH && sshProgram(own) === "ssh"));
   return {
-    ...(ownHttp ? {} : { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(silentS) }),
+    ...(ownHttp ? {} : { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(command === "push" ? silentS * PUSH_TIMES : silentS) }),
     // No answer to four questions in a row, or none while it connects.
     ...(openSsh ? { GIT_SSH_COMMAND: `${own ?? "ssh"} -o ConnectTimeout=${Math.ceil(silentS / 2)} -o ServerAliveInterval=${Math.ceil(silentS / 4)} -o ServerAliveCountMax=4` } : {}),
   };
@@ -61,8 +65,11 @@ export interface ReachOptions {
   silentS?: number;
 }
 
-/** What git, curl, ssh and `gitIn` say of a connection that got no answer. Their sentences: a repository may be named `timeout`. */
-const NO_ANSWER = / timed out|Timeout, server |Timeout was reached|Operation too slow|after \d{5,} ms: |did not finish within \d/;
+/** What git, curl and ssh say of a connection that got no answer. Their sentences: a repository may be named `timeout`. */
+const NO_ANSWER = / timed out|Timeout, server |Timeout was reached|Operation too slow|after \d{5,} ms: /;
+
+/** `gitIn` ended the command at its limit. */
+const AT_LIMIT = /did not finish within \d/;
 
 /** Whether git says that the connection itself got no answer; any other failure is one. */
 export const noAnswer = (said: string): boolean => NO_ANSWER.test(said);
@@ -111,8 +118,10 @@ export function createReach(options: ReachOptions = {}): Reach {
       const started = Date.now();
       const failed = (said: string): void => {
         // One dead connection does not say that the remote is gone: it is asked at once, and the pause ends with its answer.
-        if (noAnswer(said)) pausedUntil.set(key, now() + pauseMs);
-        else if (Date.now() - started < SLOW_MS) return;
+        // Nor does the short limit of a read that a person waits for: that one only asks.
+        const took = Date.now() - started;
+        if (noAnswer(said) || (AT_LIMIT.test(said) && took >= answerMs)) pausedUntil.set(key, now() + pauseMs);
+        else if (!AT_LIMIT.test(said) && took < SLOW_MS) return;
         void ask(key, probe);
       };
       try {

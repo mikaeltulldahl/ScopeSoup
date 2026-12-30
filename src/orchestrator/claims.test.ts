@@ -146,7 +146,7 @@ test("while the remote hangs, the first try of a renewal waits for it and those 
   const silent = await silentRemote();
   cleanups.push(silent.close);
   let ms = 0;
-  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, { reach: createReach({ now: () => ms, answerMs: 1000, pauseMs: 120_000 }), networkTimeoutMs: 1000 });
+  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, { reach: createReach({ now: () => ms, answerMs: 900, pauseMs: 120_000 }), networkTimeoutMs: 1000 });
   for (const title of ["First", "Second"]) await (a.host.write?.createWork?.({ title, state: "todo", lane: "todo" }) as Promise<unknown>);
   assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
   const tip = a.clone.git(["rev-parse", REF]);
