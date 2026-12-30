@@ -2688,7 +2688,7 @@ export async function askAboutBranch(ctx: Context, item: WorkItem, branch: strin
 /**
  * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its
  * log names (`head`) must be on the branch here, on the remote's branch, or on main: one that only another machine has is on that machine,
- * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over (`bring`) reads the branch here, so the branch here is
+ * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over or a review (`bring`) reads the branch here, so the branch here is
  * made at the revision or moved up to it. Found nowhere, the job waits, says so once (`Job.elsewhere`, which the board shows) and asks
  * nobody; it goes on once the work is on the remote, or a person moves the Item to To do to start over. A revision a later restart, close
  * or reopen in the log set aside is not waited for.

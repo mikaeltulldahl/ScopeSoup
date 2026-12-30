@@ -1472,8 +1472,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
       continue;
     }
-    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344).
-    const away = await workHere(ctx, job, false);
+    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344). A review
+    // reads the branch here before it starts (`emptyBranch`), so one only on the remote is brought here first, as for a hand-over (#593).
+    const away = await workHere(ctx, job, stepAt(job) === "review");
     if (away !== null) {
       reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
