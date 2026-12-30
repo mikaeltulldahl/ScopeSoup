@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { CLEAN_DAY_MS, cleanUp, foldersInUse, homeOf, markInUse, unmarkInUse, launcherCmd, launcherSh, markStarted, previousFolder, readPointer, readState, revertFailedStart, setupHome, switchPointer, versionFolders, writePointer } from "./home.ts";
+import { agentLauncher, CLEAN_DAY_MS, cleanUp, foldersInUse, homeOf, markInUse, unmarkInUse, launcherCmd, launcherSh, markStarted, previousFolder, readPointer, readState, revertFailedStart, setupHome, switchPointer, versionFolders, writePointer } from "./home.ts";
 import { fakeReleaseFolder } from "./testRelease.ts";
 
 function withHome(run: (home: string) => void): void {
@@ -33,6 +33,16 @@ describe("Scope Soup's home: the pointer, going back and cleaning up", { concurr
     const newer = fakeReleaseFolder(home, "0.2.0");
     setupHome(newer, "linux");
     assert.equal(readPointer(home), "scopesoup-0.1.0");
+  }));
+
+  test("an agent runs the home's sh launcher; a release without a home or a launcher, and a checkout, have none", () => withHome((home) => {
+    const root = fakeReleaseFolder(home, "0.1.0");
+    assert.equal(agentLauncher(root), null, "not set up");
+    writePointer(home, "scopesoup-0.1.0");
+    assert.equal(agentLauncher(root), null, "no launcher");
+    setupHome(root);
+    assert.equal(agentLauncher(root), join(home, "bin", "scopesoup"));
+    assert.equal(agentLauncher(fakeReleaseFolder(home, "0.2.0", "checkout")), null);
   }));
 
   test("setup-home refuses a folder not named after its version", () => withHome((home) => {

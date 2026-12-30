@@ -55,7 +55,7 @@ export interface UsageAttribution {
   shares: UsageShares;
   /** Share by how it was split. */
   methods: Record<UsageMethod, number>;
-  /** Sessions that took a part, per role and per `who`. */
+  /** Sessions that ran in the span, per role and per `who`, whether or not the window rose then: the same for every window. */
   sessions: Record<SessionRole, number> & { [who: string]: number };
   /** How many resets fell in the span. */
   resets: number;
@@ -83,6 +83,10 @@ export function overlapMs(session: Pick<Session, "startedAt" | "finishedAt">, fr
   if (Number.isNaN(start) || Number.isNaN(end)) return 0;
   return Math.max(0, Math.min(end, to) - Math.max(start, from));
 }
+
+/** Whether a session ran at some time between `from` and `to`; one without an end still runs. */
+export const ranBetween = (session: Pick<Session, "startedAt" | "finishedAt">, from: number, to: number): boolean =>
+  Date.parse(session.startedAt) < to && (session.finishedAt === undefined || Date.parse(session.finishedAt) > from);
 
 /** One window's readings, oldest first. */
 function readingsOf(samples: readonly UsageSample[], kind: UsageWindowKind): Reading[] {
@@ -208,7 +212,6 @@ export function attributeUsage(samples: readonly UsageSample[], sessions: readon
     resets: 0,
     readings: 0,
   };
-  const took = new Set<string>();
   const readings = readingsOf(samples, kind);
   result.readings = readings.length;
   for (const change of changesOf(readings)) {
@@ -221,14 +224,13 @@ export function attributeUsage(samples: readonly UsageSample[], sessions: readon
     const hi = Math.min(change.to, options.to);
     if (hi <= lo) continue;
     const perMs = change.delta / Math.max(1, change.to - change.from);
-    splitRise(lo, hi, perMs, sessions, options.to, (_a, _b, key, amount, method, session) => {
-      if (session) took.add(refKey(session.ref));
+    splitRise(lo, hi, perMs, sessions, options.to, (_a, _b, key, amount, method) => {
       result.shares[key] = (result.shares[key] ?? 0) + amount;
       result.methods[method] += amount;
       result.total += amount;
     }, { from: change.from, to: change.to, ...(options.local ? { local: options.local } : {}) });
   }
-  for (const session of sessions) if (took.has(refKey(session.ref))) result.sessions[usageKey(session)] = (result.sessions[usageKey(session)] ?? 0) + 1;
+  for (const session of sessions) if (ranBetween(session, options.from, options.to)) result.sessions[usageKey(session)] = (result.sessions[usageKey(session)] ?? 0) + 1;
   return result;
 }
 
@@ -637,6 +639,10 @@ function shareWords(share: number): string {
   return `${(share * 100).toFixed(share >= 0.095 || share === 0 ? 0 : 1)} %`;
 }
 
+/** One session's share, or several sessions' together. They did work, so none reads as 0 %: the readings only showed no rise. */
+const sessionShare = (share: number): string => (share > 0 ? shareWords(share) : "under 0.1 %");
+const short = (words: string): string => words.replace(/^under /, "<");
+
 /**
  * A session's use in a few words: "$1.42", "2 premium requests", "≈ 4 % of 5 h · 0.6 % of week" (≈: an estimate). Empty for a
  * windows use without a window.
@@ -647,13 +653,13 @@ export function useWords(use: SessionUse): string {
     const n = Math.round(use.used * 10) / 10;
     return `${n} ${n === 1 ? use.unit.replace(/s$/, "") : use.unit}`;
   }
-  const parts = (["five_hour", "seven_day"] as const).flatMap((kind) => (use[kind] === undefined ? [] : [`${shareWords(use[kind])} of ${WINDOW_WORDS[kind]}`]));
+  const parts = (["five_hour", "seven_day"] as const).flatMap((kind) => (use[kind] === undefined ? [] : [`${sessionShare(use[kind])} of ${WINDOW_WORDS[kind]}`]));
   return parts.length === 0 ? "" : `≈ ${parts.join(" · ")}`;
 }
 
 /** A share of a window in a few characters: "12 %", "1.0 %", "<0.1 %". */
 /** A share for a table cell: "12 %", "0.4 %", "<0.1 %" (some use, too little to show as a number), "0 %". */
-export const shareShort = (share: number): string => shareWords(share).replace(/^under /, "<");
+export const shareShort = (share: number): string => short(shareWords(share));
 
 /**
  * A session's use for a table cell: "$1.42", "2 premium requests", "5 h: 1.0 % · week: <0.1 %" (the estimate is said in the
@@ -661,7 +667,7 @@ export const shareShort = (share: number): string => shareWords(share).replace(/
  */
 export function useShort(use: SessionUse): string {
   if (use.kind !== "windows") return useWords(use);
-  return (["five_hour", "seven_day"] as const).flatMap((kind) => (use[kind] === undefined ? [] : [`${WINDOW_WORDS[kind]}: ${shareShort(use[kind])}`])).join(" · ");
+  return (["five_hour", "seven_day"] as const).flatMap((kind) => (use[kind] === undefined ? [] : [`${WINDOW_WORDS[kind]}: ${short(sessionShare(use[kind]))}`])).join(" · ");
 }
 
 /** What the "≈" of a windows use means, for a tooltip. */
