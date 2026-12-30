@@ -102,11 +102,12 @@ export interface QueueDriverDeps {
   resources?: Resources;
 }
 
-export type Enqueued = { ok: true; sha: string } | { ok: false; reason: string };
+/** `moved`: the branch's head, when it is not the approved revision. */
+export type Enqueued = { ok: true; sha: string } | { ok: false; reason: string; moved?: string };
 
 export interface QueueDriver {
   /** Takes the change into the queue: its branch's head is fetched into the queue's clone and the engine is told it is ready. */
-  enqueue(item: Ref, branch: string, repo: string | null, paths: string[]): Promise<Enqueued>;
+  enqueue(item: Ref, branch: string, repo: string | null, paths: string[], approved: string): Promise<Enqueued>;
   /** Tells the engine that every change not in `keep` (refKeys of items waiting in the queue) left it. */
   reconcile(keep: ReadonlySet<string>): void;
   /** Does what the engine is waiting for, until it waits for nothing, Stop is pressed, or (merging paused) the next step would start a new batch. */
@@ -743,7 +744,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
   }
 
   return {
-    async enqueue(item, branch, repo, paths) {
+    async enqueue(item, branch, repo, paths, approved) {
       if (!repo) return { ok: false, reason: `the item has no workspace holding ${branch}` };
       let queueRepo: string;
       try {
@@ -754,6 +755,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
       let sha: string;
       try {
         sha = await git0(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], repo);
+        if (sha !== approved) return { ok: false, reason: `${branch} is at ${sha.slice(0, 7)}, not at the approved revision ${approved.slice(0, 7)}.`, moved: sha };
         await git0(["fetch", "--quiet", repo, `+refs/heads/${branch}:${queueRef(item)}`], queueRepo);
         const fetched = await git0(["rev-parse", "--verify", `${queueRef(item)}^{commit}`], queueRepo);
         if (fetched !== sha) return { ok: false, reason: `${branch} is at ${sha.slice(0, 7)} in ${repo}, but ${fetched.slice(0, 7)} arrived in the queue's clone.` };
