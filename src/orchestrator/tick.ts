@@ -1358,7 +1358,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   }
   // Only the roles this level uses are named (at level 0 none runs anyway).
   const used = ROLES.filter((role) => STEP_LEVEL[role] <= Math.max(level, 1));
-  if (ROLES.every((role) => control[role] !== "started") && !personWork) {
+  if ((level > 0 || stoppedRoles.length === ROLES.length) && ROLES.every((role) => control[role] !== "started") && !personWork) {
     const names = used.map((role) => SWITCH_WORDS[role]);
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
     if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
