@@ -3,8 +3,8 @@
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 
-/** `asked`: how many connections it took. */
-export async function silentRemote(): Promise<{ url: string; asked: () => number; close: () => void }> {
+/** `url` is git's own protocol, where git measures no silence; `http` is the same server. `asked`: how many connections it took. */
+export async function silentRemote(): Promise<{ url: string; http: string; asked: () => number; close: () => void }> {
   let asked = 0;
   const server = createServer((socket) => {
     asked++;
@@ -12,5 +12,6 @@ export async function silentRemote(): Promise<{ url: string; asked: () => number
     socket.resume();
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  return { url: `git://127.0.0.1:${(server.address() as AddressInfo).port}/x`, asked: () => asked, close: () => void server.close() };
+  const at = `127.0.0.1:${(server.address() as AddressInfo).port}/x`;
+  return { url: `git://${at}`, http: `http://${at}`, asked: () => asked, close: () => void server.close() };
 }

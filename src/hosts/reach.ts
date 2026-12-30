@@ -1,49 +1,70 @@
-// Whether a git remote answers, for every git command that asks it (#589). A connection that hangs fails no command: a fetch, a push
-// or an ls-remote just does not end, and the tick waits for it. So a command that takes long has the remote asked beside it, on a
-// connection of its own, with a time limit. No answer ends the command, and for a while every command to this remote fails at once, so
-// one that hangs costs a tick one wait and not one per command. After that the remote is asked again, beside the commands, which go on
-// failing at once until it answers. An answer (also a refusal) lets a command go on, up to a limit well above what it needs: its own
-// connection may be dead while new ones work, as after a laptop slept.
+// Git commands that ask a remote which does not answer (#589). A connection that hangs fails no command: a fetch, a push or an
+// ls-remote just does not end, and the tick waits for it. So git is told to end a connection over which nothing came for a minute
+// (`patience`): git measures its own connection, so one that died while the laptop slept ends and a slow one goes on. Where git cannot be
+// told (a person's own ssh command, `git://`), each command has a limit. Then `createReach` keeps the other commands of a tick from
+// waiting for the same remote: they fail at once until it answers a question asked beside them.
 
 import { gitCommand } from "./gitRetry.ts";
 
-/** A command under way, and how it is ended before its time. */
-export interface Hold {
-  end?: (why: string) => unknown;
+/** How long a connection may say nothing before git ends it. */
+export const SILENT_S = 60;
+
+/** The limit of a command where git measures nothing: a push runs hooks and a clone takes everything, the others are short. */
+export const longestMs = (command: string): number => (command === "push" || command === "clone" ? 60 : 10) * 60_000;
+
+/** OpenSSH's options for the same: no answer to four questions in a row, or none while it connects. */
+export const patientSsh = (silentS: number = SILENT_S): string =>
+  `-o ConnectTimeout=${Math.ceil(silentS / 2)} -o ServerAliveInterval=${Math.ceil(silentS / 4)} -o ServerAliveCountMax=4`;
+
+/**
+ * What to add to the environment `env` of a git command so that it ends a silent connection. What a person set stays theirs: their ssh
+ * command or low speed limit, in `env` or in git's configuration (`configured`: the output of `git config --get-regexp` for `OWN_SETTINGS`).
+ */
+export function patience(env: Readonly<Record<string, string | undefined>>, configured: string, silentS: number = SILENT_S): Record<string, string> {
+  const ownHttp = env.GIT_HTTP_LOW_SPEED_LIMIT || env.GIT_HTTP_LOW_SPEED_TIME || /^http\..*lowspeed/im.test(configured);
+  const ownSsh = env.GIT_SSH_COMMAND || env.GIT_SSH || /^(core\.sshcommand|ssh\.variant)/im.test(configured);
+  return {
+    ...(ownHttp ? {} : { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: String(silentS) }),
+    ...(ownSsh ? {} : { GIT_SSH_COMMAND: `ssh ${patientSsh(silentS)}` }),
+  };
 }
+
+export const OWN_SETTINGS = String.raw`^(core\.sshcommand|ssh\.variant|http\..*lowspeed.*)$`;
 
 /** What a command asks: `key` tells remotes apart, `name` is what a message says (an address may hold a password). */
 export interface Asked {
   key: string;
   name: string;
-  /** The git command (`fetch`), for its limit. */
-  command: string;
 }
 
 export interface Reach {
   /** How long the remote has for the answer to `probe`. */
   readonly answerMs: number;
+  readonly silentS: number;
   /**
-   * Runs a command that asks a remote. `probe` asks the remote something small: false when it did not answer within `answerMs`. Throws
-   * without running anything while the remote is taken not to answer.
+   * Runs a command that asks a remote. `probe` asks the remote something small: whether it answered. Throws without running anything
+   * while the remote is taken not to answer.
    */
-  guard<T extends { code: number }>(asked: Asked, probe: () => Promise<boolean>, run: (hold: Hold) => Promise<T>): Promise<T>;
+  guard<T extends { code: number; stderr: string }>(asked: Asked, probe: () => Promise<boolean>, run: () => Promise<T>): Promise<T>;
 }
 
 export interface ReachOptions {
   now?: () => number;
-  /** How long a command runs before the remote is asked beside it, and between two such questions. Default 30 s. */
-  checkMs?: number;
-  /** Default 60 s: a loaded server, or a line that a large fetch fills, takes long too. */
+  /** Default 60 s: a loaded server takes long too. */
   answerMs?: number;
   /** How long nothing is asked of a remote that did not answer. Default 2 minutes: short beside the hour a claim's renewal has left. */
   pauseMs?: number;
-  /** The longest a command may run, whatever the remote answers. Default an hour for a push (its hooks) and a clone, else 10 minutes. */
-  limitMs?: (command: string) => number;
+  silentS?: number;
 }
 
-/** A command that failed after longer than this may have failed on the connection (a connect that timed out), so the remote is asked. */
-const SLOW_MS = 5000;
+/** What git, curl, ssh and `gitIn` say of a connection that got no answer. */
+const NO_ANSWER = /timed out|timeout|too slow|after \d{5,} ms|did not finish within/i;
+
+/** Whether git says that the connection itself got no answer; any other failure is one. */
+export const noAnswer = (said: string): boolean => NO_ANSWER.test(said);
+
+/** A command that failed after longer than this may have failed on the connection, whatever it says (ssh told to be quiet). */
+const SLOW_MS = 10_000;
 
 /** The remote a git command asks, or null. */
 export function remoteAsked(args: readonly string[]): string | null {
@@ -54,73 +75,50 @@ export function remoteAsked(args: readonly string[]): string | null {
   return args.slice(args.indexOf(command) + 1).find((arg) => !arg.startsWith("-")) ?? null;
 }
 
-const seconds = (ms: number): string => (ms >= 120_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`);
-
 export function createReach(options: ReachOptions = {}): Reach {
   const now = options.now ?? Date.now;
-  const checkMs = options.checkMs ?? 30_000;
   const answerMs = options.answerMs ?? 60_000;
   const pauseMs = options.pauseMs ?? 120_000;
-  const limitOf = options.limitMs ?? ((command: string) => (command === "push" || command === "clone" ? 60 : 10) * 60_000);
   /** Until when nothing is asked of a remote; once it is past, the remote is asked before anything is run. */
   const pausedUntil = new Map<string, number>();
-  const asking = new Map<string, Promise<boolean>>();
-  /** How many commands succeeded, by remote: one that did while a question was out answers it. */
-  const succeeded = new Map<string, number>();
+  const asking = new Set<string>();
 
-  /** One question at a time per remote, whoever waits for it. */
-  const answers = (key: string, probe: () => Promise<boolean>): Promise<boolean> => {
-    const under = asking.get(key);
-    if (under) return under;
-    const before = succeeded.get(key);
-    const asked = probe().then((said) => {
-      const answered = said || succeeded.get(key) !== before;
-      if (answered) pausedUntil.delete(key);
+  /** Asks the remote, beside the commands: nothing waits for it. One question at a time per remote. */
+  const ask = async (key: string, probe: () => Promise<boolean>): Promise<void> => {
+    if (asking.has(key)) return;
+    asking.add(key);
+    try {
+      if (await probe()) pausedUntil.delete(key);
       else pausedUntil.set(key, now() + pauseMs);
-      return answered;
-    }).finally(() => asking.delete(key));
-    asking.set(key, asked);
-    return asked;
+    } finally {
+      asking.delete(key);
+    }
   };
 
   return {
     answerMs,
-    async guard({ key, name, command }, probe, run) {
-      const why = `${name} did not answer within ${seconds(answerMs)}; it is asked again after ${seconds(pauseMs)}`;
+    silentS: options.silentS ?? SILENT_S,
+    async guard({ key, name }, probe, run) {
       const until = pausedUntil.get(key);
       if (until !== undefined) {
-        // Nothing waits for this answer: a command after it runs.
-        if (now() >= until) void answers(key, probe);
-        throw new Error(why);
+        if (now() >= until) void ask(key, probe);
+        throw new Error(`${name} did not answer; it is asked again every ${Math.round(pauseMs / 60_000)} min`);
       }
       const started = Date.now();
-      const limitMs = limitOf(command);
-      const hold: Hold = {};
-      let over = false;
-      let timer: NodeJS.Timeout;
-      const watch = (): void => {
-        timer = setTimeout(() => {
-          if (Date.now() - started >= limitMs) return void hold.end?.(`was ended: it took longer than ${seconds(limitMs)}`);
-          void answers(key, probe).then((answered) => {
-            if (over) return;
-            if (!answered) hold.end?.(`was ended: ${why}`);
-            else watch();
-          });
-        }, checkMs);
+      const failed = (said: string): void => {
+        // One dead connection does not say that the remote is gone: it is asked at once, and the pause ends with its answer.
+        if (noAnswer(said)) pausedUntil.set(key, now() + pauseMs);
+        else if (Date.now() - started < SLOW_MS) return;
+        void ask(key, probe);
       };
-      watch();
-      let code: number | undefined;
       try {
-        const result = await run(hold);
-        code = result.code;
+        const result = await run();
+        if (result.code !== 0) failed(result.stderr);
+        else pausedUntil.delete(key);
         return result;
-      } finally {
-        over = true;
-        clearTimeout(timer!);
-        if (code === 0) {
-          succeeded.set(key, (succeeded.get(key) ?? 0) + 1);
-          pausedUntil.delete(key);
-        } else if (Date.now() - started > SLOW_MS && !pausedUntil.has(key)) void answers(key, probe);
+      } catch (error) {
+        failed((error as Error).message);
+        throw error;
       }
     },
   };

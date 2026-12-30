@@ -9,7 +9,7 @@ import { retryGitOnce } from "../hosts/gitRetry.ts";
 import type { StoppableGit } from "../hosts/metaBranch/git.ts";
 import { gitIn } from "../hosts/metaBranch/git.ts";
 import type { Reach } from "../hosts/reach.ts";
-import { remoteAsked } from "../hosts/reach.ts";
+import { longestMs, remoteAsked } from "../hosts/reach.ts";
 import { isSpawnRefused, retrySpawn, retrySpawnSync } from "../hosts/spawnRetry.ts";
 import { resolveExecutable } from "./executable.ts";
 
@@ -155,17 +155,16 @@ const realGitOnce = (args: string[], cwd: string, input?: string, env?: Record<s
   });
 
 /**
- * `realGit`, whose fetch, push, ls-remote and clone never wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or
- * are not run, with code 1 as when the remote refuses. They have no terminal, as the meta branch's git: a key or a password comes from
- * an agent or a credential helper. After `stop`, which ends those still running, none is run.
+ * `realGit`, whose fetch, push, ls-remote and clone do not wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or
+ * are not run, with code 1 as when the remote refuses. After `stop`, which ends those still running, none is run.
  */
-export function reachingGit(reach: Reach): Git & { stop(): Promise<void> } {
+export function reachingGit(reach: Reach, limitMs: (command: string) => number = longestMs): Git & { stop(): Promise<void> } {
   const asking = new Map<string, StoppableGit>();
   let stopped = false;
   const git: Git = async (args, cwd, input, env) => {
     if (remoteAsked(args) === null) return realGit(args, cwd, input, env);
     if (stopped) return { code: 1, stdout: "", stderr: "Scope Soup is stopping" };
-    const asks = asking.get(cwd) ?? gitIn(cwd, { timeoutMs: 0, reach, env: process.env });
+    const asks = asking.get(cwd) ?? gitIn(cwd, { timeoutMs: limitMs, reach, env: process.env, terminal: true });
     asking.set(cwd, asks);
     try {
       const { code, stdout, stderr } = await asks(args, input, env);
