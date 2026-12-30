@@ -561,8 +561,10 @@ export function foldLog(log: ParsedLog): LogPicture {
   answerNewest(Infinity);
   const holder = picture.holder?.by;
   if (holder?.agent === true) {
+    // A restructuring that a person has begun to carry out is theirs to finish.
+    const begun = (open: QuestionLine): boolean => picture.restructurings.some((each) => each.id === open.proposal?.id);
     for (const open of picture.openQuestions) {
-      if (open.by.agent === true && !sameActor(open.by, holder) && !open.branch && !open.proposal && lineOf.get(open)! > heldFrom) open.late = true;
+      if (open.by.agent === true && !sameActor(open.by, holder) && !open.branch && !begun(open) && lineOf.get(open)! > heldFrom) open.late = true;
     }
   }
   // The change has merged when the newest revision has: an older revision's `merged` says nothing.

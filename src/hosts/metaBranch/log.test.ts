@@ -116,6 +116,11 @@ test("fold: a question is late when another machine's agent had taken the Item i
   assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, { at: at("14:00"), by: a, kind: "released" }), [false], "nobody works on it");
   assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, claim(a, "15:30", "17:30")), [false], "its claim had run out, and the new one could read it");
   assert.deepEqual(late(first, asked), [false], "its asker holds the Item");
+  const split = { ...asked, proposal: { id: "abc12345", reason: "Two things in one.", ops: [{ op: "create", item: "new-1", title: "One" }] } };
+  assert.equal(fold(jsonl(split)).openQuestions[0]?.proposal?.id, "abc12345");
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), split), [true], "a proposed restructuring too");
+  const begun = { at: at("13:30"), by: { who: "robin", machine: "laptop-a" }, kind: "restructuring", id: "abc12345", until: at("14:00"), take: "t1" };
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), split, begun), [false], "a person has begun to carry it out");
   assert.deepEqual(late(first, { at: at("13:00"), by: { who: "robin", machine: "laptop-a" }, kind: "claimed", until: at("15:00") }, asked), [false], "a person holds it");
 });
 

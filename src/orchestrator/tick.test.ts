@@ -4407,6 +4407,17 @@ describe("a question asked offline by a machine that had lost the Item (#627)", 
     assert.match(w.reasons("orchestrator.question_withdrawn")[0] ?? "", /^The question asked here on 1 is withdrawn: /);
   });
 
+  test("is withdrawn as well when it proposes a restructuring, with no decision on that", async () => {
+    const proposal = { id: "abc12345", reason: "Two things in one.", ops: [] };
+    const w = on("laptop-a", { parks: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two things in one.", at }, ask: { is: "restructuring", proposal } } });
+    w.store.put(item("1", { openQuestions: [{ ...asked, question: "Two things in one.", proposal, late: true }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1);
+    assert.doesNotMatch(answers[0]!, /"proposal"/);
+  });
+
   test("stays when it reached the others in time", async () => {
     const w = on("laptop-a", parked);
     w.store.put(item("1", { openQuestions: [asked], needsDecision: true, holder: holder("laptop-b") }), "sync", at);

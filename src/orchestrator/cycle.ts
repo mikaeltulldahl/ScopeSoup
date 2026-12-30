@@ -403,7 +403,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (askedBy === "any-machine" || own(question.by)));
+  const open = (item.openQuestions ?? []).filter((question) => (!question.proposal || question.late) && question.set === set && (askedBy === "any-machine" || own(question.by)));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, ...naming(asked) });
