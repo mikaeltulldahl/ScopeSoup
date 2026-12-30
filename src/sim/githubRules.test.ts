@@ -110,6 +110,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       // not at the tick that posted it, whose read of the issue was from before the post (review of #452).
       ...Array.from({ length: 12 }, (): Action => ({ kind: "sync" })),
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
     ]);
@@ -124,6 +125,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "on-github", item: "1002", act: "delete-comment", v: 474968 },
       { kind: "clock", ms: 120000 },
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
@@ -142,6 +144,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       // The poll that reads every open issue again (the twelfth) is the one that sees the comment gone.
       ...Array.from({ length: 12 }, (): Action => ({ kind: "sync" })),
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
@@ -184,6 +187,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "on-github", item: "1002", act: "delete-comment", v: 583539 },
       { kind: "answer", item: "1002", v: 276564 },
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
     ]);
@@ -887,6 +891,31 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     await holdsOnMachines("P1", 52034, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "rough", reviewers: "parallel", on: "github" }, [
       { m: 0, kind: "act", a: { kind: "new-item", v: 966213 } },
       { m: 0, kind: "act", a: { kind: "network", how: "busy", after: 1 } },
+    ]);
+  });
+
+  test("P7: one read that is some seconds old and lacks the rewrite comment is no deletion: seed 61045, two machines, shrunk", async () => {
+    await holdsOnMachines("P7", 61045, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "normal", reviewers: "parallel", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1004", act: "link", v: 295040 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "network", how: "lost", after: 6 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1002", v: 692447 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "slots", to: 2 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1005", v: 741774 } },
+      { m: 0, kind: "offline", steps: 3 },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "move", item: "1002", v: 844171 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "unsent", after: 8 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "network", how: "behind", after: 8 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
 });
