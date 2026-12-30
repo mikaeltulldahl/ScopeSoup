@@ -832,4 +832,42 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("A3", parked, open(poll)) ?? "", unasked, "open all along: its job was dropped");
   });
 
+  test("J5: a child GitHub did not move, and one whose lane was changed on GitHub and not read before the move", () => {
+    const move = (children: object): Observation["requests"][number] => ({ step: 2, path: "/api/item/edit", item: "1001", body: { ref: key("1001"), lane: "todo" }, status: 200, response: { children } });
+    const child = (backlog: boolean, there = backlog): ItemObs => seen("1002", notStarted, { parent: ref("1001"), ...(backlog ? { backlog: true } : {}) }, { card: cardOf("1002", { lane: backlog ? "backlog" : "todo" }) }, { parent: ref("1001"), ...(there ? { backlog: true } : {}) });
+    const parent = seen("1001", notStarted, { openChildren: 1 }, { card: cardOf("1001") });
+    const moved = (children: object): Observation => watch(poll, [parent, child(true)], { requests: [move(children)] });
+    const before = watch(poll, [parent, child(true)]);
+    const stayed = /1001 was moved to todo at step 2, and its open child 1002 stayed in Backlog/;
+    assert.equal(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "fetch failed" }] })), null);
+    assert.equal(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "GitHub 502 on /repos/harbour/tides/issues/1002: Server Error" }] })), null);
+    assert.match(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "under way in Backlog" }] })) ?? "", stayed, "nothing runs on it");
+    assert.match(fires("J5", before, moved({ moved: [], stayed: [] })) ?? "", stayed, "the board did not say so");
+    assert.equal(fires("J5", watch(poll, [parent, child(false, true)]), moved({ moved: [], stayed: [] })), null, "in To do here, put in Backlog on GitHub");
+  });
+
+  test("B1: a reply while GitHub does not say who may answer, and the same words again after their comment was deleted", () => {
+    const comment = (id: number, body: string, over: object = {}): GithubObs["posted"][number] => ({ issue: 1001, step: 1, comment: { id, body, user: { login: "ada-gh" } } as GithubObs["posted"][number]["comment"], ...over });
+    const given = ledger({ answers: [{ step: 2, item: key("1001"), text: "no 20" }] });
+    const asked = new Map([["1001", [{ asked: { id: 50003, n: 1, question: "Which one?", options: [], withdrawn: false }, answer: { comment: 50006, text: "no 20", reply: true } }]]]);
+    const known = [{ subject: ref("1001"), answer: "no 20" }] as unknown as Observation["answers"];
+    const read = watch(poll, [seen("1001", notStarted)], { ledger: given, answers: known }, { asked });
+    const reread = (rightsUnread: boolean, openQuestions: OpenQuestion[]): Observation => watch(poll, [seen("1001", asksOne, { openQuestions })], { ledger: given }, { asked, rightsUnread });
+    const lost = /the answer "(no 20|Go on.)" on 1001 \(step 2\) is not in the store's answers/;
+    assert.equal(fires("B1", read, reread(true, [question("50003")])), null);
+    assert.match(fires("B1", read, reread(false, [question("50003")])) ?? "", lost, "GitHub says who may answer");
+    assert.match(fires("B1", read, reread(true, [])) ?? "", lost, "its question is not open again");
+    assert.match(fires("B1", read, reread(true, [question("50003")]), read, reread(false, [question("50003")])) ?? "", lost, "taken again since");
+
+    const marked = 'Go on.\n<!-- scopesoup:answer {"v":1,"to":null,"answer":"Go on."} -->';
+    const go = ledger({ answers: [{ step: 2, item: key("1001"), text: "Go on." }] });
+    const step = (has: boolean, ...posted: GithubObs["posted"][number][]): Observation => watch(poll, [seen("1001", notStarted)], { ledger: go, answers: (has ? [{ subject: ref("1001"), answer: "Go on." }] : []) as unknown as Observation["answers"] }, { posted });
+    const first = comment(50000, marked);
+    const gone = comment(50000, marked, { deleted: 3 });
+    const second = comment(50001, marked);
+    assert.equal(fires("B1", step(true, first), step(true, gone), step(false, gone), step(false, gone, second)), null, "the second is not read here yet");
+    assert.match(fires("B1", step(true, first), step(false, first)) ?? "", lost, "its comment stands");
+    assert.match(fires("B1", step(true, first), step(false, gone), step(true, gone, second), step(false, gone, second)) ?? "", lost, "the second was read, and lost");
+  });
+
 });

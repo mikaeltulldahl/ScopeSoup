@@ -185,9 +185,14 @@ const READINGS: Record<string, Reading> = {
     as: (o) => ({ ...o, items: o.items.filter((i) => (i.host ? closed(i) === closed({ ...i, item: i.host }) : closed(i) === !!o.github?.closed.has(i.id))) }),
   },
   B1: {
-    why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands; and a decision on a rewrite, which a request that broke may count as an answer, is none (R rules, P4)",
+    why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands; and a decision on a rewrite, which a request that broke may count as an answer, is none (R rules, P4); and while GitHub does not say who may answer, a read takes no reply (#482): its question is open again here until the next poll that can",
     as: (o, memo) => {
       const taken = (memo.taken ??= {}) as Record<string, true>;
+      // Once its comment is deleted, the same words in a new comment are a new answer, to be read first.
+      for (const a of o.ledger.answers) if (!answerStands(o.github, a)) delete taken[`${a.item}|${a.text}`];
+      if (o.github?.rightsUnread) for (const i of o.items) for (const { asked, answer } of o.github.asked.get(i.id) ?? []) {
+        if (answer?.reply && (i.item.openQuestions ?? []).some((q) => q.id === String(asked.id))) delete taken[`${i.key}|${answer.text}`];
+      }
       for (const a of o.answers) taken[`${refKey(a.subject)}|${a.answer}`] = true;
       return { ...o, ledger: { ...o.ledger, answers: o.ledger.answers.filter((a) => taken[`${a.item}|${a.text}`] && !DECISION.test(a.text) && answerStands(o.github, a)) }, ...(o.answersElsewhere ? { answersElsewhere: o.answersElsewhere.filter((a) => !DECISION.test(a.text)) } : {}) };
     },
@@ -212,7 +217,15 @@ const READINGS: Record<string, Reading> = {
     },
   },
   J2: later("a person who puts the To do label on an issue on GitHub moves it there, and the board shows it once this machine has read it"),
-  J5: boardOnly("a label changed on GitHub moves that issue only: the move of a parent with its children is the board's"),
+  J5: {
+    why: "a label changed on GitHub moves that issue only: the move of a parent with its children is the board's; and a child whose own move GitHub did not take stays, and the answer says so; and a child whose lane was changed on GitHub and not read here before the move was not left behind by it",
+    as: (o, memo) => {
+      const unread = (memo.unread ?? []) as string[];
+      memo.unread = o.items.filter((i) => i.host && (i.host.backlog === true) !== (i.item.backlog === true)).map((i) => i.key);
+      const refused = o.requests.flatMap((r) => (r.response as { children?: { stayed?: { item: string; why: string }[] } } | null | undefined)?.children?.stayed ?? []).filter((each) => /^(fetch failed|GitHub \d{3} )/.test(each.why)).map((each) => each.item);
+      return { ...o, requests: o.requests.filter((r) => !r.onGithub), items: o.items.filter((i) => !refused.includes(i.id) && !unread.includes(i.key)) };
+    },
+  },
   K1: {
     why: "a person links issues on GitHub, and a link the board asked for is made when the write reached GitHub though its answer was lost",
     as: (o, memo) => ({ ...o, requests: [...o.requests.map((r) => (r.landed ? { ...r, status: 200 } : r)), ...unread(o, memo)] }),
