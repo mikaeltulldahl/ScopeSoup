@@ -212,3 +212,17 @@ it("a commit another machine pushes while the reviewer works is reviewed too (#6
   assert.equal(p.head(p.a), git.remoteBranches.get(BRANCH));
   await reviewedFirst(p, p.a);
 });
+
+it("a pushed branch that cannot be merged in here does not have the same revision reviewed again and again (#612)", async () => {
+  const p = await play(4);
+  await p.end(p.a, READY);
+  const { git } = p.a.world;
+  // Pushed before the review, and never merged in: the worktree has an edit that is not committed.
+  p.commit(p.a);
+  git.remoteBranches.set(BRANCH, git.commit([git.main], ["src/b.ts"], "elsewhere", "person"));
+  for (const tree of git.worktrees.values()) if (tree.branch === BRANCH) tree.dirty.push("src/a.ts");
+  await p.end(p.a, BUILT);
+  await p.end(p.a, APPROVED);
+  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review"]);
+  assert.equal(p.queued(p.a), p.head(p.a));
+});

@@ -279,8 +279,8 @@ export const WRAP_UP = "Nobody has answered your question yet, and the work stop
 /**
  * An implementor holding its Item for a quick answer (#5). Within the hold nothing changes ("holding"; an answer releases it and its
  * session goes on). Once the hold is over, or at once when another run of Scope Soup holds it (a restart), its session is resumed once
- * more to wrap up ("wrapping" while that runs); when that is over, or no wrap-up can run, the hold ends (`endHold`: "ended"). A person's
- * change while the wrap-up started ends it, and the stored job is taken ("changed").
+ * more to wrap up ("wrapping" while that runs); when that is over, or no wrap-up can run (a person took the Item meanwhile, say), the
+ * hold ends (`endHold`: "ended"). A person's change while the wrap-up started ends it, and the stored job is taken ("changed").
  */
 async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Promise<"holding" | "wrapping" | "ended" | "changed"> {
   const { store, runner, config } = { ...ctx.deps, config: ctx.config };
@@ -294,9 +294,11 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
   }
   const restarted = hold.instance !== undefined && runner.instance !== undefined && hold.instance !== runner.instance;
   if (!restarted && Date.parse(ctx.at) < Date.parse(hold.until)) return "holding";
-  // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop.
+  // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop, nor
+  // on an Item a person took since: no agent works beside them.
+  const person = personHolding(store, job.item, ctx.at);
   let started: string | null = null;
-  if (job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0, ctx.deps.machine).allow) {
+  if (!person && job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0, ctx.deps.machine).allow) {
     try {
       const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
       const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP, held: true });
@@ -319,8 +321,14 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
     ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question while its session's prompt cache stayed warm (until ${hold.until})`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
     return "wrapping";
   }
-  await endHold(ctx, job, job.implement?.summary ?? "", false);
+  await endHold(ctx, job, job.implement?.summary ?? "", false, person);
   return "ended";
+}
+
+/** The person who holds the Item, as the store has it now, by name: no session starts by itself beside them. */
+function personHolding(store: Store, item: Ref, at: string): string | undefined {
+  const holder = store.get<WorkItem>(item)?.holder;
+  return holder && !holder.actor.bot && holdStands(holder, Date.parse(at)) ? holder.actor.name : undefined;
 }
 
 /** The session a held implementor's wrap-up runs as (#5), if one does: the job's own session is none then. */
@@ -542,9 +550,9 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
  * A claim that is lost (the renewal is not won, or another machine's live claim holds the Item while work runs here: two machines
  * both took it) stops this machine's work on the Item, so two machines never build and merge the same Item. Another machine's Scope Soup
  * that holds it goes on with it, so nobody is asked: the session is stopped, and the job goes with its work pushed (`goesOnElsewhere`),
- * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it, the claim could not be shared), the job
- * is parked as escalated, for a person to look at. A parked job, and a reviewed change that owes its hand-over (no session runs
- * on it), are only reported.
+ * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it), the job is parked as escalated,
+ * for a person to look at. A renewal that could not be shared is not lost: it is said, and tried again at the next tick. A parked job,
+ * and a reviewed change that owes its hand-over (no session runs on it), are only reported.
  */
 async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<number> {
   const { actions, runner, store } = ctx.deps;
@@ -1469,8 +1477,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
       continue;
     }
-    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344).
-    const away = await workHere(ctx, job, false);
+    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344). A review
+    // reads the branch here before it starts (`emptyBranch`), so one only on the remote is brought here first, as for a hand-over (#593).
+    const away = await workHere(ctx, job, stepAt(job) === "review");
     if (away !== null) {
       reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
@@ -1773,10 +1782,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           reasons.push(`${entry.item.ref.id} waits: a person is talking to one of its sessions`);
           continue;
         }
-        // The ceiling as it is now: a person may have lowered it while this start was prepared (the configuration is read again).
+        // As they are now: while this start was prepared a person may have taken the Item, or lowered the ceiling (the configuration is
+        // read again).
+        const person = personHolding(store, job.item, at);
         const ceilingNow = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
-        if (running >= ceilingNow) {
-          const reason = ceilingNow === 1 ? "the 1 session slot is in use" : `all ${ceilingNow} session slots are in use`;
+        if (person || running >= ceilingNow) {
+          const reason = person ? `${entry.item.ref.id} is held by ${person}` : ceilingNow === 1 ? "the 1 session slot is in use" : `all ${ceilingNow} session slots are in use`;
           reasons.push(reason);
           // A new Item gives back what was taken for it; work under way keeps its claim and clone for its next step.
           if (!entry.job) {

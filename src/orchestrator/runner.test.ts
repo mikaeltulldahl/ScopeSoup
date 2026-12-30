@@ -177,23 +177,19 @@ test("a review session records the revision it started on, and one that resumes 
   await w.runner.releaseWorkspace(workspaceKey(ITEM));
 });
 
-test("commits pushed to the Item's branch that the branch here lacks are found (#612)", async () => {
+test("a review session records what was pushed to its branch when it started (#612)", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"verdict":"approve","findings":[]}' } });
   const repo = join(w.dir, "repo");
   const remote = join(w.dir, "remote.git");
   gitIn(w.dir, "init", "-q", "--bare", "-b", "main", remote);
   gitIn(repo, "remote", "add", "origin", remote);
   gitIn(repo, "push", "-q", "origin", "main");
-  const branch = workBranch(ITEM);
-  const session = await w.runner.finished((await w.runner.start(request({ role: "review" }))).ref.id);
-  assert.equal(await w.runner.pushedAhead!(branch), null, "nothing pushed");
-  gitIn(repo, "push", "-q", "origin", branch);
-  assert.equal(await w.runner.pushedAhead!(branch), null, "pushed as it is here");
-  gitIn(session.cwd!, "commit", "-q", "--allow-empty", "-m", "elsewhere");
-  const theirs = await w.runner.head(branch);
-  gitIn(repo, "push", "-q", "origin", branch);
-  gitIn(session.cwd!, "reset", "-q", "--hard", "HEAD~1");
-  assert.equal(await w.runner.pushedAhead!(branch), theirs);
+  const review = async () => await w.runner.finished((await w.runner.start(request({ role: "review" }))).ref.id);
+  const first = await review();
+  assert.equal(first.pushedAtStart, undefined);
+  gitIn(first.cwd!, "commit", "-q", "--allow-empty", "-m", "work");
+  gitIn(first.cwd!, "push", "-q", "origin", workBranch(ITEM));
+  assert.equal((await review()).pushedAtStart, await w.runner.head(workBranch(ITEM)));
   await w.runner.releaseWorkspace(workspaceKey(ITEM));
 });
 
@@ -1043,10 +1039,15 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   g(two, "add", ".");
   g(two, "commit", "-q", "-m", "work");
   assert.equal(await w.runner.unpushed!(branch), true);
+  assert.equal(await w.runner.pushedHead!(branch), null);
   // Pushed from the clone that has it, though no holding names it.
   await w.runner.pushBranch!(branch);
   assert.equal(g(remote, "rev-parse", `refs/heads/${branch}`), g(two, "rev-parse", branch));
   assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
+  assert.equal(await w.runner.pushedHead!(branch), g(two, "rev-parse", branch));
+  // Read strictly also where work is not shared: a remote that does not answer is not one without the branch (#598).
+  g(two, "remote", "set-url", "origin", join(dir, "gone.git"));
+  await assert.rejects(w.runner.pushedHead!(branch), /could not be read/);
 });
 
 test("in a pool where no clone has the branch, a step reads the remote and makes no branch in any clone; a hand-over makes it at the revision (#344)", async () => {

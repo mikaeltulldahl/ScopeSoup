@@ -93,6 +93,8 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         const before = request.resume ? store.list<Session>("session").find((each) => each.agentSessionId === request.resume && each.headAtStart !== undefined) : undefined;
         const head = before?.headAtStart ?? git.branches.get(request.branch);
         if (head !== undefined) session.headAtStart = head;
+        const pushed = before ? before.pushedAtStart : git.remoteBranches.get(request.branch);
+        if (pushed !== undefined) session.pushedAtStart = pushed;
       }
       store.put(session, "orchestrator", now());
       if (ctx.during) await ctx.during();
@@ -165,12 +167,10 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       const tree = workspace === undefined ? undefined : git.worktrees.get(workspace);
       return git.unpushed(branch) || (!!tree && tree.branch === branch && (tree.dirty.length > 0 || tree.untracked.length > 0));
     },
-    async pushedAhead(branch) {
+    async pushedHead(branch) {
       if (ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
       git.fetchBranch(branch);
-      const theirs = git.remoteBranches.get(branch);
-      const local = git.branches.get(branch);
-      return theirs === undefined || (local !== undefined && git.contains(theirs, local) === true) ? null : theirs;
+      return git.remoteBranches.get(branch) ?? null;
     },
     async clearBranches(closed) {
       const deleted: string[] = [];

@@ -451,6 +451,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     let schema: string | undefined;
     let mainAtStart: string | undefined;
     let headAtStart: string | undefined;
+    let pushedAtStart: string | undefined;
     try {
       if (request.chat && !(request.resume && request.message)) throw new Error("a chat turn needs the session to resume and a person's message");
       const role = loadRole(config.promptsDir, request.role);
@@ -486,6 +487,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         const before = request.resume ? store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.headAtStart !== undefined) : undefined;
         const at = before ? null : await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd);
         headAtStart = before?.headAtStart ?? (at?.code === 0 ? at.stdout.trim() : undefined);
+        // As the preparation of the folder just fetched it.
+        const pushed = before ? null : await git(["rev-parse", "--verify", "--quiet", `refs/remotes/${config.remote}/${request.branch}^{commit}`], cwd);
+        pushedAtStart = before ? before.pushedAtStart : pushed?.code === 0 ? pushed.stdout.trim() : undefined;
       }
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
@@ -548,6 +552,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       cwd: folder,
       ...(mainAtStart ? { mainAtStart } : {}),
       ...(headAtStart ? { headAtStart } : {}),
+      ...(pushedAtStart ? { pushedAtStart } : {}),
       ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
     };
     if (request.resume) session.agentSessionId = request.resume;
@@ -753,12 +758,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       return path !== null && existsSync(path) && (await hasUncommitted(git, path));
     },
 
-    async pushedAhead(branch) {
+    async pushedHead(branch) {
       const config = deps.config();
-      const repo = repoOf(config, branch);
-      const theirs = await remoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
-      if (theirs === null || (await isAncestor(git, repo, theirs, `refs/heads/${branch}`)) === true) return null;
-      return (await git(["rev-parse", "--verify", `${theirs}^{commit}`], repo)).stdout.trim();
+      const repo = await repoWithBranch(config, branch);
+      if (repo === null || (await git(["remote", "get-url", config.remote], repo)).code !== 0) return null;
+      const there = await remoteBranch(git, repo, config.remote, branch);
+      return there === null ? null : (await git(["rev-parse", "--verify", "--quiet", `${there}^{commit}`], repo)).stdout.trim() || null;
     },
 
     async clearBranches(closed) {
