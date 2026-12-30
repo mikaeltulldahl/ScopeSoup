@@ -11,7 +11,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
-import type { Restructured } from "./world.ts";
+import type { Request, Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
@@ -52,6 +52,8 @@ const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
+/** The card says that its step waits only for a free slot. */
+const saysSlot = (reason: string): boolean => /(waiting|waits) for (a free agent slot|an implementor session|a reviewer session)/.test(reason);
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
   for (const each of list) {
     const found = f(each);
@@ -250,13 +252,19 @@ export const RULES: Rule[] = [
         // No job here, and another machine's Scope Soup asks a person about it (the multiplayer profile): a wait for answers belongs to no
         // machine (#271) and comes before a blocker (#211), so the board keeps it in its stage's lane. The checker's W reads
         // only this machine's job, and has the blocker (#282). A job left here is out of date, and goes at the next tick (`othersAsk`, #390).
+        // On GitHub a question or a rewrite is a comment, which names no machine: the simulator knows whose it is.
+        const comments = [i.item.hostRecord?.rewrite?.id, ...(i.item.openQuestions ?? []).map((q) => q.id)];
         const askedElsewhere = (!i.job || !isTick(o)) && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
-          && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
+          && ((i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine)
+            || (o.github?.posted ?? []).some((each) => !!each.machine && each.machine !== o.machine && comments.includes(String(each.comment.id))));
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
+        // On GitHub an Item another machine has claimed is In progress there and on this board, blocked or not (#543).
+        const by = i.item.holder;
+        const claimedElsewhere = o.host === "github" && lane === "in-progress" && !!o.machine && by?.actor.bot === true && by.actor.id !== `scopesoup@${o.machine}` && !!by.until && Date.parse(by.until) > Date.parse(o.at);
         // Blocked is for what a person moved to To do, or has begun: an Item in Backlog stays there, blocked or not (#221, #390).
         const heldIn = i.item.backlog && stageLane(i.item, i.job) === "backlog" ? "backlog" : "blocked";
-        if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
+        if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss && !claimedElsewhere) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
         if ((i.w.kind === "answered" || (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge")) && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (#211), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (#211): the two timed waits have their own. Read after a tick: between ticks the card is the
@@ -267,17 +275,22 @@ export const RULES: Rule[] = [
         // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine.
         if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level < 4) {
           const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
-          if (says && !says.test(card.reason) && !/not pushed yet/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
+          if (says && !says.test(card.reason) && !/not pushed yet|remote can be read/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
         }
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
-        if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        // The pace comes before the timer and the caps (#211), and the product's pace also holds back what the checker's does not know of:
+        // its words are taken only while the snapshot has such a hold.
+        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
+        if (i.w.kind === "start" && i.w.cause === "timer" && !paced && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
         // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
         const step = i.w.kind === "start" ? i.w : i.next;
-        if (step?.cause === "cap" && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        if (step?.cause === "cap" && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Only a step with nothing else before it waits for a slot, in any lane: what holds it is said in its place (#542).
+        if (step && step.cause !== "slot" && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
@@ -423,8 +436,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "A6",
-    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot.",
+    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot, and it names the slots only when an Item waits for one (#542).",
     check(o, prev) {
+      if (o.tick?.idle && !meanwhile(o)) {
+        const waits = (...causes: string[]): boolean => o.items.some((i) => [i.w.kind === "start" ? i.w : undefined, i.next].some((step) => step && causes.includes(step.cause)));
+        // Another machine's claim, as this store read it, is asked for again when a slot is free.
+        if (/session slots? (is|are) in use/.test(o.tick.idle) && !waits("slot", "claim")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no Item waits for a slot`;
+        if (/the free slot is kept/.test(o.tick.idle) && !waits("timer")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no step of work under way starts in a moment`;
+      }
       if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;
@@ -446,6 +465,8 @@ export const RULES: Rule[] = [
         // Another open question on it (another machine's park), or a rewrite another Item's triage proposed, is a person's turn of its own.
         if (card && (card.actor === "anyone" || card.actor === "person") && card.waits !== "a push that fails" && !i.item.needsDecision && !proposalTurn(card.reason)) return `everything ${i.id} asked is answered, but it is a person's turn ("${card.reason}")`;
         if (i.served?.parked?.ask && i.served.parked.ask.is !== "answered-elsewhere") return `everything ${i.id} asked is answered, but its page still asks (${i.served.parked.ask.is})`;
+        const [move, refused] = Object.entries(i.served?.moves ?? {}).find(([, each]) => /waits for an answer/.test(each?.why ?? "")) ?? [];
+        if (move) return `everything ${i.id} asked is answered, but its page refuses ${move}: ${refused!.why}`;
         const before = prevOf(prev, i.key);
         if (!isTick(o) || before?.w.kind !== "answered" || parkedOf(before.job)?.at !== parkedOf(i.job)?.at || before.job?.parks !== i.job?.parks) return null;
         if (i.job?.unpushed || before.job?.unpushed) return null;
@@ -551,8 +572,11 @@ export const RULES: Rule[] = [
   },
   {
     id: "B5",
-    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451).",
+    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451); and a decision on a triage's rewrite, refused because that rewrite waits no more, had written nothing (#525).",
     check(o) {
+      const code = (r: Request): string | undefined => (r.response as { error?: { code?: string } } | null)?.error?.code;
+      const halfTaken = o.requests.find((r) => r.path === "/api/rewrite" && r.item && ["NO_REWRITE", "PARKED_CHANGED", "ANSWERS_MISSING"].includes(code(r) ?? "") && r.wrote);
+      if (halfTaken) return `the person's ${String(halfTaken.body.action)} of ${halfTaken.item}'s rewrite was written to the host and then refused (${code(halfTaken)})`;
       if (o.action.kind !== "inside-tick") return null;
       const dropped = new Set<string>();
       for (const e of o.events) {

@@ -91,21 +91,29 @@ export interface GithubObs {
   asked: Map<string, ReturnType<SimGithub["answered"]>>;
   /** The issues' labels. */
   labels: Map<string, string[]>;
-  /** The issues Scope Soup's own write closed, each with `troubles` at that moment (#459). */
+  /** The issues this machine's own write closed, each with `troubles` at that moment (#459). */
   soupClosed: ReadonlyMap<string, number>;
   /** The texts of the issues, as they are there. */
   bodies: Map<string, string>;
   /** What Scope Soup changed of other people's, in words. */
   touched: readonly string[];
   login: string;
+  /** Each machine's clock minus GitHub's, in milliseconds. */
+  skews: ReadonlyMap<string, number>;
   /** A poll ended in this step with everything read, and no request of the step failed or was answered from before a write. */
   polled: boolean;
   /** The last of them read every issue again. */
   full: boolean;
+  /** Who may answer could not be read lately: this machine asks again within a minute, and takes no reply until then (#482). */
+  rightsUnread: boolean;
+  /** Nor could the relationships: read again within a minute too. */
+  linksUnread: boolean;
   /** GitHub refuses every request now, after a rate limit. */
   limited: boolean;
   /** The records' remote could not be reached when the last tick began, so no claim could be shared. */
   recordsDown: boolean;
+  /** It cannot be reached now: what this machine writes to the records waits here. */
+  recordsOffline: boolean;
   /** How many of Scope Soup's requests so far failed, were refused or were answered from before a write. */
   troubles: number;
   /** The issues closed there now, whatever this machine could read. */
@@ -136,6 +144,8 @@ export interface Observation {
    * start then but by the kick, one while nothing runs (#223).
    */
   overPace: boolean;
+  /** The product's snapshot says that pacing holds starts back: it knows more of it than `overPace` does. */
+  paced?: boolean;
   /**
    * Some window's use is over its pace line now and more than a fresh window's (about one session's worth): with nothing running, no
    * session may start either (the kick is for a fresh window, #223).
@@ -170,6 +180,8 @@ export interface Observation {
   endedElsewhere?: Ledger["ended"][];
   /** The multiplayer profile: the requests people made on the other machines' boards (a pick there is carried out here, J1). */
   requestsElsewhere?: Ledger["requests"];
+  /** On GitHub, several machines: the rewrite comments another machine's job is parked on (P7). */
+  rewritesElsewhere?: string[];
   /** `retries`: swaps refused because another push got in first, since the start (5 in a row and a write gives up: "the remote kept moving"). */
   remote: { refusedRewrites: number; down: boolean; items: number; retries: number; refusing?: string[] };
   /** The pushes this machine owes for jobs that went (`orchestrator.owed_pushes`). */
@@ -345,7 +357,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(job ? { phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}) } : {}),
       facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item), ...(clearWithoutTriage(item) ? { skipsTriage: true } : {}) },
       world: {
-        now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
+        now: at, switches, level: world.configNow.level, usageHolds: () => usageReserve, paceHolds: () => live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
         claimedElsewhere: !!holder && holder.actor.bot === true && (!job || holder.actor.id !== claimant) && (!holder.until || holder.until > at),
         workElsewhere: workElsewhere(job, item),
@@ -372,7 +384,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
@@ -394,8 +406,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     ...(world.github ? { github: {
       mine: (await world.github.records.read("none")).of,
       posted: world.github.posted, asked: new Map([...world.github.fake.issues.keys()].map((id) => [id, world.github!.answered(id)])),
-      labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), soupClosed: new Map(world.github.soupClosed), bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
-      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, recordsDown: world.github.recordsWereDown, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
+      labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), soupClosed: world.github.soupClosed, bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
+      touched: world.github.touched, login: world.github.fake.login, skews: world.github.site.skews, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", rightsUnread: world.github.rightsUnread, linksUnread: world.github.linksUnread, limited: world.github.refusing, recordsDown: world.github.recordsWereDown, recordsOffline: !world.github.records.online, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
     } } : {}),
     fairTicks: world.fair && previous ? previous.fairTicks + (action.kind === "tick" ? 1 : 0) : 0,
   };

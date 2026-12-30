@@ -355,6 +355,9 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
         // A claim the others cannot see holds nothing, and must not once it is pushed later. A renewal's line may go later: the claim
         // it renews is shared.
         if (!before) await release(item);
+        // The pushes that were refused brought the others' lines: they may say who has it (#565).
+        const has = liveClaim(recordIn(await records.read("none"), item), now());
+        if (has && has.machine !== records.machine) return { won: false, why: `scopesoup on ${has.machine} claimed it first` };
         throw unshared(what, sent.problem);
       }
       const stands = liveClaim(recordIn(await records.read("none"), item), now());

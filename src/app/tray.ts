@@ -7,7 +7,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { iconRgba } from "./icon.ts";
@@ -76,13 +76,15 @@ export function traySourceHash(): string {
   return createHash("sha256").update(readFileSync(TRAY_SOURCE)).digest("hex").slice(0, 10);
 }
 
+const ICO = "scopesoup.ico";
+
 /**
  * Compiles the tray into `dir` when this version of its source is not there yet; its program and icon, or why not. It
  * compiles to a temporary name and renames the result, so a half-written program is never run.
  */
 export async function prepareTray(dir: string, csc: string, compile: (csc: string, args: string[]) => Promise<void> = runCsc): Promise<{ exe: string; ico: string } | { why: string }> {
   const exe = join(dir, `ScopeSoupTray-${traySourceHash()}.exe`);
-  const ico = join(dir, "scopesoup.ico");
+  const ico = join(dir, ICO);
   const temp = `${exe}.${process.pid}.tmp`;
   try {
     mkdirSync(dir, { recursive: true });
@@ -110,6 +112,13 @@ export function trayUnavailable(home: string | null, env: Record<string, string 
 }
 
 export const trayDir = (home: string): string => join(home, "tray");
+
+/** Deletes what `prepareTray` wrote into `dir` (every version's program, the icon), and the folder when nothing else is in it. */
+export function removeTray(dir: string): void {
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) if (name === ICO || /^ScopeSoupTray-.*\.(exe|tmp)$/.test(name)) rmSync(join(dir, name), { force: true, maxRetries: 10, retryDelay: 200 });
+  if (readdirSync(dir).length === 0) rmdirSync(dir);
+}
 
 /**
  * Starts the tray for the app at `url`; a handle that ends it (resolving once it has ended) and `ended`, which resolves when it

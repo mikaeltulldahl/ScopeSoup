@@ -13,10 +13,10 @@
 //
 // The launcher owns the restart: Scope Soup exits with RESTART_EXIT_CODE and the launcher starts the pointer's version.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { RESTART_EXIT_CODE, compareVersions, folderOf, versionOf, versionOfFolder } from "./version.ts";
-import { isWindows } from "../hosts/platform.ts";
+import { isWindows, launcherName } from "../hosts/platform.ts";
 
 const NODE_FLAGS = "--disable-warning=ExperimentalWarning";
 export const POINTER = "current";
@@ -57,6 +57,22 @@ export function homeOf(root: string): string | null {
   }
   const home = dirname(resolve(root));
   return existsSync(join(home, POINTER)) ? home : null;
+}
+
+/**
+ * The launcher an agent session runs the item commands with, or null when `root` is not a release in a home (a checkout, where
+ * they go through pnpm). The sh one on every system: a session's commands run in Bash, Git Bash on Windows.
+ */
+export function agentLauncher(root: string): string | null {
+  const home = homeOf(root);
+  if (!home) return null;
+  const launcher = join(home, "bin", launcherName("linux"));
+  try {
+    accessSync(launcher, constants.X_OK);
+    return launcher;
+  } catch {
+    return null;
+  }
 }
 
 export function readPointer(home: string): string | null {

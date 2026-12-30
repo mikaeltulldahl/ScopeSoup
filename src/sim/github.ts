@@ -1,8 +1,12 @@
 // The simulator's GitHub: the real adapter over the fake of GitHub's HTTP interface (src/hosts/github/fakeIssues.ts) with the world's clock,
-// a network between the two that breaks, and people who act on GitHub itself and not on the board.
+// a network between the two that breaks, and people who act on GitHub itself and not on the board. What GitHub and the records hold is the
+// `GithubSite`, one for every machine; a `SimGithub` is one machine's way to it: its network, its poll and its records' fetches. Every machine
+// signs in with the same account, as one person's machines do.
 
 import type { GitHubHost } from "../hosts/github/adapter.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
+import { FAILED_READ_MS } from "../hosts/github/pushRights.ts";
+import { RELATIONSHIPS_MS } from "../hosts/github/relationships.ts";
 import type { FetchLike, FetchResponse } from "../hosts/github/client.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
 import type { FakeIssues, FakeState } from "../hosts/github/fakeIssues.ts";
@@ -65,12 +69,17 @@ export interface Posted {
   issue: number;
   comment: RestComment;
   step: number;
+  /** The machine whose Scope Soup posted it; none for a person's on GitHub. */
+  machine?: string;
   /** Deleted, by a person or by Scope Soup (a later copy of a question, #486), at this step. */
   deleted?: number;
 }
 
 export interface GithubContext {
+  /** The machine's clock. */
   ms: () => number;
+  /** That clock minus GitHub's, in milliseconds. */
+  skew: number;
   /** A request takes time. */
   pass: (ms: number) => void;
   step: () => number;
@@ -80,7 +89,38 @@ export interface GithubContext {
   count: (what: string) => void;
 }
 
+/** GitHub and the records' remote, which every machine shares. */
+export class GithubSite {
+  readonly fake: FakeIssues;
+  /** GitHub's clock at the last request. */
+  ms: number;
+  /** What GitHub held before the last write, whoever made it. */
+  before: { at: number; state: FakeState } | null = null;
+  /** Every comment ever made, in order. */
+  readonly posted: Posted[] = [];
+  /** What Scope Soup changed or deleted of other people's, in words. */
+  readonly touched: string[] = [];
+  /** Each machine's clock minus GitHub's, in milliseconds. */
+  readonly skews = new Map<string, number>();
+  /** The issues a machine's own write closed: which machine, and its `troubles` at that moment; a reopen takes it out (#459). */
+  readonly soupClosed = new Map<string, { machine: string; troubles: number }>();
+
+  constructor(items: number, ms: number) {
+    this.ms = ms;
+    this.fake = fakeIssues(REPO, Array.from({ length: items }, (_, i) => FIRST + i));
+    this.fake.time = () => new Date(this.ms).toISOString();
+    this.fake.clock = this.fake.time().replace(/\.\d+Z$/, "Z");
+    for (const [index, issue] of [...this.fake.issues.values()].entries()) {
+      Object.assign(issue, { title: `Item ${index + 1}`, body: `Do thing ${index + 1}.`, labels: [{ name: TODO }], updated_at: this.fake.clock });
+    }
+    this.fake.permissions.set(MEMBER, "write");
+    this.fake.permissions.set(READER, "read");
+    this.fake.permissions.set(BOT, "write");
+  }
+}
+
 export class SimGithub {
+  readonly site: GithubSite;
   readonly fake: FakeIssues;
   readonly records: MemoryRecords;
   private ctx: GithubContext;
@@ -91,11 +131,9 @@ export class SimGithub {
     return this.ctx.ms() < this.limitedUntil;
   }
 
-  private before: { at: number; state: FakeState } | null = null;
-  /** Every comment ever made, in order. */
-  readonly posted: Posted[] = [];
-  /** What Scope Soup changed or deleted of other people's, in words. */
-  readonly touched: string[] = [];
+  /** As the site has them. */
+  readonly posted: Posted[];
+  readonly touched: string[];
   /** Ticks the records' remote (git) still cannot be reached while GitHub can. */
   recordsDown = 0;
   /** The records' remote could not be reached when the last tick began: no claim could be shared in it. */
@@ -108,24 +146,34 @@ export class SimGithub {
   troubles = 0;
   /** Writes that took effect though the connection then broke or GitHub answered 502. */
   landed = 0;
-  /** The issues Scope Soup's own write closed, each with `troubles` at that moment; a reopen takes it out (#459). */
-  readonly soupClosed = new Map<string, number>();
+  /** The issues this machine's own write closed, each with `troubles` at that moment. */
+  get soupClosed(): Map<string, number> {
+    return new Map([...this.site.soupClosed].filter(([, by]) => by.machine === this.ctx.machine).map(([id, by]) => [id, by.troubles]));
+  }
 
   /** Scope Soup's writes are off (#551): one it makes all the same is refused, as for a token that may only read, and noted in `touched`. */
   private readOnly = false;
 
-  constructor(ctx: GithubContext, items: number) {
+  constructor(ctx: GithubContext, site: GithubSite) {
     this.ctx = ctx;
-    this.fake = fakeIssues(REPO, Array.from({ length: items }, (_, i) => FIRST + i));
-    this.fake.time = () => new Date(ctx.ms()).toISOString();
-    this.fake.clock = this.fake.time().replace(/\.\d+Z$/, "Z");
-    for (const [index, issue] of [...this.fake.issues.values()].entries()) {
-      Object.assign(issue, { title: `Item ${index + 1}`, body: `Do thing ${index + 1}.`, labels: [{ name: TODO }], updated_at: this.fake.clock });
-    }
-    this.records = this.fake.records.machine(ctx.machine);
-    this.fake.permissions.set(MEMBER, "write");
-    this.fake.permissions.set(READER, "read");
-    this.fake.permissions.set(BOT, "write");
+    this.site = site;
+    site.skews.set(ctx.machine, ctx.skew);
+    this.fake = site.fake;
+    this.posted = site.posted;
+    this.touched = site.touched;
+    this.records = this.fake.records.machine(ctx.machine, () => new Date(ctx.ms()).toISOString());
+  }
+
+  /** GitHub's clock now. */
+  private siteMs(): number {
+    return this.ctx.ms() - this.ctx.skew;
+  }
+
+  /** Before a write, anybody's: it takes time, and what GitHub had before it is kept. */
+  private beforeWrite(): void {
+    this.ctx.pass(300);
+    this.site.ms = this.siteMs();
+    this.site.before = { at: this.site.ms, state: this.fake.state() };
   }
 
   /** The adapter as a process has it: a new one remembers nothing of what the one before it read. */
@@ -178,8 +226,29 @@ export class SimGithub {
     return { status: 403, headers: { get: (name: string) => headers[name.toLowerCase()] ?? null }, json: async () => body, text: async () => JSON.stringify(body) };
   }
 
+  /** A read of who may answer failed: the adapter tries it again after a while, and until then a reply counts for nothing. */
+  private rightsUnreadUntil = 0;
+  get rightsUnread(): boolean {
+    return this.ctx.ms() < this.rightsUnreadUntil;
+  }
+  /** The same for a failed read of the relationships. */
+  private linksUnreadUntil = 0;
+  get linksUnread(): boolean {
+    return this.ctx.ms() < this.linksUnreadUntil;
+  }
+
   /** The adapter's connection. */
   private fetch: FetchLike = async (url, init) => {
+    const { troubles } = this;
+    try {
+      return await this.send(url, init);
+    } finally {
+      if (this.troubles > troubles && url.includes("/collaborators/")) this.rightsUnreadUntil = this.ctx.ms() + FAILED_READ_MS;
+      if (this.troubles > troubles && url.endsWith("/graphql")) this.linksUnreadUntil = this.ctx.ms() + RELATIONSHIPS_MS;
+    }
+  };
+
+  private send: FetchLike = async (url, init) => {
     const method = init?.method ?? "GET";
     const reads = method === "GET" || url.endsWith("/graphql");
     const troubled = this.troubles;
@@ -209,9 +278,10 @@ export class SimGithub {
     }
     if (reads) {
       if (url.includes("/issues?state=open")) this.listedAll = true;
-      if (how === "behind" && this.before && this.ctx.ms() - this.before.at < BEHIND_MS) {
+      const { before } = this.site;
+      if (how === "behind" && before && this.siteMs() - before.at < BEHIND_MS) {
         this.ctx.count("net-read-behind");
-        this.fake.behind = structuredClone(this.before.state);
+        this.fake.behind = structuredClone(before.state);
       }
       const answer = await this.fake.fetch(url, init);
       delete this.fake.behind;
@@ -222,12 +292,12 @@ export class SimGithub {
       this.touched.push(`${method} ${url} with writes off`);
       return { status: 403, headers: { get: () => null }, json: async () => ({ message: "Resource not accessible by personal access token" }), text: async () => "Resource not accessible by personal access token" };
     }
-    const answer = await this.write(url, init);
+    const answer = await this.write(url, init, this.ctx.machine);
     // Scope Soup's own close or reopen of an issue.
     const patched = method === "PATCH" ? /\/issues\/(\d+)$/.exec(url)?.[1] : undefined;
     const state = patched && init?.body ? (JSON.parse(init.body) as { state?: string }).state : undefined;
-    if (patched && state === "closed" && this.fake.issues.get(patched)?.state === "closed") this.soupClosed.set(patched, troubled);
-    else if (patched && state === "open") this.soupClosed.delete(patched);
+    if (patched && state === "closed" && this.fake.issues.get(patched)?.state === "closed") this.site.soupClosed.set(patched, { machine: this.ctx.machine, troubles: troubled });
+    else if (patched && state === "open") this.site.soupClosed.delete(patched);
     if (how === "lost" || how === "lost-502") this.landed += 1;
     if (how === "lost") throw new TypeError("fetch failed");
     if (how === "lost-502") return { status: 502, headers: { get: () => null }, json: async () => ({ message: "Server Error" }), text: async () => "Server Error" };
@@ -235,20 +305,19 @@ export class SimGithub {
   };
 
   /** A write, anybody's: it takes time, what GitHub had before it is kept, and a comment it makes is noted. */
-  private async write(url: string, init?: Parameters<FetchLike>[1]): Promise<FetchResponse> {
-    this.ctx.pass(300);
-    this.before = { at: this.ctx.ms(), state: this.fake.state() };
+  private async write(url: string, init?: Parameters<FetchLike>[1], machine?: string): Promise<FetchResponse> {
+    this.beforeWrite();
     const answer = await this.fake.fetch(url, init);
-    this.note();
+    this.note(machine);
     return answer;
   }
 
-  private note(): void {
+  private note(machine?: string): void {
     const known = new Set(this.posted.map((each) => each.comment.id));
     const there = new Set<number>();
     for (const [number, list] of this.fake.comments) for (const comment of list) {
       there.add(comment.id);
-      if (!known.has(comment.id)) this.posted.push({ issue: Number(number), comment, step: this.ctx.step() });
+      if (!known.has(comment.id)) this.posted.push({ issue: Number(number), comment, step: this.ctx.step(), ...(machine ? { machine } : {}) });
     }
     for (const each of this.posted) if (each.deleted === undefined && !there.has(each.comment.id)) each.deleted = this.ctx.step();
   }
@@ -276,14 +345,13 @@ export class SimGithub {
   async person(method: string, path: string, body?: unknown): Promise<void> {
     this.disturbed = true;
     const own = method === "PATCH" ? /^\/(\d+)$/.exec(path)?.[1] : undefined;
-    if (own) this.soupClosed.delete(own);
+    if (own) this.site.soupClosed.delete(own);
     await this.write(`${ISSUES_API}${ISSUES}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   }
 
   reply(id: string, login: string, body: string): RestComment {
     this.disturbed = true;
-    this.ctx.pass(300);
-    this.before = { at: this.ctx.ms(), state: this.fake.state() };
+    this.beforeWrite();
     const comment = this.fake.reply(Number(id), login, login === MEMBER ? "COLLABORATOR" : login === READER ? "MEMBER" : "NONE", body);
     if (login === BOT) comment.user!.type = "Bot";
     this.note();
@@ -298,8 +366,7 @@ export class SimGithub {
 
   deleteComment(id: number): void {
     this.disturbed = true;
-    this.ctx.pass(300);
-    this.before = { at: this.ctx.ms(), state: this.fake.state() };
+    this.beforeWrite();
     this.fake.deleteComment(id);
     const posted = this.posted.find((each) => each.comment.id === id);
     if (posted) posted.deleted = this.ctx.step();

@@ -18,7 +18,7 @@ import { programFound } from "./program.ts";
 import type { Level, ProjectConfig } from "./types.ts";
 import { mergeQueueCi } from "./types.ts";
 import { metaSettings } from "./metaSettings.ts";
-import { parseShared, PRIVATE_KEYS, PRIVATE_SETTINGS, repositoryOf, SaveRefused, type SettingChange, SHARED_KEYS, SHARED_SETTINGS, SHARED_WHERE, type SharedSettings, validateFiles } from "./shared.ts";
+import { parseShared, PRIVATE_KEYS, PRIVATE_SETTINGS, repositoryOf, RETIRED_PRIVATE_SETTINGS, SaveRefused, type SettingChange, SHARED_KEYS, SHARED_SETTINGS, SHARED_WHERE, type SharedSettings, validateFiles } from "./shared.ts";
 import { configText, writeConfigFile } from "./write.ts";
 import { recordInManifest } from "./manifest.ts";
 import { providerFor } from "../orchestrator/providers/index.ts";
@@ -167,6 +167,8 @@ export interface SharedSaved {
   commit: string | null;
   changes: SettingChange[];
   sharing: { state: "local" | "shared" | "pending"; problem?: string };
+  /** False (singleplayer): it stays in this clone by choice, whatever remote the repository has. */
+  multiplayer: boolean;
 }
 
 export type EditResult =
@@ -277,7 +279,7 @@ async function saveShared(files: Files, nextOwn: Obj, multiplayer: boolean, fiel
     },
   });
   if (!done.ok) return { ok: false, status: done.refused ? 400 : 500, errors: [`The shared settings were not saved, and nothing was changed: ${done.error}`] };
-  return { ok: true, saved: done.changed ? { commit: done.commit, changes: done.changes, sharing: done.sharing } : undefined };
+  return { ok: true, saved: done.changed ? { commit: done.commit, changes: done.changes, sharing: done.sharing, multiplayer } : undefined };
 }
 
 /** The host in words, from a shared `host` value: what the switch to multiplayer compares and shows. */
@@ -333,7 +335,8 @@ export async function editConfig(file: string, change: unknown, options: EditOpt
   const err = (message: string): void => void errors.push(message);
   for (const [key, value] of Object.entries(change)) {
     const rule = Object.hasOwn(SAFE, key) ? SAFE[key] : undefined;
-    if (rule === undefined) err(`${key} cannot be changed from the board. Edit the configuration, or run the onboarding skill. Fields the board may change: ${SAFE_FIELDS.join(", ")}.`);
+    if (RETIRED_PRIVATE_SETTINGS.includes(key)) err(`${key} cannot be changed here, and is not in the configuration: set it for the whole machine with its marker on the Usage page.`);
+    else if (rule === undefined) err(`${key} cannot be changed from the board. Edit the configuration, or run the onboarding skill. Fields the board may change: ${SAFE_FIELDS.join(", ")}.`);
     else if (rule !== true) rule(value, err);
   }
   if (errors.length > 0) return { ok: false, status: 400, errors };

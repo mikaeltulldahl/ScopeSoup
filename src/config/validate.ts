@@ -6,6 +6,7 @@ import type { PersonReviews } from "../core/personReview.ts";
 import { PERSON_REVIEWS } from "../core/personReview.ts";
 import { isAbsolute, resolve, sep as pathSep } from "node:path";
 import { pathKey } from "../hosts/platform.ts";
+import { agentLauncher } from "../upgrade/home.ts";
 import { fileURLToPath } from "node:url";
 import type { SessionRole } from "../model/types.ts";
 import { COPILOT_DEFAULT_AUTO_TIER, COPILOT_DEFAULT_MODEL, defaultClaude, defaultCopilot, defaultRoles, defaultSettings, expandScopesoup, MACHINE_NAME } from "./defaults.ts";
@@ -383,7 +384,8 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
   }
   // `{{scopesoup}}` in a role's allowed tools is the folder Scope Soup is installed in (the item commands of the triage).
   const scopesoup = fileURLToPath(new URL("../..", import.meta.url));
-  for (const role of ROLES) roles[role].allowedTools = expandScopesoup(roles[role].allowedTools, scopesoup);
+  const launcher = agentLauncher(scopesoup);
+  for (const role of ROLES) roles[role].allowedTools = expandScopesoup(roles[role].allowedTools, scopesoup, launcher);
   // A role's MCP servers: all their tools count as allowed for it.
   for (const role of ROLES) {
     for (const name of Object.keys(roles[role].mcpServers ?? {})) {

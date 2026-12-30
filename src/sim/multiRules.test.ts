@@ -77,6 +77,23 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.equal(fires(obs([b(3, { jobs: { [KEY]: review } })], held), obs([b(4, { jobs: { [KEY]: review } })], held)), null);
   });
 
+  it("on GitHub reads the claim from the record, and a person's edit or answer there, whose line names Scope Soup, is no machine going on (#543)", () => {
+    const here = { ...ref, host: "github", id: "7" };
+    const key = "github:work:7";
+    const at = (o: MultiObs): MultiObs => ({ ...o, host: "github", remote: new Map([["7", o.remote.get("A-1")!]]) });
+    const b = (ticks: number) => machine("laptop-b", { jobs: { [key]: { ...parked, item: here } }, onlineTicks: ticks });
+    const held = [claimed(0, "laptop-b")];
+    assert.match(fires(at(obs([b(3)], held)), at(obs([b(4)], held))) ?? "", /7 only waits for a person's answers on laptop-b/);
+    const then = (kind: string, fields: Record<string, unknown>): string | null => {
+      const first = [claimed(0, "laptop-a"), line(1, "laptop-a", "edited", { changed: ["blockedBy"], via: "triage" })];
+      const both = [machine("laptop-a", { jobs: { [key]: { ...waiting, item: here } } }), machine("laptop-b")];
+      return fires(at(obs(both, first, 1)), at(obs(both, [...first, line(2, "laptop-b", kind, fields)], 2)));
+    };
+    assert.equal(then("edited", { changed: ["lane"], via: "board" }), null);
+    assert.equal(then("answered", { answers: [] }), null);
+    assert.match(then("edited", { changed: ["blockedBy"], via: "triage" }) ?? "", /7: laptop-a went on .* laptop-b/);
+  });
+
   it("fires when a second machine goes on after the same answer while the first still holds the Item", () => {
     // laptop-b parked and let go; laptop-a rebuilt the wait from the log. A person answers; laptop-a wins the claim and starts. Then
     // laptop-a parks again and lets go, and laptop-b, which read the old answer, takes the claim and starts its stale job too.

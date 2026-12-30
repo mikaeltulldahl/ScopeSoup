@@ -24,7 +24,7 @@ import type { AskedField } from "../../src/config/levels.ts";
 import { commandText } from "../../src/config/commandLine.ts";
 import { fetchConfig, FilterWidens, PlayersDiffer, postConfig } from "./api.ts";
 import { EFFORT_LEVELS } from "../../src/config/types.ts";
-import { commandChange, componentList, levelFourFilled, pendingFourText, resourcesReady, serialQueue, wholeNumber } from "./settingsSave.ts";
+import { commandChange, componentList, levelFourChange, levelFourFilled, pendingFourText, resourcesReady, SAVE_FOUR, serialQueue, wholeNumber } from "./settingsSave.ts";
 import { ConnectDialog, type DialogKind, HOST_NAMES } from "./Connect.tsx";
 
 const ONBOARDING = "https://github.com/mikaeltulldahl/scopesoup/blob/main/docs/ONBOARDING.md";
@@ -266,7 +266,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
   const levels = view.levels ?? [];
   const mergeQueue = view.mergeQueue ?? null;
   const fourAsks: readonly AskedField[] = levels[4]?.asks ?? [];
-  // Level 4 picked but not saved yet: its fields are open, and the old level stays in effect until they are filled in.
+  // Level 4 picked but not saved yet: its fields are open, and the old level stays in effect until the person saves them with its button.
   const pendingFour = draft.level === 4 && base.level !== 4 && fourAsks.length > 0;
   const asks = pendingFour ? fourAsks : [];
   // With the project's own check command (not mergeQueue.ci "github") there is a check command to show and to change.
@@ -327,36 +327,31 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
   };
 
   const pickLevel = (level: number) => {
-    // Level 4 with a need missing opens its fields; it is saved once they are filled in.
+    // Level 4 with a need missing opens its fields, filled in where the page can; the button under them saves it.
     if (level === 4 && fourAsks.length > 0) {
       const current = draftRef.current!;
-      const proposed = mergeQueue?.checkCommand ? commandText(mergeQueue.checkCommand) : "";
+      const proposed = hasCheck && mergeQueue?.checkCommand ? commandText(mergeQueue.checkCommand) : "";
       update({ level, mergeQueue: { ...current.mergeQueue, checkCommand: current.mergeQueue.checkCommand || proposed } });
       return;
     }
     update({ level });
     submit({ key: "level", change: { level }, undo: (b) => ({ level: b.level }) });
   };
-  /** The check command as typed: below level 4 it saves (emptied, it is removed); level 4 refuses it emptied, with the reason. */
+  /** The check command as typed: it saves (emptied, it is removed; level 4 refuses that, with the reason). While level 4 is being picked its button saves it. */
   const commitCheck = () => {
     const text = draftRef.current!.mergeQueue.checkCommand;
-    if (pendingFour) return void commitLevelFour();
+    if (pendingFour) return;
     if (text.trim() === base.mergeQueue.checkCommand.trim()) return void mark("check", null);
     submit({ key: "check", change: { checkCommand: commandChange(text) } });
   };
   const commitLevelFour = () => {
     const current = draftRef.current!;
-    const fields = { checkCommand: current.mergeQueue.checkCommand, remoteUrl: current.mergeQueue.remoteUrl };
-    if (!levelFourFilled(fourAsks, fields)) return;
-    const change: Record<string, unknown> = { level: 4 };
-    if (fourAsks.includes("checkCommand") || fields.checkCommand.trim() !== base.mergeQueue.checkCommand.trim()) change.checkCommand = commandChange(fields.checkCommand);
-    if (fourAsks.includes("remoteUrl")) change.remoteUrl = fields.remoteUrl.trim();
-    submit({ key: "level", change });
+    const change = levelFourChange(fourAsks, current.mergeQueue, base.mergeQueue.checkCommand, hasCheck);
+    if (change) submit({ key: "level", change, working: "Saving…" });
   };
   const pickCandidate = (text: string) => {
     setAsked("checkCommand", text);
-    if (pendingFour) commitLevelFour();
-    else if (text.trim() !== base.mergeQueue.checkCommand.trim()) submit({ key: "check", change: { checkCommand: commandChange(text) } });
+    if (!pendingFour && text.trim() !== base.mergeQueue.checkCommand.trim()) submit({ key: "check", change: { checkCommand: commandChange(text) } });
   };
 
   /** Only the changed field is sent, so another machine's newer value of the other is kept. */
@@ -414,7 +409,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         </div>
         <Folders project={project} />
         <p class="muted">
-          Changes save as they are made (a text field when you leave it). The project's settings (the level, the check, the setup, the models, the triage's age) are the same on every machine: they take effect at once, here and on the other machines at their next fetch, and History says who changed what.
+          Changes save as they are made (a text field when you leave it; level 4 with its fields when you press its button). The project's settings (the level, the check, the setup, the models, the triage's age) are the same on every machine: they take effect at once, here and on the other machines at their next fetch, and History says who changed what.
           {" "}Singleplayer or multiplayer, parallel sessions and the remote's URL are this machine's own. Everything not on this page is set by hand.
         </p>
 
@@ -451,7 +446,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         )}
 
         <fieldset class="levels">
-          <legend><b>Level</b>: how much Scope Soup does on its own; each level includes the ones below; a change applies to work that starts after it <Marked k="level" /></legend>
+          <legend><b>Level</b>: how much Scope Soup does on its own; each level includes the ones below; a change applies to work that starts after it {!pendingFour && <Marked k="level" />}</legend>
           {levels.map((choice) => {
             // The level in use stays pickable even when a need went missing since, so the page can show it.
             // A level whose only missing needs the page asks for (level 4's check command and remote URL) can be picked.
@@ -473,7 +468,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
           })}
           {inLevels && (
             <div class="level-asks">
-              <p class="muted">{pendingFour ? "Level 4 needs these. It is saved when they are filled in; Scope Soup merges through its own merge queue." : "Scope Soup merges through its own merge queue with this check."}</p>
+              <p class="muted">{pendingFour ? `Level 4 needs these. Check them, then press "${SAVE_FOUR}"; Scope Soup merges through its own merge queue.` : "Scope Soup merges through its own merge queue with this check."}</p>
               {/* with mergeQueue.ci "github" (file-only) no check command is asked for; the level's own text says it needs a GitHub host with writes on. */}
               {hasCheck && (
                 <div class="check-ask">
@@ -510,13 +505,19 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
               {asks.includes("remoteUrl") && (
                 <label>
                   <b>Remote's URL</b>
-                  <input type="text" value={draft.mergeQueue.remoteUrl} placeholder="as git remote get-url shows it" onInput={(event) => setAsked("remoteUrl", (event.target as HTMLInputElement).value)} onBlur={commitLevelFour} onKeyDown={leave} />
+                  <input type="text" value={draft.mergeQueue.remoteUrl} placeholder="as git remote get-url shows it" onInput={(event) => setAsked("remoteUrl", (event.target as HTMLInputElement).value)} />
                   <span class="muted">
                     The repository the main branch is pushed to; Scope Soup checks the remote against it before every push.
                     {mergeQueue?.remoteUrl ? ` Read from git (remote "${mergeQueue?.remote}").` : ""}
                   </span>
                   {mergeQueue?.remoteUrlProblem && <span class="level-blocked">{mergeQueue.remoteUrlProblem}</span>}
                 </label>
+              )}
+              {pendingFour && (
+                <div class="form-actions">
+                  <button type="button" class="primary" disabled={!levelFourFilled(fourAsks, draft.mergeQueue)} onClick={commitLevelFour}>{SAVE_FOUR}</button>
+                  <Marked k="level" />
+                </div>
               )}
             </div>
           )}
