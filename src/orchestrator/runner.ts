@@ -446,6 +446,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     let hasSchema: boolean;
     let schema: string | undefined;
     let mainAtStart: string | undefined;
+    let headAtStart: string | undefined;
+    let pushedAtStart: string | undefined;
     try {
       if (request.chat && !(request.resume && request.message)) throw new Error("a chat turn needs the session to resume and a person's message");
       const role = loadRole(config.promptsDir, request.role);
@@ -475,6 +477,16 @@ export function createRunner(deps: RunnerDeps): Runner {
       // Where main is now, before the agent can push to it: read once the session runs, it may hold the session's own merge.
       const read = await git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`], cwd);
       if (read.code === 0) mainAtStart = read.stdout.trim();
+      // What a reviewer reads, before anyone can commit during its session. A resumed one read the first part of its answer earlier: what
+      // the branch was at then counts, and its catch-up may have brought commits since (#612).
+      if (request.role === "review" && !request.chat) {
+        const before = request.resume ? store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.headAtStart !== undefined) : undefined;
+        const at = before ? null : await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd);
+        headAtStart = before?.headAtStart ?? (at?.code === 0 ? at.stdout.trim() : undefined);
+        // As the preparation of the folder just fetched it.
+        const pushed = before ? null : await git(["rev-parse", "--verify", "--quiet", `refs/remotes/${config.remote}/${request.branch}^{commit}`], cwd);
+        pushedAtStart = before ? before.pushedAtStart : pushed?.code === 0 ? pushed.stdout.trim() : undefined;
+      }
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
       const unset = await setUp(config, request, cwd);
@@ -535,6 +547,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       streamPath,
       cwd: folder,
       ...(mainAtStart ? { mainAtStart } : {}),
+      ...(headAtStart ? { headAtStart } : {}),
+      ...(pushedAtStart ? { pushedAtStart } : {}),
       ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
     };
     if (request.resume) session.agentSessionId = request.resume;
