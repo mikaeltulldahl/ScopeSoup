@@ -76,3 +76,33 @@ test("Jira: an issue that was gone and is there again is on the board again", as
   for (let n = 0; n < 2; n++) assert.deepEqual(await sync(), []);
   assert.equal(there(first.id), true);
 });
+
+test("Jira: an issue that is back without a change there is on the board at the next poll once its record changes", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const { jira, sync, first, there } = await twoAsked(deployment);
+    const issue = jira.fake.issues.get(first.id)!;
+    jira.fake.issues.delete(first.id);
+    assert.deepEqual(await sync(), []);
+    assert.equal(there(first.id), false);
+    // A person's permission to see it was taken away and given back, say.
+    jira.fake.issues.set(first.id, issue);
+    await jira.write.claim!(first, { until: new Date(jira.clock.ms + 60 * 60_000).toISOString() });
+    for (let n = 0; n < 2; n++) {
+      assert.deepEqual(await sync(), []);
+      assert.equal(there(first.id), true, deployment);
+    }
+  }
+});
+
+test("Jira: an issue that is back as done stays on the board through a full pass", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const { jira, sync, first, there } = await twoAsked(deployment);
+    const issue = jira.fake.issues.get(first.id)!;
+    jira.fake.issues.delete(first.id);
+    assert.deepEqual(await sync(), []);
+    jira.fake.issues.set(first.id, issue);
+    await jira.write.closeWork!(first, "Not needed.");
+    assert.deepEqual(await sync(true), []);
+    assert.equal(there(first.id), true, deployment);
+  }
+});
