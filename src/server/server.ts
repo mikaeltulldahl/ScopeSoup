@@ -81,7 +81,8 @@ import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, FETCH_WITHIN_MS, isOlderRead, WriteLater } from "../ports/host.ts";
+import { storeRead } from "../sync/storeRead.ts";
+import { AlreadyAnswered, BodyChanged, FETCH_WITHIN_MS, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { Row } from "../items/service.ts";
@@ -2324,7 +2325,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           subject, id: shown.id, who: by().who, machine: writer.machine, write: writer.write, now: () => now().getTime(),
           read: async () => {
             const read = await writer.read!(subject);
-            if (read && !isOlderRead(store.get<WorkItem>(subject), read)) store.put(read, "sync", now().toISOString());
+            if (read) storeRead(store, read, now().toISOString(), writer.write.appendLog !== undefined);
             return read;
           },
           over: (read, last) => {
@@ -2492,7 +2493,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     /** The Item as the host has it now, into the store as well, where the check and the links are planned. */
     const read = async (ref: Ref): Promise<WorkItem | null> => {
       const item = writer.read ? await writer.read(ref) : store.get<WorkItem>(ref);
-      if (item && writer.read && !isOlderRead(store.get<WorkItem>(ref), item)) store.put(item, "sync", at());
+      if (item && writer.read) storeRead(store, item, at(), writer.write.appendLog !== undefined);
       return item;
     };
     const refOf = (name: string): Ref => opRef({ subject, done: plan.done ?? [] }, ops, name);

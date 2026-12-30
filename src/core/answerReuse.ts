@@ -4,6 +4,9 @@
 import type { DecisionOption, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 
+/** A hash of what Accept of a rewrite writes over: the description, and the verification that is part of it on some hosts. */
+export const descriptionHash = (item: Pick<WorkItem, "body" | "verification">): string => itemTextHash({ ...item, title: "" });
+
 /** A hash of the text of an Item that its decisions rest on: the title, the description and the verification. */
 export function itemTextHash(item: Pick<WorkItem, "title" | "body" | "verification">): string {
   const text = JSON.stringify([item.title.trim(), (item.body ?? "").trim(), (item.verification ?? "").trim()]);

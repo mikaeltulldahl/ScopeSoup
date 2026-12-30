@@ -4,7 +4,8 @@
 import { readMarker } from "../hosts/github/conventions.ts";
 import { foldRecord } from "../hosts/records.ts";
 import { refKey } from "../model/types.ts";
-import { DECIDED_WAIT_MS, READ_BEHIND_MS } from "../orchestrator/cycle.ts";
+import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
+import { READ_BEHIND_MS } from "../sync/storeRead.ts";
 import { askOf, parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
 import { askedIn, BOT, MEMBER, NEEDS_DECISION, READER, STRANGER, TODO } from "./github.ts";
 import type { GithubObs, ItemObs, Observation } from "./observe.ts";
