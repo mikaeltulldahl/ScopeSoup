@@ -12,7 +12,7 @@ import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
 import { KEPT_LINK_TYPES, refKey } from "../model/types.ts";
 import type { AnswerWrite, AssumptionWrite, LinkDelta, RewriteWrite, Host, QuestionWrite, WorkPatch, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered } from "../ports/host.ts";
+import { AlreadyAnswered, isOlderRead } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import type { Actions } from "./ports.ts";
 import { inertText } from "./hostText.ts";
@@ -88,10 +88,12 @@ export function createHostActions(deps: HostActionsDeps): Actions {
   const { host } = deps;
   const write = host.write;
   const mine = (ref: Ref): boolean => ref.host === host.info.id;
-  /** The item as the host has it now, into the store. */
-  const reread = async (item: Ref): Promise<void> => {
+  /** The item as the host has it now, into the store. False when the read is older than what the store has (`isOlderRead`), and so not stored. */
+  const reread = async (item: Ref): Promise<boolean> => {
     const after = await host.work?.getWork(item);
+    if (after && isOlderRead(deps.store.get<WorkItem>(item), after)) return false;
     if (after) deps.store.put(after, "sync", new Date().toISOString());
+    return true;
   };
   /**
    * The read-back after a write (#377): a read that fails is an event and nothing more, so it never hides how the write went (the
@@ -262,8 +264,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           if (added.length === 0) return;
           await write.addBlockers!(item, added);
           await logOnHost(item, "edited", { changed: ["blocked by"], via: "triage" });
-          const after = await host.work?.getWork(item);
-          if (after) deps.store.put(after, "sync", new Date().toISOString());
+          await reread(item);
         },
       }
       : {}),
@@ -467,7 +468,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
         async rewriteThere(item: Ref, id: string) {
           if (!mine(item)) return null;
-          await reread(item);
+          if (!(await reread(item))) return null;
           const read = deps.store.get<WorkItem>(item);
           return read?.hostRecord?.rewrite?.id === id || (read?.answers ?? []).some((answer) => answer.to === id);
         },

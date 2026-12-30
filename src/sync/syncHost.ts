@@ -4,7 +4,7 @@ import { childMap } from "../core/links.ts";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Host, Page, Relationships } from "../ports/host.ts";
-import { NotPermitted, WorkGone } from "../ports/host.ts";
+import { isOlderRead, NotPermitted, WorkGone } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 
 export const ACTOR = "sync";
@@ -82,8 +82,14 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
   }
   const why = (ref: Ref, movedTo: string | undefined, message?: string): Record<string, unknown> | undefined =>
     movedTo ? { reason: `${ref.id} was moved to ${movedTo} on ${hostId}; it leaves the board.`, movedTo } : message ? { reason: message } : undefined;
+  /** False when what the store has is newer: the read is from a copy of the host's data that is behind. */
+  const put = (object: { ref: Ref }, at: string): boolean => {
+    if (object.ref.kind === "work" && isOlderRead(store.get<WorkItem>(object.ref), object as WorkItem)) return false;
+    store.put(object, ACTOR, at);
+    return true;
+  };
   const keep = <T extends { ref: Ref }>({ ref, object, gone }: Again<T>, at: string): void => {
-    if (object) store.put(object, ACTOR, at);
+    if (object) put(object, at);
     else store.remove(ref, ACTOR, at, why(ref, gone?.movedTo, gone?.message));
   };
 
@@ -117,12 +123,16 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
       refetched.push(await readAgain(ref, get));
     }
     const at = now();
-    store.tx(() => {
-      for (const item of page.items) store.put(item, ACTOR, at);
+    const whole = store.tx(() => {
+      let behind = false;
+      for (const item of page.items) if (!put(item, at)) behind = true;
       for (const ref of page.removed ?? []) store.remove(ref, ACTOR, at, why(ref, page.movedTo?.[refKey(ref)]));
       for (const each of refetched) keep(each, at);
-      store.setValue(key, page.cursor);
+      // The next poll reads again what an old read could not say.
+      if (!behind) store.setValue(key, page.cursor);
+      return !behind;
     });
+    if (!whole) return;
     listing.taken?.();
     since?.taken?.();
   }

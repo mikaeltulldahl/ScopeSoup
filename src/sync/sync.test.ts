@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
 import { type Host, type HostEvent, NotPermitted, type Page } from "../ports/host.ts";
+import type { ProjectConfig } from "../config/types.ts";
 import { buildBoard } from "../core/board.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { createHostActions } from "../orchestrator/hostActions.ts";
 import { createSync } from "./sync.ts";
 import { cursorKey, lastOkKey, runnersKey, syncHost } from "./syncHost.ts";
 
@@ -397,7 +399,7 @@ test("a part the host does not permit is no failure: no event, a good sync, Item
 /** Issue 1 with an open question of Scope Soup's, on the fake GitHub, synced three times. */
 async function onGitHub() {
   const fake = fakeIssues("harbour/tides", [1]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: (url, init) => fake.fetch(url, init), allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
   const store = openStore(":memory:");
   const one: Ref = { host: "github", kind: "work", id: "1" };
   const asked = await host.write!.askQuestions!(one, [{ question: "Metric?", options: [{ label: "Yes", description: "Metres." }, { label: "No", description: "Feet." }], parked: "needs-decision", step: "triage" }]);
@@ -426,4 +428,28 @@ test("GitHub: a deleted question comment is seen after a poll that failed once i
   assert.ok((await sync()).some((failure) => failure.part === "work"));
   await sync();
   assert.equal(stored().openQuestions, undefined);
+});
+
+test("GitHub: an old read of one issue does not put it over a newer one, in a poll or after a write, and the next poll has it (#543)", async () => {
+  const { fake, host, store, one, sync, stored } = await onGitHub();
+  const before = structuredClone(fake.state());
+  await host.write!.editWork!(one, { lane: "todo" });
+  store.put((await host.work.getWork(one))!, "sync", fake.clock);
+  assert.equal(stored().backlog, undefined);
+  // A comment changed, so the poll reads the issue itself, from the copy that is behind.
+  fake.reply(1, "robin", "OWNER", "A1: Yes");
+  const real = fake.fetch;
+  fake.fetch = (url, init) => {
+    if (/\/issues\?|\/issues\/1$/.test(url)) fake.behind = structuredClone(before);
+    return real(url, init);
+  };
+  await sync();
+  assert.equal(stored().backlog, undefined, "not back in Backlog");
+  const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => ({}) as ProjectConfig, store });
+  assert.equal(await actions.rewriteThere!(one, "1"), null, "an old read does not say what is there");
+  assert.equal(stored().backlog, undefined);
+  fake.fetch = real;
+  await sync();
+  assert.equal(stored().backlog, undefined);
+  assert.equal(stored().answers?.[0]?.answer, "Yes");
 });
