@@ -1394,11 +1394,15 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
   // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts). Read from the jobs as they are
   // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
-  // machine's agent holds, read from their logs (#296).
-  const sameFilesNow = (job: Job, item: WorkItem): SameFilesWait | null => {
-    const logs = (ref: Ref): readonly LogRecord[] => logOf(items.find((each) => refKey(each.ref) === refKey(ref)));
-    const busy = [...busyItems(jobs, logs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
-    return sameFilesWait(job, busy, conflictsOf(item, items, readLinks(store)), logOf(item), waitsOn(items, item.ref));
+  // machine's agent holds, read from their logs (#296). The Items too as they are now: this tick may have written a triage in a log, or
+  // read what another machine took (#542).
+  const sameFilesNow = (job: Job): SameFilesWait | null => {
+    const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs);
+    const byKey = new Map(works.map((each) => [refKey(each.ref), each]));
+    const item = byKey.get(refKey(job.item));
+    if (!item) return null;
+    const busy = [...busyItems(jobs, (ref) => logOf(byKey.get(refKey(ref)))), ...busyElsewhere(works, jobs, at, deps.actions.claimant)];
+    return sameFilesWait(job, busy, conflictsOf(item, works, readLinks(store)), logOf(item), waitsOn(works, item.ref));
   };
   // Those about to close with nothing left first: an Item that waited for one of them then starts in this tick.
   const closing = ([, job]: [string, Job]): number => (job.nothingLeft?.approved ? 0 : 1);
@@ -1473,7 +1477,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     if (w.cause === "timer") {
       // The same files hold it whatever its timer says: it would not start in a moment, so it keeps no slot.
-      const wait = sameFilesNow(job, item);
+      const wait = sameFilesNow(job);
       if (wait) {
         reasons.push(`${item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;
@@ -1614,7 +1618,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (recheck) w = waitOf(triageAgain);
       else {
         // Its first implement step waits while a busy Item changes the same files or may conflict with it; the next Item may start.
-        const wait = sameFilesNow(entry.job, entry.item);
+        const wait = sameFilesNow(entry.job);
         if (wait) w = waitOf(phaseOf(entry.job), wait);
         if (wait && w.cause === "same-files") {
           reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
