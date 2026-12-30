@@ -134,7 +134,7 @@ The overview starts with **Your turn**: everything that waits for a person (ques
 | Merge queue | Level 4 (hidden below it while empty): queued, or in the check of a batch |
 | Done | Merged or closed |
 
-A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
+A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now (fetches what the other machines wrote and reads the host at once) and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
 
 **Rewind** (with Items on the meta branch only; the clock button at the end of the Overview's status line) shows the Overview as it was at each change of an Item. A time bar steps, plays and pauses, and a list beside the board says what each change did and who did it. It is rebuilt from the Items alone, so the switches, the merge queue and the usage of that time are not shown. "Clean view" leaves only the board, without names of people or machines; Space plays and pauses, Esc brings the controls back.
 
