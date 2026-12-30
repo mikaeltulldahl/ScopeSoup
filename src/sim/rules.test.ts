@@ -7,6 +7,7 @@ import type { CardView } from "../core/views.ts";
 import type { LogRecord, RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import type { Job, JobAt } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
 import { FakeGit } from "./git.ts";
 import type { GitObs, ItemObs, Observation, StartObs } from "./observe.ts";
 import { observe, touchingCount, uniqueLeftovers } from "./observe.ts";
@@ -328,6 +329,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const o = obs({ step: 5, answers, ledger: ledger({ answers: [{ step: 2, item: key("A-1"), text: "metres" }] }), started: [started("A-1", "triage")] });
     assert.match(fires("B1", o) ?? "", /not told the answer "metres"/);
     assert.match(fires("B1", obs({ ledger: ledger({ answers: [{ step: 0, item: key("A-1"), text: "metres" }] }) })) ?? "", /not in the store's answers/);
+    // A held implementor's wrap-up: the tick that starts it is the first to read the answer.
+    const wraps = (over: Partial<SessionRequest>): Observation => ({ ...o, started: [started("A-1", "implement", { resume: "agent-1", message: WRAP_UP, ...over })] });
+    assert.equal(fires("B1", obs({ answers: [] }), wraps({})), null);
+    assert.match(fires("B1", obs({ answers }), wraps({})) ?? "", /not told the answer "metres"/, "the store had it before the tick");
+    assert.match(fires("B1", obs({ answers: [] }), wraps({ message: "Go on." })) ?? "", /not told the answer "metres"/, "no wrap-up");
     // A reply on GitHub that quotes a question with a title in it.
     const reply = 'Accept\n\n> It is related to A-2 "Item 2".';
     const quoted = (history: string): string | null => fires("B1", obs({ step: 5, answers: [{ ...answers[0]!, answer: reply }], ledger: ledger({ answers: [{ step: 2, item: key("A-1"), text: reply }] }), started: [started("A-1", "triage", { vars: { history } })] }));

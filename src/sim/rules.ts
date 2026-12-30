@@ -500,7 +500,7 @@ export const RULES: Rule[] = [
   {
     id: "B1",
     why: "No answer lost or doubled: an accepted answer is in the store's answers, as many times as the person gave it, and in the prompt of every later session on the Item.",
-    check(o, _prev, memo) {
+    check(o, prev, memo) {
       const known = new Set(o.answers.map((a) => `${a.subject.host}:${a.subject.kind}:${a.subject.id}|${a.answer}`));
       // After the store is lost, the answers given before reach the sessions through the Item's log (G3); the prompts are checked below.
       if (o.action.kind === "lose-store") memo.lostAt = o.step;
@@ -519,7 +519,11 @@ export const RULES: Rule[] = [
         // Line breaks aside: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
         const flat = (text: string): string => text.replace(/\\[nrt]|\s/g, " ").replace(/ +/g, " ");
         const prompt = flat(told(s.request));
-        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)));
+        // A held implementor is resumed to wrap up when nobody answered in time, as far as this store knew before the tick: on GitHub the
+        // board can say that an answer failed which landed, and the tick reads it as it claims. The next session is told.
+        const wraps = s.request.resume !== undefined && s.request.message === WRAP_UP;
+        const known = (a: { text: string }): boolean => (prevOf(prev, s.item)?.item.answers ?? []).some((each) => each.answer === a.text) || (prev?.answers ?? []).some((each) => refKey(each.subject) === s.item && each.answer === a.text);
+        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)) && !(wraps && !known(a)));
         return missing ? `the ${s.role} session on ${s.item.split(":").pop()} is not told the answer "${missing.text}" (step ${missing.step})` : null;
       });
     },
