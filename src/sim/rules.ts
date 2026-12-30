@@ -1605,6 +1605,8 @@ export const RULES: Rule[] = [
         const now = o.items.find((each) => each.key === s.item)?.item;
         const readInBacklog = now?.backlog === true && !o.requests.some((r) => r.item === id && r.body.lane === "backlog");
         if (prevOf(prev, s.item)?.card?.lane !== "backlog" && !readInBacklog) return null;
+        // A person moved it into To do since this machine's last sync, on this board or on another whose move reached the remote (as J2).
+        if (now && now.backlog !== true && o.requests.some((r) => r.status === 200 && r.item === id && personIntoTodo(r))) return null;
         // A person's Triage: on this board, or a pick on another machine's board that this machine carries out (#264).
         const asked = s.role === "triage" && [...o.ledger.requests, ...(o.requestsElsewhere ?? [])].some((r) => r.item === id && personTriage(r));
         return asked ? null : `a ${s.role} session started on ${id}, which was in Backlog`;

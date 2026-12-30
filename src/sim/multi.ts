@@ -201,7 +201,7 @@ const FIRST_MACHINE_ONLY = new Set(["C3", "H3"]);
  */
 const OFFLINE_EXCUSED = new Set(["C2", "C3", "H3"]);
 /** Rules that a person's request excuses: one on another machine's board counts too. */
-const EXCUSED_BY_ANY_BOARD = new Set(["C1", "J2", "J3"]);
+const EXCUSED_BY_ANY_BOARD = new Set(["C1", "J1", "J2", "J3"]);
 /**
  * Rules that compare with the step before: with another machine's step in between, this one may read what it pushed ("run again at
  * once", F3; a card another machine moved, read by an assign, L2).
@@ -591,7 +591,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
   };
   const checkMachine = async (m: Machine, action: Action, before: number, runner: unknown, only?: string): Promise<void> => {
     const o = await observe(m.world, seed, action, m.prev, runner === m.world.runner ? before : 0);
-    // For the rules a person's request excuses (C1, J2, J3), a request on any board since this machine's sync before last counts:
+    // For the rules a person's request excuses (C1, J1, J2, J3), a request on any board since this machine's sync before last counts:
     // this machine sees its effect at its next sync.
     const since = m.syncedAt;
     // On GitHub a poll may fail though the machine is online.

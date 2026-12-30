@@ -885,6 +885,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const asked = ledger({ requests: [{ step: 1, path: "/api/item/move", body: { to: "triage" }, status: 200, response: {}, item: "A-1" }] });
     assert.equal(fires("J1", before, obs({ ledger: asked, started: [started("A-1", "triage")] })), null);
     assert.match(fires("J1", before, obs({ ledger: asked, started: [started("A-1", "implement")] })) ?? "", /implement session started on A-1/);
+    // Moved into To do by a person since: not while this machine reads it in Backlog, nor by a move of another Item.
+    const todo = (id: string) => [{ step: 1, path: "/api/item/edit", body: { lane: "todo" }, status: 200, response: {}, item: id }];
+    const now = (backlog?: true) => { const each = item("A-1", { kind: "not-started" }); if (backlog) each.item.backlog = backlog; return [each]; };
+    assert.equal(fires("J1", before, obs({ items: now(), requests: todo("A-1"), started: [started("A-1", "triage")] })), null);
+    assert.match(fires("J1", before, obs({ items: now(true), requests: todo("A-1"), started: [started("A-1", "triage")] })) ?? "", /in Backlog/);
+    assert.match(fires("J1", before, obs({ items: now(), requests: todo("A-2"), started: [started("A-1", "triage")] })) ?? "", /in Backlog/);
     // Asked on another machine's board as a pick, which this machine carries out (#264).
     const elsewhere = [{ step: 1, path: "/api/item/pick", body: { steps: [{ kind: "move", to: "triage" }] }, status: 202, response: {}, item: "A-1" }];
     assert.equal(fires("J1", before, obs({ requestsElsewhere: elsewhere, started: [started("A-1", "triage")] })), null);
