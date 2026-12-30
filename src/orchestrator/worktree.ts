@@ -435,7 +435,7 @@ export async function ensureWorktree(git: Git, spec: WorktreeSpec): Promise<void
 }
 
 /** Removes the worktree and keeps the branch. Uncommitted work in it is lost. */
-export async function removeWorktree(git: Git, repoPath: string, path: string): Promise<void> {
+export async function removeWorktree(git: Git, repoPath: string, path: string, _workspacesDir: string): Promise<void> {
   if (existsSync(path)) {
     const result = await git(["worktree", "remove", "--force", path], repoPath);
     if (result.code !== 0) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
@@ -444,7 +444,7 @@ export async function removeWorktree(git: Git, repoPath: string, path: string): 
 }
 
 /** Deletes the branch, after removing any other worktree that has it checked out. A missing branch is fine. */
-export async function deleteBranch(git: Git, repoPath: string, branch: string): Promise<void> {
+export async function deleteBranch(git: Git, repoPath: string, branch: string, workspacesDir: string): Promise<void> {
   await git(["worktree", "prune"], repoPath);
   const listed = await git(["worktree", "list", "--porcelain"], repoPath);
   let path = "";
@@ -456,7 +456,7 @@ export async function deleteBranch(git: Git, repoPath: string, branch: string): 
   const main = realpathSync(repoPath);
   for (const holder of holders) {
     if (realpathSync(holder) === main) throw new Error(`${branch} is checked out in the main clone ${repoPath}.`);
-    await removeWorktree(git, repoPath, holder);
+    await removeWorktree(git, repoPath, holder, workspacesDir);
   }
   if ((await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repoPath)).code !== 0) return;
   const result = await git(["branch", "-D", branch], repoPath);

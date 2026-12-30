@@ -710,7 +710,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       // In the pool, the clone that has the branch, or any clone to reach the remote from: no clone holding it is no error.
       const repo = branchRepo(config, branch) ?? poolRepos(config)[0] ?? null;
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-      else await deleteBranch(git, config.repoPath, branch);
+      else await deleteBranch(git, config.repoPath, branch, config.workspacesDir);
       // The work branch pushed while the Item waited for a person (#271) goes with it.
       if (repo !== null && !only?.localOnly) await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
     },
@@ -805,7 +805,7 @@ export function createRunner(deps: RunnerDeps): Runner {
             continue;
           }
           if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch);
+          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch, config.workspacesDir);
           // With a lease on the head that was judged: one another machine pushed since is not deleted.
           if (there !== undefined) await deleteRemoteBranch(git, repos[0]!, config.remote, branch, true, there);
           deleted.push(branch);
