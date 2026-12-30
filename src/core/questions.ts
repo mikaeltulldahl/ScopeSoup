@@ -22,6 +22,18 @@ export function linkQuestion(self: string, type: LinkType, that: string, title: 
   return `Triage proposes a link: ${self} ${LINK_ASKED[type]} ${that} "${title}".`;
 }
 
+const ASKED_BY = / \(asked by ((?:triage|the implementor) of [^\s()]+)\)$/;
+
+/** A question another Item's agent asked (`asker`: "triage of A-3"), as it is written on this Item: the text is all that other machines and hosts have of who asked. */
+export const askedByOther = (question: string, asker: string): string => `${question.trim()} (asked by ${asker})`;
+
+/** Who asked, when every one of `questions` is another Item's agent's (`askedByOther`), and the questions without those words; else null. */
+export function otherAskers(questions: readonly string[]): { askers: string[]; questions: string[] } | null {
+  const found = questions.map((each) => ASKED_BY.exec(each.trim()));
+  if (found.length === 0 || found.some((each) => !each)) return null;
+  return { askers: [...new Set(found.map((each) => each![1]!))], questions: questions.map((each) => each.trim().replace(ASKED_BY, "")) };
+}
+
 /** What a triage's rewrite asks, as its parked reason and its one line in the log begin: the round, and the questions, numbered. */
 export function rewriteAsks(round: number, questions: readonly string[]): string {
   return questions.length > 0

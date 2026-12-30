@@ -5387,6 +5387,22 @@ function answerRewrite(w: World, id: string, answers: string[], action: "accept"
   });
 }
 
+/** As the board answers a question (`POST /api/answer`): recorded, in the log, and the job goes on. */
+function answerOne(w: World, id: string, answer: string): void {
+  const at = new Date(w.clock.ms).toISOString();
+  const ask = askOf(w.job(id));
+  assert.ok(ask?.is === "question");
+  addAnswer(w.store, { subject: ref(id), answer, by: "Ada", at, question: ask.decision.question, textHash: itemTextHash(w.store.get<WorkItem>(ref(id))!) });
+  assert.ok(releaseJob(w.store, ref(id), "Ada", at, `Ada answered: ${answer}`));
+  answerInLog(w, id, answer);
+}
+
+/** The questions other Items' agents asked on the Item its job is parked on. */
+const othersAsk = (w: World, id: string): string[] => {
+  const ask = askOf(w.job(id));
+  return ask?.is === "question" ? [ask.decision.question] : ask?.is === "questions" ? ask.list.map((each) => each.question) : [];
+};
+
 /** As the board that took the answer, once it wrote the links a person accepted (#368): all of them, in this world. */
 function boardWroteLinks<T>(w: World, subject: Ref, outcome: T): T {
   const jobs = loadJobs(w.store);
@@ -5925,7 +5941,7 @@ test("a settle of other Items' questions on an Item in Backlog carries the push 
   w.runner.aheadOfRemote = false;
   await w.run();
   heldHere(w, "1");
-  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "#2", questions: [ABOUT_Q] }] });
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "#2", questions: [ABOUT_Q], rewrite: ABOUT_REWRITE }] });
   assert.equal(parkedOf(w.job("2"))?.as, "needs-decision");
   // A push from an earlier park is owed and still fails.
   const jobs = loadJobs(w.store);
@@ -7361,12 +7377,20 @@ test("an implementor puts a question on an Item with paused work, which keeps it
   const job = w.job("2")!;
   assert.equal(parkedOf(job)?.as, "needs-decision");
   assert.equal(stepAt(job), "triage");
-  assert.deepEqual(rewriteOf(job)?.askedBy, ["the implementor of 1"]);
-  assert.equal(rewriteOf(job)?.text, "Wind units.");
-  assert.deepEqual(rewriteOf(job)?.questions.map((each) => each.question), ["Knots or metres per second? (asked by the implementor of 1)"]);
+  assert.equal(rewriteOf(job), undefined, "no rewrite to accept (#515)");
+  assert.deepEqual(othersAsk(w, "2"), ["Knots or metres per second? (asked by the implementor of 1)"]);
   assert.deepEqual([job.agentSession, job.resumeWith, job.branch, job.fixRounds], ["agent-old", "Fix the rounding.", "scopesoup/2", 1]);
   // It had given back its workspace and claim when it parked before.
   assert.equal(w.calls.includes("release 2"), false);
+
+  // Answered, also while a push it owes fails: it goes back to its triage with the work it had.
+  const jobs = loadJobs(w.store);
+  jobs[refKey(ref("2"))]!.unpushed = { since: at, lastError: "the remote did not answer" };
+  saveJobs(w.store, jobs);
+  answerOne(w, "2", "Metres per second");
+  const back = w.job("2")!;
+  assert.deepEqual([stepAt(back), parkedOf(back), back.agentSession, back.resumeWith, back.branch, back.fixRounds, back.failures], ["triage", undefined, "agent-old", "Fix the rounding.", "scopesoup/2", 1, 0]);
+  assert.ok(back.unpushed);
 });
 
 test("a question for an Item held by a person, or with a running session, waits in the store and is written once it is free", async () => {
@@ -7388,13 +7412,13 @@ test("a question for an Item held by a person, or with a running session, waits 
   w.clock.ms += 1000;
   await w.run();
   assert.equal(parkedOf(w.job("3"))?.as, "needs-decision");
-  assert.deepEqual(rewriteOf(w.job("3"))?.questions.map((each) => each.question), ["Gusts too? (asked by triage of 1)"]);
+  assert.deepEqual(othersAsk(w, "3"), ["Gusts too? (asked by triage of 1)"]);
   assert.equal(w.runner.requests.some((request) => request.role === "implement" && request.subject.id === "3"), false);
   // Pat lets go of item 2.
   w.store.put(item("2"), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
   assert.equal(parkedOf(w.job("2"))?.as, "needs-decision");
-  assert.deepEqual(rewriteOf(w.job("2"))?.askedBy, ["triage of 1"]);
+  assert.deepEqual(othersAsk(w, "2"), ["Knots or metres per second? (asked by triage of 1)"]);
   assert.equal(w.store.getValue("orchestrator.aboutOthers"), "{}");
 });
 
@@ -7411,13 +7435,13 @@ test("a question for a draft waits until a person approves the draft: no claim a
   w.store.put(item("2", { proposedBy: proposed.proposedBy }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
   assert.equal(parkedOf(w.job("2"))?.as, "needs-decision");
-  assert.deepEqual(rewriteOf(w.job("2"))?.askedBy, ["triage of 1"]);
+  assert.deepEqual(othersAsk(w, "2"), ["Knots or metres per second? (asked by triage of 1)"]);
 });
 
 test("a question about another Item that is open there, or a person answered there, is not asked again by any asker", async () => {
   // As in the trial: triage of A-9 asked about A-7, a person answered on A-7, then other triages asked the same again.
   const q = { ...ABOUT_Q, question: "Item 2 says to change only src/units.js. Should it also update test/sum.test.js?" };
-  const w = world(config(), [item("1", { priority: "major" }), item("2", { body: "Rename the unit key." }), item("3", { priority: "critical" })]);
+  const w = world(config({ settings: { waitingCapTriage: { value: 5, reason: "test" } } }), [item("1", { priority: "major" }), item("2", { body: "Rename the unit key." }), item("3", { priority: "critical" })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   await step(w, "3", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [q] }] });
@@ -7504,6 +7528,47 @@ test("on GitHub the other Item's rewrite and question are posted there, the agen
   const parked = parkedOf(loadJobs(w.store)[ghKey("2")]);
   assert.equal(parked?.as, "needs-decision");
   assert.equal(rewritePosted(loadJobs(w.store)[ghKey("2")])?.questions.length, 1);
+});
+
+test("on Jira a question from another Item's triage is a question comment, with no rewrite, answered by a reply (#515)", async () => {
+  const w = world(config());
+  const jira = writable("cloud", { clock: w.clock });
+  const make = async (title: string): Promise<Ref> => (await jira.write.createWork!({ title, body: "Wind units.", verification: "It says so.", lane: "todo" })).work;
+  const [one, two] = [await make("Tide table"), await make("Wind table")];
+  const sync = async (): Promise<void> => {
+    for (const each of [one, two]) w.store.put((await jira.host.work.getWork(each))!, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await sync();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const deps = w.depsFor();
+  deps.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  await tick(deps);
+  assert.deepEqual(w.runner.requests.map((request) => request.subject.id), [one.id]);
+  w.runner.end(one.id, "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: two.id, questions: [ABOUT_Q] }] });
+  await tick(deps);
+  w.clock.ms += 1000;
+  await tick(deps);
+  await sync();
+  const text = `Knots or metres per second? (asked by triage of ${one.id})`;
+  const read = w.store.get<WorkItem>(two)!;
+  assert.deepEqual([read.openQuestions?.map((each) => each.question), read.hostRecord?.rewrite], [[text], undefined]);
+  const snapshot = loadSnapshot(w.store, new Date(w.clock.ms).toISOString());
+  assert.equal(buildItemPage(snapshot, refKey(two), new Date(w.clock.ms))!.parked?.ask?.is, "question");
+  const card = buildBoard(snapshot, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.key === refKey(two));
+  assert.equal(card?.reason, `Answer the question from the triage of ${one.id}: Knots or metres per second?`);
+  w.clock.ms += 60_000;
+  jira.fake.comments[two.id]!.push({ id: "99001", author: jira.person, created: new Date(w.clock.ms).toISOString().replace("Z", "+0000"), body: { version: 1, type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "A1: Knots" }] }] } });
+  await sync();
+  w.runner.end(one.id, "succeeded", IMPLEMENT_OK);
+  for (let i = 0; i < 4 && w.runner.requests.at(-1)!.subject.id !== two.id; i++) {
+    w.clock.ms += 1000;
+    await tick(deps);
+  }
+  const last = w.runner.requests.at(-1)!;
+  assert.deepEqual([last.role, last.subject.id], ["triage", two.id]);
+  assert.deepEqual(w.reasons("orchestrator.job_released"), [`Answered on jira: ${text} Answered: Knots`]);
+  // The triage reads the reply: on Jira, as on GitHub, the answers are the host's.
+  assert.match(last.vars.itemBody!, /Answered: Knots/);
 });
 
 // --- a Jira project at level 2, end to end against the fake Jira: every host action is the real one ---
@@ -7799,13 +7864,13 @@ test("Backlog read at a fetch (#243): a job no person put under way is dropped, 
   assert.deepEqual(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`), ["triage 2"], "only the person's triage runs");
 });
 
-test("Backlog (#221): a question another Item's triage asked about an Item there, answered otherwise than recommended, runs no triage there (#264)", async () => {
+test("Backlog (#221): a question another Item's triage asked about an Item there, answered, runs no triage there (#264, #515)", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units.", backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "#2", questions: [ABOUT_Q] }] });
   assert.equal(parkedOf(w.job("2"))?.as, "needs-decision");
-  assert.deepEqual(answerRewrite(w, "2", ["Metres per second"]), { rerun: true });
+  answerOne(w, "2", "Metres per second");
   w.clock.ms += 1000;
   await w.run();
   w.clock.ms += 60_000;

@@ -2702,7 +2702,7 @@ export async function retryHandOver(ctx: Context, job: Job, item: WorkItem | nul
 
 /**
  * Writes the questions (and the rewrite) agents of other Items asked about an Item, once it is free (`busyWhy`): the Item parks on
- * them as on triage's own rewrite and questions, with the same Accept, Edit and Reject, and the same posting on its host. Work paused
+ * them, posted on its host as its own are; with a rewrite as on triage's own, with the same Accept, Edit and Reject. Work paused
  * on it keeps its branch and its implementor's session; the answers send it back to its triage. Questions for an Item that is not
  * free wait, said once; for one unknown or closed they are dropped with an event.
  */
@@ -2783,7 +2783,10 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     toTriage(job);
     job.failures = 0;
     for (const field of ["triaging", "answerArrived"] as const) delete job[field];
-    const asks: Ask = { is: "rewrite", rewrite: { original, text: rewrite, questions, round, askedBy } };
+    // With no rewrite there is none to accept (#515): the questions are asked as questions.
+    const asks: Ask = rewrite !== original || questions.length === 0 ? { is: "rewrite", rewrite: { original, text: rewrite, questions, round, askedBy } }
+      : questions.length === 1 ? { is: "question", decision: questions[0]! } : { is: "questions", list: questions };
+    if (asks.is !== "rewrite") job.othersAsked = true;
     const reason = questions.length > 0
       ? `Asked by ${askedBy.join(" and ")}: ${rewrite !== original ? "a rewrite of the description and " : ""}${plural(questions.length, "question")} about ${item.ref.id} ${questions.length === 1 ? "waits" : "wait"} for an answer: ${questions.map((each, index) => `${index + 1}. ${each.question}`).join(" ")}`
       : `Rewrite by ${askedBy.join(" and ")}: a rewrite of ${item.ref.id}'s description waits for a person to accept, edit or reject.`;

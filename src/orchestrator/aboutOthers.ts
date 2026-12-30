@@ -7,6 +7,7 @@ import type { RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { asksAboutDuplicate, duplicateSettled, itemTextHash, optionTexts, reusableAnswer, sameDecision } from "../core/answerReuse.ts";
+import { askedByOther } from "../core/questions.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
@@ -130,7 +131,8 @@ export function askedBefore(ctx: Context, other: WorkItem, question: Decision): 
   if ((readWaitingAbouts(ctx.deps.store)[key] ?? []).some((entry) => entry.questions.some(same))) return "it already waits to be asked there";
   const job = ctx.jobs[key];
   const ask = parkedOf(job)?.as === "needs-decision" ? askOf(job) : undefined;
-  if (ask?.is === "rewrite" && ask.rewrite.questions.some(same)) return "it is open there";
+  const open = ask?.is === "rewrite" ? ask.rewrite.questions : ask?.is === "questions" ? ask.list : ask?.is === "question" ? [ask.decision] : [];
+  if (open.some(same)) return "it is open there";
   const answers = knownAnswers(ctx.deps.store);
   const hash = itemTextHash(other);
   const found = reusableAnswer(answers, other, question)
@@ -204,7 +206,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
     }
     const questions: Decision[] = [];
     for (const each of entry.questions) {
-      const question = { ...each, question: `${each.question.trim()} (asked by ${askedBy})` };
+      const question = { ...each, question: askedByOther(each.question, askedBy) };
       const duplicate = duplicateAsked(ctx, job.item, other.ref, each, duplicates.has(refKey(other.ref)));
       if (duplicate) {
         ctx.commit("orchestrator.about_other_dropped", `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} asked ${other.ref.id} which duplicate to keep: ${clip(each.question.trim(), 300)} Not asked: ${duplicate}.`, subject, { item: refKey(other.ref), duplicate: true });

@@ -18,7 +18,7 @@ import type { Wait } from "./waits.ts";
 import type { Step } from "./phase.ts";
 import { WRITING_WAIT_MS } from "./waits.ts";
 import { waitingCapWait } from "./waitingCaps.ts";
-import { earlierPark } from "./questions.ts";
+import { earlierPark, otherAskers } from "./questions.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
 import { draftQuestion } from "./draftQuestion.ts";
 
@@ -501,6 +501,12 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
   return { actor: "runner", tone: progress.likelyStuck ? "blocked" : "moving", since: progress.startedAt ?? batch.startedAt, reason: `in ${name}, checking: ${progress.words}` };
 }
 
+/** "from the triage of A-3" and the first question, when other Items' agents asked them all (#515); else undefined. */
+function fromOthers(questions: readonly string[]): { from: string; first: string } | undefined {
+  const others = otherAskers(questions);
+  return others ? { from: `from ${others.askers.map((each) => (each.startsWith("the ") ? each : `the ${each}`)).join(" and ")}`, first: others.questions[0]! } : undefined;
+}
+
 /**
  * The orchestrator put the item down and waits for a person. Each kind says what is asked of them. A question (a decision
  * or what an item needs before it can start) is everyone's turn until someone answers it. A hand-over or an escalation on
@@ -523,10 +529,14 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
       // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
       const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
       const hold = left === undefined ? "" : left > 0 ? ` (its session waits ${durationWords(left)} more for a quick answer, then sums up and stops)` : " (its session's wait for a quick answer is over; it sums up and stops)";
+      const others = fromOthers([ask.decision.question]);
+      if (others) return { ...base, waits: "1 question", reason: `Answer the question ${others.from}: ${others.first}` };
       return { ...base, waits: "1 question", reason: `${ask.decision.options.length > 0 ? "Pick an option" : "Answer the question"}: ${ask.decision.question}${hold}` };
     }
     case "questions": {
       const open = ask.list.filter((question) => question.answer === undefined);
+      const others = fromOthers((open.length > 0 ? open : ask.list).map((question) => question.question));
+      if (others) return { ...base, waits: `${open.length} question${open.length === 1 ? "" : "s"}`, reason: `Answer ${open.length} of ${ask.list.length} questions ${others.from}: ${others.first}` };
       return { ...base, waits: `${open.length} question${open.length === 1 ? "" : "s"}`, reason: `Answer ${open.length} of ${ask.list.length} questions: ${(open[0] ?? ask.list[0]!).question}` };
     }
     case "rewrite": {
@@ -545,7 +555,8 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     case "text":
       if (as === "not-ready") return { ...base, waits: "not ready", reason: `Answer or edit the item so it can start: ${reason}` };
       if (as === "escalated") return { ...base, waits: "escalated", reason: `Look at it and decide what next: the agents gave up. ${reason}` };
-      return { ...base, waits: "1 question", reason: `Answer the question: ${reason}` };
+      const others = fromOthers([reason]);
+      return { ...base, waits: "1 question", reason: others ? `Answer the question ${others.from}: ${others.first}` : `Answer the question: ${reason}` };
     // Handed over: a queued one waits for the merge queue, and does not come here.
     case undefined:
       return { ...base, waits: "to merge", reason: `${change ? `Merge pull request ${change.ref.id}` : `Merge branch ${ITEM_BRANCH_PREFIX}${item.ref.id}`}: handed over to you. ${reason}` };
