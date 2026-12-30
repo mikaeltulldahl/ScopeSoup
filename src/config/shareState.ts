@@ -37,6 +37,11 @@ export function recordShare(store: Store, report: Pick<SharingReport, "state" | 
   return { machine, failed: { since, reason, waiting: report.waiting } };
 }
 
-/** What a round that has not come back within `ms` is to a person who waits for it: not shared now. The round's own result replaces it. */
-export const lateShare = (remote: string, ms: number, before: ShareState | undefined): Pick<SharingReport, "state" | "problem" | "waiting"> =>
-  ({ state: "pending", problem: `${remote} has not answered for ${Math.round(ms / 1000)} seconds`, waiting: before?.failed?.waiting ?? 0 });
+/**
+ * What a round that has not come back within `ms` is to a person who waits for it: not shared now. The round's own result replaces it.
+ * Null when another round went well meanwhile (this one waited behind it): the remote answers.
+ */
+export function lateShare(remote: string, ms: number, before: ShareState | undefined, at: string): Pick<SharingReport, "state" | "problem" | "waiting"> | null {
+  if (before?.lastOkAt && Date.parse(before.lastOkAt) >= Date.parse(at) - ms) return null;
+  return { state: "pending", problem: `${remote} has not answered for ${Math.round(ms / 1000)} seconds`, waiting: before?.failed?.waiting ?? 0 };
+}

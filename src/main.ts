@@ -696,7 +696,8 @@ async function main(): Promise<void> {
     fetch: shareRound,
     late: (ms) => {
       const repository = sharedWith();
-      if (repository?.machine) shareState = recordShare(store, lateShare(repository.remote, ms, shareState), iso(), repository.machine);
+      const report = repository?.machine ? lateShare(repository.remote, ms, shareState, iso()) : null;
+      if (report) shareState = recordShare(store, report, iso(), repository!.machine!);
     },
     refresh: () => sync.refreshNow(),
   });
