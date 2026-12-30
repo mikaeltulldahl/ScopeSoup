@@ -25,6 +25,24 @@ async function holdsOnMachines(id: string, seed: number, options: MultiOptions, 
 }
 
 describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
+  // The hold for a quick answer ended, and the session that asked was resumed to wrap up beside the person.
+  for (const rule of ["A4", "B6"]) {
+    test(`${rule}: seed 6115, shrunk: a question nobody answered in time does not resume its implementor on an Item a person took`, async () => {
+      await holdsOn(rule, { items: 5, level: 3, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+        { kind: "tick" },
+        { kind: "end", item: "1001", v: 980827 },
+        { kind: "tick" },
+        { kind: "clock", ms: 60000 },
+        { kind: "tick" },
+        { kind: "claim", item: "1001" },
+        { kind: "end", item: "1001", v: 590011 },
+        { kind: "tick" },
+        { kind: "clock", ms: 10800000 },
+        { kind: "tick" },
+      ]);
+    });
+  }
+
   test("G2: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
     await holdsOn("G2", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
       { kind: "tick" },

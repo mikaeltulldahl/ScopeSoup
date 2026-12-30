@@ -4689,6 +4689,83 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
   }
 });
 
+// On an issue host a person can be assigned at any moment, over this machine's claim too; in singleplayer no machine holds a claim.
+for (const claims of [true, false]) {
+  test(`no session starts by itself on an Item a person took since its last session${claims ? "" : ", without shared claims"}: a hold's end, a restart, a retry, the end of a usage wait, a stage timeout`, async () => {
+    const ada = { actor: { id: "ada", name: "Ada", bot: false } };
+    for (const how of ["hold over", "restart", "failed", "limit", "timeout", "stalled", "while it is prepared"] as const) {
+      const w = world(config(), [item("1")]);
+      if (claims) {
+        w.claimant = "scopesoup@laptop-a";
+        w.claims = true;
+      }
+      const take = (): void => void w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: ada }, "sync", new Date(w.clock.ms).toISOString());
+      await w.run();
+      await step(w, "1", "succeeded", TRIAGE_OK);
+      assert.deepEqual(roles(w), ["triage", "implement"], how);
+      if (how === "hold over" || how === "restart") {
+        await step(w, "1", "succeeded", BLOCKED);
+        assert.equal(keepsOf(w.job("1"))?.is, "holding", how);
+        take();
+        if (how === "restart") w.runner.instance = "run-2";
+        else w.clock.ms += 3 * 3600_000;
+      } else if (how === "while it is prepared") {
+        w.runner.end("1", "failed");
+        await w.run();
+        w.runner.takeWorkspace = async () => {
+          take();
+          return null;
+        };
+        w.clock.ms += 3 * 3600_000;
+      } else {
+        w.runner.end("1", how === "timeout" ? "failed" : how, undefined, how === "limit" ? { resumeAt: new Date(w.clock.ms + 3600_000).toISOString() } : how === "timeout" ? { endReason: "Timed out: still running after 120 minutes. Killed." } : {});
+        await w.run();
+        take();
+        w.clock.ms += 3 * 3600_000;
+      }
+      const before = w.runner.requests.length;
+      await w.run();
+      w.clock.ms += 3 * 3600_000;
+      await w.run();
+      assert.equal(w.runner.requests.length, before, `${how}: nothing starts while Ada holds it`);
+      assert.ok(w.job("1"), `${how}: the job stays`);
+      if (how === "hold over" || how === "restart") {
+        assert.equal(keepsOf(w.job("1")), undefined, `${how}: the hold is over, and its slot is free`);
+        assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /Ada holds it now, so its implementor was not resumed to wrap up/, how);
+        assert.ok(parkedOf(w.job("1")), `${how}: its question still waits`);
+        assert.ok(w.job("1")?.resumeWith?.startsWith(WRAPPED_UP), how);
+      }
+      // Let go again, it goes on: at its next step, or from the answer.
+      w.runner.takeWorkspace = async () => null;
+      const { holder: _, ...free } = w.store.get<WorkItem>(ref("1"))!;
+      w.store.put(free as WorkItem, "sync", new Date(w.clock.ms).toISOString());
+      if (parkedOf(w.job("1"))) assert.ok(releaseJob(w.store, ref("1"), "Bo", new Date(w.clock.ms).toISOString(), "answered"), how);
+      w.clock.ms += 1000;
+      await w.run();
+      assert.equal(w.runner.requests.length, before + 1, `${how}: it goes on once Ada lets go`);
+    }
+  });
+}
+
+test("a new Item a person takes while its first session is prepared gives back what was taken for it", async () => {
+  for (const claims of [true, false]) {
+    const w = world(config(), [item("1")]);
+    if (claims) {
+      w.claimant = "scopesoup@laptop-a";
+      w.claims = true;
+    }
+    w.runner.takeWorkspace = async () => {
+      w.store.put(item("1", { holder: { actor: { id: "ada", name: "Ada", bot: false } } }), "sync", new Date(w.clock.ms).toISOString());
+      return null;
+    };
+    await w.run();
+    assert.equal(w.runner.requests.length, 0);
+    assert.equal(w.job("1"), undefined);
+    assert.ok(w.runner.released.includes(workspaceKey(ref("1"))), "its workspace goes back");
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), claims, "and its claim, where claims are shared");
+  }
+});
+
 // A person answered while a held implementor wrapped up, and a restart lost the wrap-up. The first tick ends the hold and goes on here with
 // the answer, also while the work's push fails: this machine keeps the claim and the worktree, and the push is still owed (#337 step 4,
 // multiplayer seeds 52 and 644). So it does while the push conflicts with another machine's: the implementor's session is told to merge

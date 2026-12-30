@@ -137,11 +137,11 @@ export async function park(ctx: Context, job: Job, how: ParkedAs | Parking, reas
 
 /**
  * A held implementor's hold is over (#5): its wrap-up ended with `summary` (`wrapped`), or none could be had (no session to resume, the
- * wrap-up failed or was cut off, implementors are paused): `summary` is then what it said when it asked. The hold ends, the summary
- * goes in the Item's log (a session line, which a machine that rebuilds the wait reads), and the work is pushed and the worktree freed
- * (`saveWork`); from then on it is a plain wait, and whoever wins the claim after the answer starts a fresh implementor on the branch.
+ * wrap-up failed or was cut off, implementors are paused, a person took the Item: `heldBy`): `summary` is then what it said when it
+ * asked. The hold ends, the summary goes in the Item's log (a session line, which a machine that rebuilds the wait reads), and the work
+ * is pushed and the worktree freed (`saveWork`); from then on it is a plain wait, and whoever wins the claim after the answer starts a fresh implementor on the branch.
  */
-export async function endHold(ctx: Context, job: Job, summary: string, wrapped: boolean): Promise<void> {
+export async function endHold(ctx: Context, job: Job, summary: string, wrapped: boolean, heldBy?: string): Promise<void> {
   const key = refKey(job.item);
   setKeeps(job, undefined);
   // `unpushed` until the push is through, so a restart before it does not let the claim go with the work only here.
@@ -151,7 +151,7 @@ export async function endHold(ctx: Context, job: Job, summary: string, wrapped: 
   delete job.agentSession;
   ctx.commit("orchestrator.hold_ended", wrapped
     ? `Nobody answered ${job.item.id}'s question within its hold: its implementor committed its work and wrapped up (${clipText(said, 300)}).`
-    : `Nobody answered ${job.item.id}'s question within its hold, and its implementor could not wrap up: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
+    : `Nobody answered ${job.item.id}'s question within its hold, and ${heldBy ? `${heldBy} holds it now, so its implementor was not resumed to wrap up` : "its implementor could not wrap up"}: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
   // A session line, as a step's (`writeSession`): owed in the outbox where Scope Soup keeps the log, a comment on an issue host.
   const wrapUp = { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true };
   if (ctx.deps.actions.keepsLog) await writeLine(ctx, job.item, "session", wrapUp, `${job.item.id}'s hold ended${wrapped ? ", wrapped up" : ""}.`);
