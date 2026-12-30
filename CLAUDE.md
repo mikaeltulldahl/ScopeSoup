@@ -23,6 +23,7 @@ A server program with a web board that runs a project's work loop with coding ag
 
 ## Where things go
 - One issue, one branch, one pull request that closes it. Why a change was made goes in the issue or the pull request.
+- Merge a pull request when CI is green on its branch with the newest `main` merged in.
 - Do not keep logs of decisions, trials or progress in the repository.
 - Do not add a rule to this file, to `docs/RULES.md` or to a prompt because of one incident. Prefer a test. If only a rule will do, a person approves it, and it replaces or merges with one that is there.
 

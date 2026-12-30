@@ -20,7 +20,7 @@ Names below are the Default theme's; the theme picker changes board words.
 - **Rewind**: replays the Overview from meta branch history; "Clean view" hides names for screen recording.
 - **Commits**: main and Item-branch commits in a graph; a main commit links to the Item that merged it.
 - **Stop** and per-lane **Pause / Resume**: Stop pauses everything and ends running sessions; a lane's Pause lets running sessions finish. Starts paused after every start-up, with a "Resume all" banner.
-- **Desktop notification** when everything ready is waiting for an answer (Windows, macOS, Linux).
+- **Desktop notification** when something waits for you and no session is running (Windows, macOS, Linux).
 - **Progress bars**: running steps and checks against earlier runs, with a "likely stuck" tag.
 - **Restart safety**: after a restart or lost local database, jobs are rebuilt from each Item's log and git.
 - **Keep the machine awake** (Windows, `keepAwake`, default true): no sleep while sessions run or work waits.

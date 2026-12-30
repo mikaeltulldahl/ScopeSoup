@@ -650,7 +650,7 @@ In this order:
 3. **The check command** ("Merging through the merge queue"). Set `settings.checkTimeoutMinutes` well above how long it takes, and run it once by hand in a pool clone first.
 4. **The remote.** `remoteUrl` must name the repository the clones push to. The project's pre-push hook runs; Scope Soup never skips it.
 5. **Small items first, then raise the level.** Watch the first item go through at each level: triage, implement, review, then at level 4 check and merging. The item page has the log; the meta ref on the remote has the same.
-6. **If Scope Soup's `data/` is lost,** start it again: items and answers come back from the logs on the remote. An item that was waiting on an answered implement question or escalation restarts at triage with the answer in its prompt.
+6. **If Scope Soup's `data/` is lost or deleted,** start it again: items and answers come back from the host (answers do not where Scope Soup may not write to it). Uncommitted agent work, the event log and the session recordings are gone. An item that was waiting on an answered implement question or escalation restarts at triage with the answer in its prompt.
 
 ## Onboarding with the Claude Code plugin
 
@@ -733,7 +733,7 @@ Fetch and push never wait for a password or a host key: ssh runs in batch mode (
 
 ## Stopping
 
-**Pause** on a lane lets that role's running sessions finish and starts nothing new of it; **Stop** also ends running sessions and cuts off a merge under way; both keep everything ("Start, Pause and Stop"). Ctrl-C stops the process; sessions resume or restart once their switches are resumed after the next start. Deleting `data/` forgets Scope Soup's own state (jobs, answers, the event log) and nothing on the host.
+**Pause** on a lane lets that role's running sessions finish and starts nothing new of it; **Stop** also ends running sessions and cuts off a merge under way; both keep everything ("Start, Pause and Stop"). Ctrl-C stops the process; sessions resume or restart once their switches are resumed after the next start.
 
 ## Offboarding
 

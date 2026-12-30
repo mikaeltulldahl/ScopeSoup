@@ -68,7 +68,7 @@ A project changes host from Settings, always by way of the meta branch, so going
 One SQLite file (`src/store`), written only by the process itself.
 
 - Plain tables are the source of truth. The append-only `events` table is written in the same transaction as each state change; its number is the SSE event id. Events are never read to compute state.
-- The store is a cache of what matters. The Items' logs hold where each Item stands, so deleting `data/` loses no Item and no answer: the first tick rebuilds each job and its answers from the log (`src/orchestrator/recover.ts`).
+- The Items' logs hold where each Item stands: a job the store does not have is rebuilt from its Item's log (`src/orchestrator/recover.ts`).
 - Raw agent streams go to files, one per session.
 
 ## Orchestrator

@@ -27,6 +27,15 @@ test("what happened is said by card, in the lane's words, naming nobody", () => 
   assert.deepEqual(happenings(c, c), []);
 });
 
+test("a recorded decision is no wait for a person: the card's move is said, and a question asked later is", () => {
+  const assumptions = [{ id: "a", at: at(1), question: "Which name?", chosen: "x", others: [], why: "" }];
+  const board = (over: Parameters<typeof work>[1]): BoardView => buildBoard(snapshot({ works: [work(1, over)] }), new Date(at(2)));
+  const [todo, decided, asks] = [board({}), board({ state: "doing", assumptions }), board({ state: "doing", assumptions, needsDecision: true })];
+  assert.deepEqual([todo, decided, asks].map((each) => each.yourTurn.length), [0, 1, 1]);
+  assert.deepEqual(happenings(todo, decided).map((each) => each.words), ["moves to In progress"]);
+  assert.deepEqual(happenings(decided, asks).map((each) => each.words), ["waits for a person"]);
+});
+
 test("a replay starts after the person was last here, else at the last day of the history", () => {
   const steps = [at(0), at(60), at(25 * 60), at(26 * 60)].map((each) => ({ at: each }));
   assert.equal(startOf(steps, null), 2);
