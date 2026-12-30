@@ -17,7 +17,7 @@ import type { Job, Jobs } from "../orchestrator/jobs.ts";
 import { workBranch, workspaceKey } from "../orchestrator/paths.ts";
 import { othersLines } from "../orchestrator/recover.ts";
 import { sessionOf, stepOf, waitsForAnswer as answerAwaited } from "../core/phase.ts";
-import { phaseOf } from "../orchestrator/phase.ts";
+import { phaseOf, workWait } from "../orchestrator/phase.ts";
 import { atStep, stepAt, mergeApproved, sessionIdOf, parkedOf, release, nextStep, handOverTaken, toReview, pick, pickedFor, keepsOf, startSession } from "../orchestrator/jobs.ts";
 
 export const MOVES = ["triage", "todo", "in-review", "merge-queue", "implement"] as const;
@@ -54,6 +54,8 @@ export interface MoveInput {
    * this machine lets the Item go (the push stays owed, and goes into the branch when it can).
    */
   owesPush?: true;
+  /** Everything the job asked is answered, as the board shows it. */
+  answered?: true;
 }
 
 /** Each move, with why it cannot be made now; absent where the move does nothing for this Item (the page uses another action). */
@@ -118,10 +120,16 @@ export function moveWhys(input: MoveInput): MoveWhys {
   }
 
   // The merge queue holds the branch (waiting, in a batch, or merged by it): the job is not taken from under it.
-  const queued = phase?.at === "queued" || phase?.at === "merged" || job?.queued !== undefined || lane === "queued" || lane === "checking";
+  // What its work waits for; who holds it is said above (`busy`), and hides none of this from To do.
+  const w = workWait(item, job, { answered: input.answered === true });
+  const queued = w.kind === "queue" || phase?.at === "merged" || job?.queued !== undefined || lane === "queued" || lane === "checking";
   const queuedWhy = lane === "checking" ? "the merge queue is checking it" : "it is in the merge queue";
-  // A job parked for a person (a question, an escalation, a rewrite, a restructuring) waits for their answer on the page.
-  const waitsForAnswer = !!phase && answerAwaited(phase);
+  // A job parked for a person (a question, an escalation, a rewrite, a restructuring) waits for their answer on the page, until
+  // everything it asked is answered: then its next tick goes on.
+  const parkedWhy = !phase || !answerAwaited(phase) ? undefined
+    : w.kind === "answered" ? "everything it asked is answered, and its work goes on by itself"
+    : w.kind === "posting" ? "its questions are not posted yet"
+    : "it waits for an answer on this page";
   const result: MoveWhys = { ...overrule };
 
   // Triage again: the old triage is dropped and the job starts at triage, ahead of new Items. A step that runs is interrupted.
@@ -134,7 +142,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
       // #221), a person's pick makes the job (#156).
       : !job ? (level >= 1 && !item.backlog && !input.owesPush ? "in line for triage already" : undefined)
       : pickedFor(job, "todo") ? "back to To do already"
-      : phase?.at === "triage" && !running ? "next for triage already"
+      : w.kind === "start" && w.role === "triage" && !running ? "next for triage already"
       : queued ? queuedWhy
       : undefined,
   );
@@ -155,8 +163,8 @@ export function moveWhys(input: MoveInput): MoveWhys {
       : input.needs?.review ? input.needs.review
       : pickedFor(job, "todo") ? "back to To do already"
       : queued ? queuedWhy
-      : waitsForAnswer ? "it waits for an answer on this page"
-      : phase?.at === "review" && !running ? "in review already"
+      : parkedWhy ? parkedWhy
+      : w.kind === "start" && w.role === "review" && !running ? "in review already"
       : undefined,
   );
 
@@ -171,7 +179,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
       : off ? off.why
       : queued ? "in the merge queue already"
       : pickedFor(job, "todo") ? "back to To do already"
-      : waitsForAnswer ? "it waits for an answer on this page"
+      : parkedWhy ? parkedWhy
       : !job || !approved ? "not reviewed yet"
       : job.sentBack !== undefined && job.sentBack === job.head ? "the merge queue sent it back; it needs a fix"
       : !input.mergeQueueOn ? "the merge queue is paused"

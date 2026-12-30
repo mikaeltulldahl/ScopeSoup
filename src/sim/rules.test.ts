@@ -305,6 +305,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const done = (over: Partial<ItemObs> = {}): ItemObs => item("A-1", { kind: "answered" }, { job: job("A-1", { at: parkedAt("not-ready") }), card: card("A-1", { actor: "nobody" }), ...over });
     assert.equal(fires("A7", obs({ items: [done()] })), null);
     assert.match(fires("A7", obs({ items: [done({ card: card("A-1", { actor: "anyone", reason: "Answer it" }) })] })) ?? "", /it is a person's turn/);
+    const refuses = (why: string) => fires("A7", obs({ items: [done({ served: { moves: { "in-review": { why } } } as unknown as NonNullable<ItemObs["served"]> })] }));
+    assert.match(refuses("it waits for an answer on this page") ?? "", /its page refuses in-review/);
+    assert.equal(refuses("everything it asked is answered, and its work goes on by itself"), null);
     assert.equal(fires("A7", obs({ items: [done({ card: card("A-1", { actor: "anyone", waits: "a push that fails" }) })] })), null);
     // The first tick that starts so goes on, unless the push is owed.
     assert.match(fires("A7", obs({ items: [done()] }), obs({ action: tick, items: [done()] })) ?? "", /did not go on from it/);

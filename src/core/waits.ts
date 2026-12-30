@@ -101,12 +101,12 @@ export function waitsFor(input: WaitInput): Wait {
   const { phase, facts } = input;
   if (facts.closed) return { kind: "nothing" };
   // #211: a person's hold comes first, then the job's own state.
-  const held = (): Wait | null => (facts.heldByPerson ? { kind: "person", why: "holds" } : null);
-  if (!phase || waitingStep(phase) !== null) {
-    const person = held() ?? (facts.chat ? { kind: "person", why: "chat" } : facts.draft ? { kind: "person", why: "draft" } : null);
-    if (person) return person;
+  if (phase?.at !== "merged") {
+    if (facts.heldByPerson) return { kind: "person", why: "holds" };
+    if (facts.chat) return { kind: "person", why: "chat" };
+    if (facts.draft && (!phase || waitingStep(phase) !== null)) return { kind: "person", why: "draft" };
   }
-  const heldOrAnswered = (): Wait | null => held() ?? (facts.answered ? { kind: "answered" } : null);
+  const answered: Wait | null = facts.answered ? { kind: "answered" } : null;
   // No job: nothing starts in Backlog (#221); in To do its first step waits as any step does. Every new Item starts with its triage,
   // but for one that states its own size, from level 2 (at level 1 nothing goes past triage).
   if (!phase) {
@@ -121,25 +121,25 @@ export function waitsFor(input: WaitInput): Wait {
     case "triage":
     case "implement":
     case "review":
-      return phase.run.is === "running" ? held() ?? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input);
+      return phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input);
     case "asked":
-      return held() ?? (phase.posting ? { kind: "posting" }
-        : facts.answered ? { kind: "answered" }
+      return phase.posting ? { kind: "posting" }
+        : answered ? answered
         : phase.ask.is === "questions" ? { kind: "person", why: "answer", n: Math.max(0, phase.ask.n - phase.ask.answered) }
         : phase.ask.is === "question" ? { kind: "person", why: "answer", n: 1 }
-        : { kind: "person", why: phase.ask.is });
+        : { kind: "person", why: phase.ask.is };
     case "not-ready":
-      return heldOrAnswered() ?? { kind: "person", why: "not-ready" };
+      return answered ?? { kind: "person", why: "not-ready" };
     case "stuck":
-      return heldOrAnswered() ?? { kind: "person", why: "escalated" };
+      return answered ?? { kind: "person", why: "escalated" };
     case "with-person":
-      return held() ?? { kind: "person", why: "merge" };
+      return { kind: "person", why: "merge" };
     case "person-review":
-      return heldOrAnswered() ?? { kind: "person", why: "review" };
+      return answered ?? { kind: "person", why: "review" };
     case "queued":
-      return held() ?? { kind: "queue" };
+      return { kind: "queue" };
     case "hand-over":
-      return held() ?? { kind: "start", role: "hand-over", cause: input.world.workElsewhere ? "elsewhere" : "next" };
+      return { kind: "start", role: "hand-over", cause: input.world.workElsewhere ? "elsewhere" : "next" };
   }
 }
 

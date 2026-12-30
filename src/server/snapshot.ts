@@ -125,6 +125,9 @@ export function pastSnapshot(works: WorkItem[], changes: Change[], at: string): 
   return { ...read, jobs: found.map(({ job }) => jobStage(job, at)), parked: found.flatMap(({ job, item }) => parkedView(job, item, undefined) ?? []) };
 }
 
+/** Everything the parked job asked is answered (here, or on another machine's board): it goes on by itself. */
+export const allAnswered = (job: Job, item: WorkItem, self: string | undefined): boolean => parkedView(job, item, self)?.ask?.is === "answered-elsewhere";
+
 /** The job's parked state for the board, if it is parked. */
 function parkedView(job: Job, item: WorkItem | null, self: string | undefined): Parked | undefined {
   const parked = parkedOf(job);

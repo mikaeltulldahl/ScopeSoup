@@ -107,7 +107,7 @@ import { countWithoutTriage, withoutTriageKeys } from "./triage.ts";
 import type { ControlAction } from "../store/control.ts";
 import { itemTextHash, optionTexts } from "../core/answerReuse.ts";
 import type { Store } from "../store/store.ts";
-import { loadSnapshot, pastSnapshot } from "./snapshot.ts";
+import { allAnswered, loadSnapshot, pastSnapshot } from "./snapshot.ts";
 import { budgetProblem, newestReading } from "../orchestrator/machineStore.ts";
 import type { Budgets, MachineStore } from "../orchestrator/machineStore.ts";
 import { inertText } from "../orchestrator/hostText.ts";
@@ -1285,7 +1285,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
-      ...(ownClaimant ? { claimant: ownClaimant } : {}),
+      ...(ownClaimant ? { claimant: ownClaimant } : {}), ...(job && allAnswered(job, work, ownClaimant) ? { answered: true as const } : {}),
       ...(!job && readOwedPushes(store).some((each) => each.item === key && !each.letGo) ? { owesPush: true as const } : {}),
     };
   }
