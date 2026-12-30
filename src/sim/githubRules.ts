@@ -188,7 +188,11 @@ const READINGS: Record<string, Reading> = {
         if (remove?.type === "blockedBy") delete made[`${r.item} ${remove.item}`];
       }
       const theirs = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, blockedBy: item.blockedBy.filter((each) => !made[`${item.ref.id} ${each.id}`]) });
-      return shownRing("").as({ ...o, items: o.items.map((i) => ({ ...i, item: theirs(i.item), host: i.host && theirs(i.host) })) }, memo);
+      return shownRing("").as({ ...o, items: o.items.map((i) => ({
+        ...i, item: theirs(i.item), host: i.host && theirs(i.host),
+        // What Scope Soup waits for has the person's link in it too, also while the card says something else the person owes first.
+        w: i.w.kind === "blocker" ? { ...i.w, on: i.w.on.filter((key) => !made[`${i.id} ${key.split(":").pop()}`]) } : i.w,
+      })) }, memo);
     },
   },
   A4: {

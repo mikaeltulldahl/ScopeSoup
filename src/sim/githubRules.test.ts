@@ -916,6 +916,24 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("F3", running, read, read, next(stopped)) ?? "", /wrote orchestrator.stopped about 1001/, "read two ticks before");
   });
 
+  test("H2: a ring through a link a person made on GitHub is theirs, and one of Scope Soup's own is not", () => {
+    // 1001 waits for its child 1003, and 1003 is blocked by 1001; the cards say what a person owes the two first.
+    const ring = (made: boolean): Observation => watch(tick, [
+      seen("1001", { kind: "blocker", on: [key("1003")] }, { openChildren: 1 }, { card: cardOf("1001", { lane: "blocked", actor: "anyone", reason: "Accept, edit or reject the rewrite" }) }),
+      seen("1003", { kind: "blocker", on: [key("1001")] }, { parent: ref("1001"), blockedBy: [ref("1001")] }, { card: cardOf("1003", { lane: "blocked", actor: "anyone", reason: "Accept, edit or reject the rewrite" }) }),
+    ], made ? { requests: [{ step: 1, path: "/api/item/link", item: "1003", body: { add: { type: "blockedBy", item: "1001" } }, status: 200, response: {}, onGithub: true }] } : {});
+    assert.equal(fires("H2", ring(true)), null);
+    assert.match(fires("H2", ring(false)) ?? "", /1001 waits for itself through its blockers/);
+  });
+
+  test("A4: a held implementor's wrap-up runs while its question waits to be posted, and no other implementor starts then", () => {
+    const start = (over: object): Observation => watch(tick, [seen("1004", { kind: "session", role: "implement" })], { started: [{ session: "s", item: key("1004"), role: "implement", limitAtStart: 2, request: { role: "implement", subject: ref("1004"), attempt: 1, workspace: "w", branch: "b", vars: {}, ...over } } as unknown as StartObs] });
+    const posting = watch(poll, [seen("1004", { kind: "posting" })]);
+    assert.equal(fires("A4", posting, start({ resume: "agent-1", message: WRAP_UP })), null);
+    assert.match(fires("A4", posting, start({})) ?? "", /implement started on 1004 while W was posting/);
+    assert.match(fires("A4", posting, start({ resume: "agent-1", message: "Answered: yes." })) ?? "", /implement started on 1004 while W was posting/);
+  });
+
   test("P1: GitHub's clock never runs back between two machines' writes, and a label a poll missed is still found", async () => {
     // laptop-b's clock is behind laptop-a's by what laptop-a's own requests took.
     const site = new GithubSite(1, Date.parse(AT));

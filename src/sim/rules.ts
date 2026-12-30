@@ -14,6 +14,7 @@ import type { ItemWrite } from "./metaHost.ts";
 import type { Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, unreadChildKey, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
@@ -386,6 +387,8 @@ export const RULES: Rule[] = [
         if (!before) return null;
         const w = before.w;
         if (w.kind === "not-started" || (w.kind === "start" && w.cause === "slot")) return null;
+        // A held implementor's wrap-up starts no step (#5): it goes on in its own session, also while its question waits to be posted.
+        if (w.kind === "posting" && s.role === "implement" && s.request.resume !== undefined && s.request.message === WRAP_UP) return null;
         if (actedOn(o, s.item) || (w.kind === "start" && ((w.cause === "switch" && prev.switches[s.role] !== "started" && switchedOn(o, prev, s.role)) || (w.cause === "level" && levelIn(o, prev) > prev.level)))) return null;
         // A session that ended is settled by the tick first, and what follows may start in the same tick.
         if (w.kind === "session" && w.settling) return null;
