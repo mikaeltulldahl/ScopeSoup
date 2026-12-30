@@ -47,6 +47,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
   const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store));
   const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
   return {
+    ...(self ? { claimant: self } : {}),
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(paced ? { paced } : {}),

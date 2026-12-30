@@ -172,6 +172,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", at("text", "ready; waiting for a free agent slot")) ?? "", /read back/);
     assert.equal(fires("A1", at("text", "waits until the description written at a person's Accept is read back from metaBranch (at most 29 min more)")), null);
   });
+  it("A1", "this machine's own claim shown as who holds the Item, between two of its steps (#527)", () => {
+    const between = (machine: string, reason: string) => {
+      const held = workItem("A-1", { holder: { actor: { id: `scopesoup@${machine}`, name: `scopesoup on ${machine}`, bot: true } } });
+      return obs({ action: { kind: "tick" }, machine: "laptop-a", items: [item("A-1", { kind: "start", role: "review", cause: "slot" }, { item: held, job: job("A-1", { at: atStep("review"), head: "1".repeat(40) }), card: card("A-1", { lane: "in-review", actor: "agent", reason }) })] });
+    };
+    assert.match(fires("A1", between("laptop-a", "held by scopesoup on laptop-a; no session is running here")) ?? "", /waits for its next step here/);
+    assert.equal(fires("A1", between("laptop-a", "waiting for a reviewer session")), null);
+    assert.equal(fires("A1", between("laptop-b", "held by scopesoup on laptop-b; no session is running here")), null);
+  });
   it("A2", "a person's turn while a session works on it (#194)", () => {
     assert.match(fires("A2", obs({ items: [item("A-1", { kind: "session", role: "implement" }, { card: card("A-1", { lane: "in-progress", actor: "anyone" }) })] })) ?? "", /person's turn/);
   });

@@ -141,6 +141,13 @@ test("a held Item whose triage session runs says that a session runs, not that n
   assert.match(turnOf(snap, 2).reason, /^held by scopesoup on laptop-a; no session is running here$/);
 });
 
+test("between two steps the card of an Item this machine holds says the next step; another machine's claim says who holds it (#527)", () => {
+  const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true } };
+  const snap = snapshot({ works: [work(1, { holder })], changes: [change(11, [1])], jobs: [{ subject: ref("work", 1), stage: "review", step: "review", phase: { at: "review", run: { is: "waiting" } } }] });
+  assert.equal(turnOf({ ...snap, claimant: "scopesoup@laptop-a" }, 1).reason, "waiting for a reviewer session");
+  assert.equal(turnOf({ ...snap, claimant: "scopesoup@laptop-b" }, 1).reason, "held by scopesoup on laptop-a; no session is running here");
+});
+
 test("in progress without a session: a held item, an expired claim, marked by a person", () => {
   const holder = { actor: { id: "w", name: "worker-2", bot: true } };
   const snap = snapshot({
