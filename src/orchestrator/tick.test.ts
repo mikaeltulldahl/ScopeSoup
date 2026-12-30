@@ -9461,3 +9461,104 @@ function cardJira(w: World, key: string): { reason: string } {
   const board = buildBoard(loadSnapshot(w.store, now.toISOString()), now);
   return { reason: [...board.yourTurn, ...board.lanes.flatMap((lane) => lane.cards)].find((each) => each.key === key)?.reason ?? "" };
 }
+
+test("Jira: a rewrite Scope Soup ended there, whose reply was lost, is not posted again when an Item one of its questions names closes (#543)", async () => {
+  const w = world(config());
+  const jira = writable("cloud", { clock: w.clock });
+  const make = async (title: string): Promise<Ref> => (await jira.write.createWork!({ title, body: "Show the tides.", verification: "The table says m.", lane: "todo" })).work;
+  const one = await make("Tide table in metres");
+  const other = await make("Harbour list");
+  const read = async (ref: Ref): Promise<WorkItem> => (await jira.host.work.getWork(ref))!;
+  const sync = async (): Promise<void> => {
+    w.store.put(await read(one), "sync", new Date(w.clock.ms).toISOString());
+  };
+  await sync();
+  // A person holds the other Item, so only the first gets a triage.
+  w.store.put({ ...(await read(other)), holder: { actor: { id: "p", name: "Pat" } } }, "sync", new Date(w.clock.ms).toISOString());
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const deps = w.depsFor();
+  const real = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  // The writes that end the rewrite's comments land on Jira; the first reply is lost.
+  let lost = 0;
+  const loses = <A extends unknown[], R>(write: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+    const done = await write(...args);
+    if (lost++ === 0) throw new Error("fetch failed");
+    return done;
+  };
+  deps.actions = { ...real, ...(real.answerQuestions ? { answerQuestions: loses(real.answerQuestions) } : {}) };
+  const key = refKey(one);
+  await tick(deps);
+  assert.deepEqual(roles(w), ["triage"]);
+  w.runner.end(one.id, "succeeded", { ...TRIAGE, links: [{ type: "blocks", item: other.id, reason: "The list needs metres." }] });
+  await tick(deps);
+  const posted = rewritePosted(loadJobs(w.store)[key])!;
+  assert.equal(posted.questions.length, 2);
+  const rewrites = () => jira.fake.comments[one.id]!.filter((each) => (jira.fake.commentProperties[each.id]?.scopesoup as { kind?: string } | undefined)?.kind === "rewrite").map((each) => each.id);
+  assert.deepEqual(rewrites(), [posted.id]);
+
+  // A person deletes the question that is no link: the rewrite is ended on Jira, and the job stays, as the reply was lost.
+  jira.fake.comments[one.id] = jira.fake.comments[one.id]!.filter((each) => each.id !== posted.questions[0]);
+  w.clock.ms += 60_000;
+  await sync();
+  await tick(deps);
+  assert.equal(lost, 1);
+  assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /was deleted on jira, but its questions could not be answered on jira/);
+  await sync();
+  assert.ok(w.store.get<WorkItem>(one)?.answers?.some((answer) => answer.to === posted.id), "ended on Jira");
+
+  // The Item the link question names closes meanwhile.
+  w.store.put({ ...(await read(other)), state: "done" }, "sync", new Date(w.clock.ms).toISOString());
+  await tick(deps);
+  assert.deepEqual(rewrites(), [posted.id], "not posted a second time");
+  assert.deepEqual(w.reasons("orchestrator.question_withdrawn"), []);
+
+  // Past the wait for a board that decided it, the triage starts again.
+  w.clock.ms += 6 * 60_000;
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /question comment of the triage's rewrite \(round 1\) was deleted on jira/);
+  assert.deepEqual(roles(w), ["triage", "triage"]);
+});
+
+test("Jira: reads soon after the post that lack the rewrite comment do not say it was deleted, and a later one does (#543)", async () => {
+  const w = world(config());
+  const jira = writable("cloud", { clock: w.clock });
+  const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
+  const id = made.work.id;
+  const sync = async (): Promise<void> => {
+    w.store.put((await jira.host.work.getWork(made.work))!, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await sync();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const deps = w.depsFor();
+  deps.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  const posted = () => rewritePosted(loadJobs(w.store)[refKey(made.work)]);
+  await tick(deps);
+  w.runner.end(id, "succeeded", { ...TRIAGE, questions: [] });
+  await tick(deps);
+  const rewrite = posted()!.id;
+  // Reads answered by a copy that does not have the comment yet: the issue is there, its comments are not.
+  const comments = jira.fake.comments[id]!;
+  assert.deepEqual(comments.map((each) => each.id), [rewrite]);
+  jira.fake.comments[id] = [];
+  await sync();
+  assert.equal(w.store.get<WorkItem>(made.work)?.hostRecord?.rewrite, undefined, "the read lacks it");
+  for (const ms of [0, 200, 3000]) {
+    w.clock.ms += ms;
+    await tick(deps);
+    assert.equal(posted()?.id, rewrite, `still parked on it after ${ms} more ms`);
+  }
+  // The copy has it by the time a read decides: the job goes on waiting.
+  jira.fake.comments[id] = comments;
+  w.clock.ms += 10_000;
+  await tick(deps);
+  await tick(deps);
+  assert.equal(posted()?.id, rewrite);
+  assert.deepEqual(roles(w), ["triage"]);
+
+  // Deleted for real: the triage starts again.
+  jira.fake.comments[id] = [];
+  await sync();
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /rewrite comment \(round 1\) was deleted on jira/);
+  assert.deepEqual(roles(w), ["triage", "triage"]);
+});
