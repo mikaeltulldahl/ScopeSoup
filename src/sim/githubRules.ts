@@ -58,6 +58,8 @@ const keptHere = (o: Observation): Observation => (o.github?.recordsOffline
 
 /** A tick while no claim can be written at all, for the rules that ask what a tick does with one: it is no tick to them. */
 const claimless = (o: Observation): Observation => (isTick(o) && (o.github?.recordsDown || o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o);
+/** The Items whose claim this step could not write. */
+const unclaimed = (o: Observation): string[] => o.events.filter((e) => e.kind === "orchestrator.claim_lost" && JSON.stringify(e.data).includes("the claim could not be written")).map((e) => e.subject ?? "");
 
 /**
  * Each write to GitHub takes 300 ms of the clock, also inside a tick, which reads the time once at its start: an Item whose timer ran out
@@ -114,7 +116,13 @@ const READINGS: Record<string, Reading> = {
   },
   A7: {
     why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432); and going on takes a claim, which waits while GitHub or the records' remote cannot be reached or refuses after a rate limit (#486)",
-    as: (o) => ({ ...o, ...(isTick(o) && (o.github?.recordsDown || o.github?.limited || o.remote.down) ? { action: { kind: "sync" } } : {}), items: o.items.filter((i) => !decidedLately(i, o.at)) }),
+    as: (o, memo) => {
+      // Nor does the tick go on whose claim of this Item failed with a request of its own: the next one tries again.
+      const before = (memo.troubles as number | undefined) ?? 0;
+      memo.troubles = o.github?.troubles ?? 0;
+      const failed = new Set((o.github?.troubles ?? 0) > before ? unclaimed(o) : []);
+      return { ...claimless(o), items: o.items.filter((i) => !decidedLately(i, o.at) && !failed.has(i.key)) };
+    },
   },
   B7: {
     why: "an Accept whose connection broke after the description was written leaves the rewrite waiting over the new text; pressed again it posts only the decision",
@@ -178,7 +186,7 @@ const READINGS: Record<string, Reading> = {
     why: "as A6; and while GitHub refuses every request after a rate limit, or the records' remote (where a claim is shared) cannot be reached, nothing can be claimed to start; nor an Item whose claim a request that failed kept from being written",
     as: (o, memo) => {
       const timed = tickTime("").as(o, memo);
-      const failed = new Set(o.events.filter((e) => e.kind === "orchestrator.claim_lost" && JSON.stringify(e.data).includes("the claim could not be written")).map((e) => e.subject ?? ""));
+      const failed = new Set(unclaimed(o));
       return isTick(o) && o.github?.recordsDown ? { ...timed, items: [] } : { ...timed, items: timed.items.filter((i) => !failed.has(i.key)) };
     },
   },
@@ -407,11 +415,15 @@ const P: Rule[] = [
           }
         }
         const all = !!i.job && questionsSettled(i.job, i.item) !== null;
+        // Going on from the answers takes a claim: not while GitHub refuses every request after a rate limit or the records' remote cannot be
+        // reached (as A7), nor while another machine's claim stands on the Item.
+        const holder = i.host?.holder;
+        const noClaim = !!o.github?.limited || !!o.github?.recordsDown || (!!holder?.actor.bot && !!o.machine && holder.actor.id !== `scopesoup@${o.machine}` && (!holder.until || Date.parse(holder.until) > Date.parse(o.at)));
         // Work only here, or a wrap-up, is seen to first (#271); and a person who holds the Item has it: Scope Soup leaves it alone (#486).
         const held = i.job?.unpushed || o.remote.down || o.action.kind === "inside-tick" || i.w.kind === "session" || (i.w.kind === "person" && i.w.why === "holds");
         if (!all || held) delete since[i.key];
         else if (!(i.key in since)) since[i.key] = 0;
-        else if (isTick(o)) since[i.key]!++;
+        else if (isTick(o) && !noClaim) since[i.key]!++;
         return (since[i.key] ?? 0) > 2 ? `${i.id} still waits on questions that are all answered or deleted, after ${since[i.key]} ticks` : null;
       });
     },

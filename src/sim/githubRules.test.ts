@@ -879,4 +879,27 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("B4", step(poll), step(tick)) ?? "", stale);
   });
 
+  test("P4: ticks that cannot claim the Item do not count, and those that can do", () => {
+    const step = (action: Action, there: Partial<GithubObs> = {}, holder?: WorkItem["holder"]): Observation =>
+      watch(action, [seen("1002", { kind: "answered" }, {}, { job: jobAt("1002", questionsAt("50000")) }, holder ? { holder } : {})], {}, there);
+    const late = /1002 still waits on questions that are all answered or deleted, after 3 ticks/;
+    const run = (there: Partial<GithubObs>, holder?: WorkItem["holder"]): Observation[] => [poll, tick, tick, tick, tick].map((action) => step(action, there, holder));
+    assert.equal(fires("P4", ...run({ limited: true })), null, "a rate limit");
+    assert.equal(fires("P4", ...run({ recordsDown: true })), null, "the records' remote is down");
+    assert.equal(fires("P4", ...run({}, theirs(at(7200)))), null, "another machine has the Item");
+    assert.match(fires("P4", ...run({})) ?? "", late);
+    assert.match(fires("P4", ...run({}, theirs(at(-1)))) ?? "", late, "that machine's claim ran out");
+    assert.match(fires("P4", ...run({ limited: true }), step(tick), step(tick), step(tick)) ?? "", late, "the limit is over");
+  });
+
+  test("A7: a tick whose claim failed goes on at the next one", () => {
+    const answered = (action: Action, troubles: number, events: ScopeSoupEvent[] = []): Observation => watch(action, [seen("1003", { kind: "answered" }, {}, { job: jobAt("1003", questionsAt("50002")) })], { events }, { troubles });
+    const failed = event("orchestrator.claim_lost", "1003", { reason: "1003 waits: the claim could not be written: fetch failed." });
+    const stuck = /everything 1003 asked was answered before the tick, and the tick did not go on from it/;
+    assert.equal(fires("A7", answered(poll, 1), answered(tick, 2, [failed])), null);
+    assert.match(fires("A7", answered(poll, 1), answered(tick, 2)) ?? "", stuck, "another request failed, not this claim");
+    assert.match(fires("A7", answered(poll, 1), answered(tick, 1, [failed])) ?? "", stuck, "it says so, and no request failed");
+    assert.match(fires("A7", answered(poll, 1), answered(tick, 2, [failed]), answered(tick, 2)) ?? "", stuck, "the next tick");
+  });
+
 });
