@@ -164,6 +164,8 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Pacing comes before the cap, but only while the snapshot has its hold.
     assert.equal(fires("A1", { ...waits("triage next; held back by usage pacing (5-hour window)", capped), paced: true }), null);
     assert.match(fires("A1", waits("triage next; held back by usage pacing (5-hour window)", capped)) ?? "", /waits until fewer things wait for a person/);
+    // A cap a person changed inside the tick is on the cards after the next one.
+    assert.equal(fires("A1", { ...waits("triage next; waiting for a free agent slot", capped), capsBehind: true }), null);
     // New work, the first implement step of a job, has its cap too.
     const work: W = { kind: "start", role: "implement", cause: "cap" };
     assert.match(fires("A1", waits("ready; waiting for a free agent slot", { job: job("A-1") }, work)) ?? "", /its implement step waits until fewer things wait for a person/);

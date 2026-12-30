@@ -280,7 +280,8 @@ export const RULES: Rule[] = [
         // The pace comes before the caps (#211), and the product's pace also holds back what the checker's does not know of: its words
         // are taken only while the snapshot has such a hold.
         const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
-        if (step?.cause === "cap" && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // A cap changed while the tick ran is on the cards after the next tick: the snapshot has the caps the tick wrote down.
+        if (step?.cause === "cap" && !paced && !o.capsBehind && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });

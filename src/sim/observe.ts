@@ -148,6 +148,8 @@ export interface Observation {
   retriageShare: number;
   /** The waiting caps the configuration holds. */
   caps: { triage: number; work: number };
+  /** The snapshot's caps are the last tick's, and the configuration's were changed since (inside this tick): its cards are a tick behind. */
+  capsBehind?: boolean;
   fair: boolean;
   items: ItemObs[];
   sessions: Session[];
@@ -371,7 +373,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, ...(snapshot.waiting && (snapshot.waiting.caps.triage !== caps.triage || snapshot.waiting.caps.work !== caps.work) ? { capsBehind: true } : {}), retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
