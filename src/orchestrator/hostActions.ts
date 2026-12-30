@@ -99,13 +99,25 @@ export function createHostActions(deps: HostActionsDeps): Actions {
    * The read-back after a write (#377): a read that fails is an event and nothing more, so it never hides how the write went (the
    * server's sync after the request reads it again).
    */
-  const readAfterWrite = async (item: Ref): Promise<void> => {
+  const readAfterWrite = async (item: Ref): Promise<boolean> => {
     try {
-      await reread(item);
+      return await reread(item);
     } catch (error) {
       const reason = `Could not read ${item.id} back from ${item.host} after a write: ${error instanceof Error ? error.message : String(error)} The next sync reads it.`;
       deps.store.appendEvent({ kind: "orchestrator.host_read_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+      return false;
     }
+  };
+  /** The claim `claimant` gave back, taken off the stored item: for a release that was written and could not be read back. The next read has the rest. */
+  const dropClaim = (item: Ref, claimant: string): void => {
+    const stored = deps.store.get<WorkItem>(item);
+    if (!stored) return;
+    const { holder, claimBehind, doingByClaim, ...rest } = stored;
+    const ours = (each: { actor: { id: string } } | undefined): boolean => each?.actor.id === claimant;
+    if (!ours(holder) && !ours(claimBehind)) return;
+    // In progress on the host itself (Jira): what it is without the claim only the host's read says.
+    if (stored.state === "doing" && !doingByClaim) return;
+    deps.store.put({ ...rest, state: doingByClaim ? "todo" : stored.state, ...(holder && !ours(holder) ? { holder } : {}) } satisfies WorkItem, "sync", new Date().toISOString());
   };
   /**
    * A line in the item's log (GitHub and Jira). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
@@ -207,7 +219,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (!mine(item)) return;
       if (write?.releaseClaim) {
         await write.releaseClaim(item);
-        await readAfterWrite(item);
+        if (!(await readAfterWrite(item)) && claimMachine) dropClaim(item, `${SCOPESOUP.who}@${claimMachine}`);
         return;
       }
       if (!write?.appendLog) return;

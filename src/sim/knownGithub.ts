@@ -11,7 +11,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "A1", seed: 12, long: true, what: "as seed 4" },
   { rule: "A1", seed: 25, long: true, what: "as seed 4" },
   { rule: "A1", seed: 31, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 51, long: true, what: "as seed 4" },
   { rule: "A1", seed: 58, long: true, what: "as seed 4" },
   // A question another machine's triage asks about an Item does not stop a job between two steps here.
   { rule: "A1", seed: 20, long: true, what: "the job here goes on to its next step beside another machine's open question on the Item, and the card asks for the answer" },

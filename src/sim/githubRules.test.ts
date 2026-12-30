@@ -918,4 +918,12 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("A1: a release that was written and could not be read back shows in the store at once: seed 61017, two machines, shrunk", async () => {
+    await holdsOnMachines("A1", 61017, { machines: 2, items: 4, level: 4, slots: 2, steps: 150, profile: "rough", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "link", v: 133519 } },
+      { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 5 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });
