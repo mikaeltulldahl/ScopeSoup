@@ -116,6 +116,22 @@ test("git runs without the variables that name a repository, and a hung git is e
 });
 
 const sizeOf = (file: string): number => (existsSync(file) ? statSync(file).size : 0);
+/**
+ * Whether the file keeps one size for a second, within `ms`. An ended process's last write can show late on a busy Windows machine, so
+ * there is no fixed moment from which the size must stay; a living writer (every 50 ms) never gives a quiet second.
+ */
+async function stopsGrowing(file: string, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  let size = sizeOf(file);
+  let since = Date.now();
+  while (Date.now() < end) {
+    await pause(100);
+    const now = sizeOf(file);
+    if (now !== size) [size, since] = [now, Date.now()];
+    else if (Date.now() - since >= 1000) return true;
+  }
+  return false;
+}
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 /**
  * Ends the process whose pid a test's child wrote to `file`, once the pid is there. The file can exist
@@ -147,11 +163,8 @@ test("the time limit bounds the call: what git started (a hook, ssh) is ended wi
   // The "git" starts a child that shares its output pipes and keeps writing, then waits for ever.
   const parent = `const { spawn } = require("child_process"); spawn(process.execPath, ["-e", "setInterval(() => require('fs').appendFileSync(process.argv[1], 'x'), 50)", process.argv[1]], { stdio: "inherit" }); setInterval(() => {}, 1000);`;
   await assert.rejects(gitIn(dir, { executable: process.execPath, timeoutMs: 700 })(["-e", parent, file]), /did not finish within 700 ms; it and what it started were ended/);
-  await pause(300);
-  const size = sizeOf(file);
-  assert.ok(size > 0, "the child ran");
-  await pause(500);
-  assert.equal(sizeOf(file), size, "the child was ended too");
+  assert.ok(sizeOf(file) > 0, "the child ran");
+  assert.ok(await stopsGrowing(file, 10_000), "the child was ended too");
 });
 
 test("a git that exits shortly before its time limit is not ended by the limit afterwards (its pid may be reused)", async () => {

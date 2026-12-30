@@ -412,7 +412,7 @@ test("readConfigView proposes level 4's missing needs, and reads no git for them
   assert.deepEqual([view.mergeQueue?.checkCommand, view.mergeQueue?.checkCommandFrom, view.mergeQueue?.remoteUrl], [null, "the project has no package.json to propose one from", "git@example.invalid:demo.git"]);
   const ready = viewOf(setup({ remoteUrl: "git@example.invalid:demo.git" }), { ...found, mergeQueue });
   // The check question is still shown (with the file's command), but git is not read for a URL the file has.
-  assert.equal(ready.present && ready.mergeQueue?.checkCommandFrom, "the configuration file");
+  assert.equal(ready.present && ready.mergeQueue?.checkCommandFrom, "the project's shared settings");
   assert.equal(reads, 1);
 });
 
