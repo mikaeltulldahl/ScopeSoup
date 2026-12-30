@@ -218,7 +218,7 @@ test("level 4 with no check command: the view proposes one and the remote URL; s
     assert.equal(saved.status, 200);
     const body = (await saved.json()) as { config: { level: number }; mergeQueue: { checkCommand: string[]; checkCommandFrom: string; checkCandidates: { command: string[] }[] } | null };
     // The check question stays on the page with the file's command and the candidates found; git is not asked again.
-    assert.deepEqual([body.config.level, body.mergeQueue?.checkCommandFrom, body.mergeQueue?.checkCandidates.map((each) => each.command.join(" "))], [4, "the configuration file", ["pnpm run check", "pnpm run test"]]);
+    assert.deepEqual([body.config.level, body.mergeQueue?.checkCommandFrom, body.mergeQueue?.checkCandidates.map((each) => each.command.join(" "))], [4, "the project's shared settings", ["pnpm run check", "pnpm run test"]]);
     assert.deepEqual(asked, ["origin"]);
     const own = JSON.parse(readFileSync(mergeQueueFile, "utf8")) as Record<string, unknown>;
     const now = shared.current() as Record<string, unknown>;
