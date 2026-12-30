@@ -8767,6 +8767,30 @@ test("a hand-over whose branch is nowhere waits and asks nobody, on every tick, 
   assert.equal(w.events("orchestrator.work_arrived").length, 1);
 });
 
+test("a step whose work cannot be looked for, as the remote cannot be read, says so on its card, not that it waits for a slot (#542)", async () => {
+  const w = world(config(), [sentBackOnB()]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const remote = { has: true };
+  branchAway(w, remote);
+  const fetchWork = w.runner.fetchWork!;
+  w.runner.fetchWork = async () => {
+    throw new Error("origin could not be read");
+  };
+  const reason = () => buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
+  for (let n = 0; n < 2; n++) {
+    assert.match((await w.run()).idle ?? "", /1 waits: origin could not be read/);
+    assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/);
+    w.clock.ms += 60_000;
+  }
+  assert.equal(w.events("orchestrator.remote_wait").length, 1, "said once");
+  w.runner.fetchWork = fetchWork;
+  await w.run();
+  assert.deepEqual(w.runner.requests.map((request) => request.role), ["implement"]);
+  assert.equal(w.job("1")?.remoteUnread, undefined);
+  assert.equal(w.events("orchestrator.remote_read").length, 1);
+});
+
 test("a step whose log revision the remote does not have does not start until it arrives, or a person moves it to To do (#344)", async () => {
   for (const ending of ["arrives", "todo"] as const) {
     const w = world(config(), [sentBackOnB()]);
