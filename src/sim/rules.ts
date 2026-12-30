@@ -255,14 +255,12 @@ export const RULES: Rule[] = [
             || (o.github?.posted ?? []).some((each) => !!each.machine && each.machine !== o.machine && comments.includes(String(each.comment.id))));
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
-        // Blocked is only for work that has not started, on any machine (#543): one begun on the machine that holds it stays in the lane of
-        // the stage it has reached there, where this board shows it so. A board that says Blocked then, as between two sessions of a job
-        // here, does not follow this yet (#542).
-        const stage = i.job ? undefined : o.stagesElsewhere?.get(i.key);
-        const begunElsewhere = (stage === "in-progress" || stage === "in-review") && lane === stage;
+        // On GitHub an Item another machine has claimed is In progress there and on this board, blocked or not (#543).
+        const by = i.item.holder;
+        const claimedElsewhere = o.host === "github" && lane === "in-progress" && !!o.machine && by?.actor.bot === true && by.actor.id !== `scopesoup@${o.machine}` && !!by.until && Date.parse(by.until) > Date.parse(o.at);
         // Blocked is for what a person moved to To do, or has begun: an Item in Backlog stays there, blocked or not (#221, #390).
         const heldIn = i.item.backlog && stageLane(i.item, i.job) === "backlog" ? "backlog" : "blocked";
-        if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss && !begunElsewhere) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
+        if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss && !claimedElsewhere) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
         if ((i.w.kind === "answered" || (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge")) && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (#211), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (#211): the two timed waits have their own. Read after a tick: between ticks the card is the

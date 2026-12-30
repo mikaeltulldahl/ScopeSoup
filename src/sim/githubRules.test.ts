@@ -690,7 +690,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
-  test("A1: two machines: a blocked Item whose implement step another machine has begun stays In progress on this board (#543)", async () => {
+  test("A1: two machines: a blocked Item another machine has claimed is In progress on this board (#543)", async () => {
     await holdsOnMachines("A1", 1, { machines: 2, items: 2, level: 4, slots: 1, steps: 80, profile: "calm", on: "github" }, [
       { m: 0, kind: "act", a: { kind: "tick" } },
       { m: 0, kind: "act", a: { kind: "end", item: "1001", v: 3 } },

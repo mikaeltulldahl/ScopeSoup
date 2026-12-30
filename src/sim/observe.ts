@@ -172,8 +172,6 @@ export interface Observation {
   answersElsewhere?: Ledger["answers"];
   /** Several machines: the sessions each other machine ended, one list per machine. */
   endedElsewhere?: Ledger["ended"][];
-  /** The multiplayer profile: the lane of the stage each other machine's job is at, by Item key, for those that hold the Item's claim. */
-  stagesElsewhere?: ReadonlyMap<string, string>;
   /** The multiplayer profile: the requests people made on the other machines' boards (a pick there is carried out here, J1). */
   requestsElsewhere?: Ledger["requests"];
   /** On GitHub, several machines: the rewrite comments another machine's job is parked on (P7). */

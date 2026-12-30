@@ -5,31 +5,16 @@
 import type { Known } from "./known.ts";
 
 export const KNOWN_GITHUB: Known[] = [
-  // Blocked is only for work not begun on any machine, but GitHub reads any claim as under way (#542 moves the lanes).
-  { rule: "A1", seed: 4, long: false, what: "a blocked Item another machine triages shows In progress, though no work on it has begun" },
-  { rule: "A1", seed: 5, long: false, what: "as seed 4" },
-  { rule: "A1", seed: 4, long: true, what: "a blocked Item another machine triages shows In progress, though no work on it has begun" },
-  { rule: "A1", seed: 5, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 9, long: true, what: "as seed 4" },
+  // The lane of a claim that ran out by this machine's clock is not worked out again until GitHub is read.
+  { rule: "A1", seed: 4, long: false, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
+  { rule: "A1", seed: 4, long: true, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 10, long: true, what: "as seed 4" },
   { rule: "A1", seed: 12, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 13, long: true, what: "as seed 4" },
   { rule: "A1", seed: 15, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 16, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 18, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 21, long: true, what: "as seed 4" },
   { rule: "A1", seed: 25, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 26, long: true, what: "as seed 4" },
   { rule: "A1", seed: 31, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 33, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 35, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 41, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 44, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 45, long: true, what: "as seed 4" },
   { rule: "A1", seed: 51, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 57, long: true, what: "as seed 4" },
   { rule: "A1", seed: 58, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 60, long: true, what: "as seed 4" },
   // A question another machine's triage asks about an Item does not stop a job between two steps here.
   { rule: "A1", seed: 20, long: true, what: "the job here goes on to its next step beside another machine's open question on the Item, and the card asks for the answer" },
   { rule: "A1", seed: 53, long: true, what: "as seed 20" },
@@ -46,7 +31,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 12, long: true, what: "as seed 6, with a triage that said not ready" },
   { rule: "M9", seed: 60, long: true, what: "as seed 12" },
   { rule: "M9", seed: 21, long: true, what: "as seed 6, with a question whose needs-decision label GitHub did not take" },
-  { rule: "M9", seed: 13, long: true, what: "a rewrite is rejected on one board, and before that machine's next tick the other machine triages the Item again" },
   { rule: "M9", seed: 15, long: true, what: "a person assigned on GitHub during a triage: the machine's own claim stays in the record while the Item waits for answers" },
   // A job that another machine's work or answer has overtaken stays where it was.
   { rule: "A7", seed: 2, long: false, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },

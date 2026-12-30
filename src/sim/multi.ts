@@ -37,7 +37,7 @@ import { random } from "./random.ts";
 import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
-import { stageLane, wText } from "./waits.ts";
+import { wText } from "./waits.ts";
 import type { Action, Rival } from "./world.ts";
 import { PERSON, SimWorld, T0 } from "./world.ts";
 
@@ -581,13 +581,6 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
       o.rewritesElsewhere = world.machines.filter((each) => each !== m).flatMap((each) => Object.values(each.world.jobs()).flatMap((job) => rewritePosted(job)?.id
         ?? (parkedOf(job)?.retry === "post" ? world.site!.posted.filter((p) => p.machine === each.name && String(p.issue) === job.item.id).map((p) => String(p.comment.id)) : [])));
     }
-    o.stagesElsewhere = new Map(world.machines.filter((each) => each !== m).flatMap((each) => each.world.items().flatMap((item) => {
-      const key = refKey(item.ref);
-      const job = each.world.jobs()[key];
-      if (!job || o.items.find((i) => i.key === key)?.item.holder?.actor.id !== `scopesoup@${each.name}`) return [];
-      const live = [...each.world.runner.live.values()].find((l) => refKey(l.session.subject) === key)?.session.role;
-      return [[key, live === "review" ? "in-review" : live === "implement" ? "in-progress" : stageLane(item, job)] as const];
-    })));
     o.endedElsewhere = world.machines.filter((each) => each !== m).map((each) => each.world.ledger.ended);
     const anyBoard: Observation = elsewhere.length > 0 ? { ...o, requests: [...o.requests, ...elsewhere] } : o;
     o.answersElsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.answers);
