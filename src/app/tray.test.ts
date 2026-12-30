@@ -1,11 +1,11 @@
 // The tray icon's parts that run without showing it: finding csc.exe, the .ico, and compiling the tray once per source.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { test } from "node:test";
-import { createTrayKeeper, cscPath, icoOf, prepareTray, startTray, TRAY_RESTARTS } from "./tray.ts";
+import { createTrayKeeper, cscPath, icoOf, prepareTray, removeTray, startTray, TRAY_RESTARTS } from "./tray.ts";
 
 test("csc.exe is looked for in .NET Framework 4 on Windows only, 64-bit first", () => {
   const seen: string[] = [];
@@ -94,6 +94,25 @@ function keeper(fail: boolean) {
   });
   return { state, keeping };
 }
+
+test("turning the tray off deletes what it wrote, and the folder only when nothing else is in it", () => {
+  const home = mkdtempSync(join(tmpdir(), "scopesoup-tray-"));
+  try {
+    const dir = join(home, "tray");
+    removeTray(dir); // none there
+    mkdirSync(dir);
+    const own = ["scopesoup.ico", "ScopeSoupTray-abc123.exe", "ScopeSoupTray-abc123.exe.42.tmp"];
+    for (const name of [...own, "mine.txt"]) writeFileSync(join(dir, name), "x");
+    removeTray(dir);
+    assert.deepEqual(readdirSync(dir), ["mine.txt"]);
+    rmSync(join(dir, "mine.txt"));
+    for (const name of own) writeFileSync(join(dir, name), "x");
+    removeTray(dir);
+    assert.equal(existsSync(dir), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("a tray that failed to start is not tried again until it is turned off and on, or its source changes", async () => {
   const { state, keeping } = keeper(true);

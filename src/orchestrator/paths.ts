@@ -69,6 +69,11 @@ export function samePath(a: string, b: string): boolean {
   return within(x, y) && within(y, x);
 }
 
+/** Whether either folder contains the other, as the paths are spelled or with links followed (`overlaps` compares the spelling only). */
+export function overlapsReally(a: string, b: string): boolean {
+  return overlaps(a, b) || overlaps(realish(a), realish(b));
+}
+
 export class PathRefused extends Error {}
 
 /** The worktree directory for a workspace key. Throws PathRefused when an invariant fails. */

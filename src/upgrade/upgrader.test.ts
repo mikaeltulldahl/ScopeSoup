@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -244,6 +244,8 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
 
   test("downloads, checks, unpacks, waits for idle, backs up, switches and restarts; then Go back", withWork(async (work) => {
     const r = rig(work);
+    // The copy made before an earlier upgrade goes; what else is in a folder of that name is not Scope Soup's.
+    for (const name of ["before-scopesoup-0.1.0", "mine"]) mkdirSync(join(r.home, "backups", name), { recursive: true });
     const upgrader = createUpgrader(r.deps);
     await upgrader.check();
     r.busy.why = "1 session still running";
@@ -264,6 +266,7 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     assert.equal(r.restarts.length, 1);
     assert.equal(upgrader.view().task?.state, "restarting");
     assert.equal(readFileSync(join(r.home, "backups", "before-scopesoup-0.2.0", "scopesoup.sqlite"), "utf8"), "db");
+    assert.deepEqual(readdirSync(join(r.home, "backups")).sort(), ["before-scopesoup-0.2.0", "mine"]);
     assert.ok(r.events.some((e) => e.kind === "scopesoup.upgraded" && e.data.to === "scopesoup-0.2.0"));
     assert.ok(!existsSync(join(r.home, "downloads", "scopesoup-0.2.0.zip")), "the download is not kept");
 

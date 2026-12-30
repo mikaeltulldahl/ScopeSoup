@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Ref } from "../model/types.ts";
-import { earlierPark, linkAsked, linkQuestion } from "./questions.ts";
+import { asksWords, earlierPark, linkAsked, linkQuestion } from "./questions.ts";
 
 // #337 step 5: pinned before `Job.parks` is derived. `earlierPark` compares the park number of a question's set (`<n>@<time>`) with the
 // job's count, and only the number: a repeated number with another time is the same park to it. So the count must only ever grow.
@@ -21,4 +21,9 @@ test("a triage's link proposal is read back from its words, whatever the title s
   const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
   for (const type of ["blockedBy", "blocks", "related", "duplicateOf", "conflictsWith"] as const) assert.deepEqual(linkAsked(ref("A-1"), linkQuestion("A-1", type, "A-2", 'Split "A-3 blocks A-4 "')), { type, item: ref("A-2") });
   assert.equal(linkAsked(ref("A-1"), 'Is A-1 blocked by A-2 "Tide table"?'), null);
+});
+
+test("what a rewrite asks is told apart: its questions, and the links it proposes (#538)", () => {
+  const link = linkQuestion("A-1", "conflictsWith", "A-2", "Tide table");
+  assert.deepEqual([["a?", "b?", link, link], ["a?"], [link], []].map(asksWords), ["asks 2 questions and proposes 2 links", "asks a question", "proposes a link", ""]);
 });

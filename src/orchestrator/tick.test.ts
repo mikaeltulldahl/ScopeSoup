@@ -509,7 +509,9 @@ test("level 0 (Watch): no session starts, nothing is handed over, and the idle l
   assert.deepEqual([report.started, roles(w), loadJobs(w.store)], [[], [], {}]);
   assert.equal(report.idle, "Nothing was started because the project is at level 0 (Watch): Scope Soup shows the work and starts nothing (raise the level to let it work).");
   assert.equal("would" in report, false);
-  await w.run();
+  // Paused, as after every start-up: Resume starts nothing at level 0, so the reason is still the level (#536).
+  press(w, "pause");
+  assert.equal((await w.run()).idle, report.idle);
   assert.deepEqual([w.events("orchestrator.would").length, roles(w)], [0, []]);
 });
 

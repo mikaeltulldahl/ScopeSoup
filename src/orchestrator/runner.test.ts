@@ -850,7 +850,7 @@ test("deleteBranch removes an item branch and its worktree, tolerates a missing 
   const w = world("ok");
   const repo = w.config.repoPath;
   const branches = () => execFileSyncRetrying("git", ["branch", "--format=%(refname:short)"], { cwd: repo, encoding: "utf8" }).split("\n").filter((line) => line !== "");
-  const worktree = join(w.dir, "wt");
+  const worktree = join(w.config.workspacesDir, "wt");
   execFileSyncRetrying("git", ["worktree", "add", "-b", "scopesoup/42", worktree], { cwd: repo, stdio: "pipe" });
   execFileSyncRetrying("git", ["branch", "scopesoup/43"], { cwd: repo, stdio: "pipe" });
   assert.deepEqual(branches().sort(), ["main", "scopesoup/42", "scopesoup/43"]);
