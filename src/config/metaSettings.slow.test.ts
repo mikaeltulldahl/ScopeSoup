@@ -78,33 +78,6 @@ describe("meta settings", { concurrency: 3 }, () => {
     }
   });
 
-  test("a shared setting changed with git, as docs/RUNNING.md says for one the Settings page has no field for, reaches every machine (#600)", async () => {
-    const { a, b, fileA, fileB } = project();
-    const one = metaSettings();
-    const two = metaSettings();
-    try {
-      assert.ok((await one.save({ repoPath: a, remote: "origin", machine: "laptop-a", by: "Ada", update: () => ({ project: "tides", level: 0 }) })).ok);
-      const servers = { browser: { command: "npx", args: ["-y", "synthetic-browser"] } };
-      const away = join(b, "..", "scopesoup-settings");
-      git(b, "fetch", "-q", "origin", "refs/scopesoup/meta");
-      git(b, "worktree", "add", "-q", "--detach", away, "FETCH_HEAD");
-      writeFileSync(join(away, "settings", "settings.json"), JSON.stringify({ ...settingsAt(a), roles: { implement: { mcpServers: servers } } }, null, 2) + "\n");
-      git(away, "commit", "-q", "-am", "An MCP server for the implement role");
-      git(away, "push", "-q", "origin", "HEAD:refs/scopesoup/meta");
-      for (const [settings, repo, machine, file] of [[one, a, "laptop-a", fileA], [two, b, "laptop-b", fileB]] as const) {
-        assert.equal((await settings.fetch(repo, "origin", machine)).problem, undefined);
-        const state = createConfigLoader(file, undefined, { shared: settings, sharedTtlMs: 0 }).load();
-        assert.deepEqual(state.config?.roles.implement.mcpServers, servers, state.error);
-      }
-      // A save on the page after it keeps it.
-      const saved = await one.save({ repoPath: a, remote: "origin", machine: "laptop-a", by: "Ada", update: (current) => ({ ...current, level: 1 }) });
-      assert.ok(saved.ok && saved.sharing.state === "shared");
-      assert.deepEqual((settingsAt(b).roles as { implement: unknown }).implement, { mcpServers: servers });
-    } finally {
-      await Promise.all([one.stop(), two.stop()]);
-    }
-  });
-
   test("two saves at once both merge by compare-and-swap: on one machine, and on two machines with one remote", async () => {
     const { origin, a, b } = project();
     const one = metaSettings();

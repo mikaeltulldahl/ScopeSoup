@@ -145,7 +145,7 @@ A project's settings are in two places, and each key is in exactly one of them. 
 - **Shared, on the meta ref: `settings/settings.json` on `refs/scopesoup/meta`.** What decides the outcome, the same on every machine: `project`, `host`, `mainBranch`, `level`, `checkCommand`, `rerunFilesCommand`, `mergeQueue`, `setupCommand`, `setupWatch`, `bugLabels`, `roles`, `sharedResources`, `media`, `labels`, `promptCacheTtl`, and the rule-like numbers under `settings` (`persistence`, `stallTimeoutMinutes`, `sessionTimeoutMinutes`, `retryBackoffCapSeconds`, `checkTimeoutMinutes`, `queueMinBatch`, `queueMaxBatch`, `queueRerunCost`, `queueMinOutcomes`, `waitingCapTriage`, `waitingCapWork`, `retriageShare`). Scope Soup fetches the ref at start and then every minute. Every project has the ref. The setup script is code that runs, so it stays in the repository on the main branch. Whoever may push to the repository can change the shared settings, among them `checkCommand`, `setupCommand` and `roles`, and so what every machine runs: people with push rights are trusted.
 - **Private, per machine: `scopesoup.config.json`.** `version`, `machineName`, where the repository is (`repoPath`, `remote`, `remoteUrl`), the local paths (`realPaths`, `ownClone`, `workspacesDir`, `workspaces`, `streamsDir`, `promptsDir`, `claude`), `keepAwake`, `multiplayer`, this machine's `resources`, its part of each host (`meta`, `jira`), and how many sessions this machine runs for the project and how often it looks, under `settings` (`maxParallelSessions`, `tickSeconds`). Tokens stay in the environment. Keep it, and `data/`, outside the project's repository.
 
-`src/config/example.config.json` and `src/config/example.settings.json` show the two shapes. `pnpm config:check <file>` checks a pair. The first person on a project writes the shared settings with `pnpm settings:init`; after that they are changed on the Settings page, or with git where it has no field ("Changing a shared setting with git"). The keys that matter first:
+`src/config/example.config.json` and `src/config/example.settings.json` show the two shapes. `pnpm config:check <file>` checks a pair. The first person on a project writes the shared settings with `pnpm settings:init`; after that they are changed on the Settings page. The keys that matter first:
 
 - `repoPath`: the clone Scope Soup works in, relative to the configuration file. Scope Soup never works in the clone's own checkout.
 - `workspaces`: where sessions work. Default `{ "kind": "worktree" }`: worktrees of `repoPath` under `workspacesDir`, reused like a pool. An item claims a free one, keeps it across its steps and frees it when it is parked or merges. Freeing resets tracked files, removes untracked files git does not ignore and detaches HEAD; ignored files (installed dependencies, build output) stay, so the next item finds the setup done. For a submodule project, see "A pool of clones".
@@ -202,22 +202,6 @@ One setting, `level`, says how much Scope Soup does; each level includes the one
 | 4 | Autopilot | Everything, and Scope Soup merges every reviewed change through its merge queue (one waiting change is a batch of one). Needs `remoteUrl`, and `checkCommand` to merge anything (or with `mergeQueue.ci: "github"` a GitHub host with writes on). | Merged on the main branch by the queue, after a person's review where one is asked for ("A person's review before the merge queue") |
 
 Agents start Items from To do, in the order of "How Items are ordered", and never from Backlog. A step above the level waits where it is and goes on when the level is raised.
-
-### Changing a shared setting with git
-
-The Settings page has no field for some shared settings yet: `roles.<role>.mcpServers`, `roles.<role>.allowedTools`, `mergeQueue.ci` and a few more. They are changed with a commit on the meta ref. In a clone of the project whose `remote` is the project's (here `origin`):
-
-```
-git fetch origin refs/scopesoup/meta
-git worktree add --detach ../scopesoup-settings FETCH_HEAD
-#   edit ../scopesoup-settings/settings/settings.json, then check it with this machine's private file:
-scopesoup config:check <this machine's scopesoup.config.json> --shared ../scopesoup-settings/settings/settings.json
-git -C ../scopesoup-settings commit -am "An MCP server for the implement role"
-git -C ../scopesoup-settings push origin HEAD:refs/scopesoup/meta
-git worktree remove ../scopesoup-settings
-```
-
-Every machine takes it at its next fetch, within a minute. A push that is refused means that the ref moved meanwhile: begin again from the fetch, and never force it. Settings that do not validate are refused by each machine, which keeps the last good ones. Such a commit is not in the settings' History, which lists the saves made on the page.
 
 ### The file's format and upgrades
 
