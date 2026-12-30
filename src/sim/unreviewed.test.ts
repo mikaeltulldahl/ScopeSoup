@@ -1,0 +1,167 @@
+// Only a revision the reviewer approved goes to the merge queue, whatever asked for its hand-over (#591): played by hand on whole
+// machines (`multi.ts`), with the real tick and server, a person's answers and picks going through the server.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { MultiWorld } from "./multi.ts";
+import type { Machine } from "./multi.ts";
+
+const ID = "A-1";
+const BRANCH = `scopesoup/${ID}`;
+const READY = { ready: true, size: "small", paths: ["src/a.ts"] };
+const BUILT = { done: true, summary: "Built." };
+const APPROVED = { verdict: "approve", findings: [] };
+const CHANGES = { verdict: "changes", findings: [{ severity: "must", text: "Fix it." }] };
+
+interface Play {
+  world: MultiWorld;
+  a: Machine;
+  b: Machine;
+  /** The machine fetches and ticks, a few seconds later. */
+  look(m: Machine): Promise<void>;
+  /** Ends the machine's session on the Item, with a commit first when it `commits`, and the machine looks twice. */
+  end(m: Machine, output: unknown, commits?: boolean): Promise<void>;
+  /** A commit on the Item's branch in the machine's clone. */
+  commit(m: Machine): void;
+  level(to: number): Promise<void>;
+  /** The question the Item waits on is answered on the machine's board. */
+  answer(m: Machine, answer: string): Promise<void>;
+  move(m: Machine, to: string): Promise<void>;
+  roles(m: Machine): string[];
+  /** The revision in the machine's merge queue. */
+  queued(m: Machine): string | undefined;
+  head(m: Machine): string | undefined;
+}
+
+/** Two machines at `level`, both up, with one Item in To do that laptop-a takes. */
+async function play(level: number): Promise<Play> {
+  const world = new MultiWorld(1, { machines: 2, items: 1, level, slots: 1, steps: 0, profile: "calm", long: false });
+  for (const m of world.machines) m.skew = 0;
+  await world.init(1);
+  const [a, b] = world.machines as [Machine, Machine];
+  const key = a.world.key(ID);
+  const p: Play = {
+    world, a, b,
+    async look(m) {
+      world.setClock(world.ms + 5_000);
+      await world.fetch(m);
+      await m.world.apply({ kind: "tick" });
+      assert.equal(m.world.tickError, null);
+    },
+    async end(m, output, commits = false) {
+      if (commits) p.commit(m);
+      m.world.runner.end(m.world.liveFor(ID)!, "succeeded", output);
+      await p.look(m);
+      await p.look(m);
+    },
+    commit(m) {
+      const { git } = m.world;
+      git.branches.set(BRANCH, git.commit([git.branches.get(BRANCH) ?? git.main], ["src/a.ts"], "work", "agent"));
+    },
+    async level(to) {
+      for (const m of world.machines) await m.world.apply({ kind: "level", to });
+    },
+    async answer(m, answer) {
+      const said = await m.world.request("POST", "/api/answer", { ref: key, answer }, ID);
+      assert.equal(said.status, 200, JSON.stringify(said));
+    },
+    async move(m, to) {
+      const said = await m.world.request("POST", "/api/item/move", { ref: key, to }, ID);
+      assert.equal(said.status, 200, JSON.stringify(said));
+    },
+    roles: (m) => m.world.runner.requests.map((each) => each.role),
+    queued: (m) => m.world.queue.waiting.get(key)?.sha,
+    head: (m) => m.world.git.branches.get(BRANCH),
+  };
+  await p.look(a);
+  return p;
+}
+
+/** Level 2, and the implementor committed and did not merge: escalated, with no reviewer in between. */
+async function escalated(): Promise<Play> {
+  const p = await play(2);
+  await p.end(p.a, READY);
+  await p.end(p.a, BUILT, true);
+  const parked = p.a.world.jobs()[p.a.world.key(ID)]!.at;
+  assert.equal(parked.kind === "parked" && parked.parked.retry, "hand-over", JSON.stringify(parked));
+  assert.deepEqual(p.roles(p.a), ["triage", "implement"]);
+  return p;
+}
+
+/** The Item is reviewed next on `m`, nothing of it is in a merge queue before that, and the approved revision goes there. */
+async function reviewedFirst(p: Play, m: Machine): Promise<void> {
+  await p.look(m);
+  await p.look(m);
+  for (const each of p.world.machines) assert.equal(p.queued(each), undefined, `an unreviewed change is in ${each.name}'s merge queue`);
+  assert.equal(p.roles(m).at(-1), "review");
+  await p.end(m, APPROVED);
+  assert.ok(p.head(m));
+  assert.equal(p.queued(m), p.head(m));
+}
+
+describe("a change no reviewer has seen, escalated at level 2, and the level raised to 4 (#591)", () => {
+  for (const between of ["nothing", "a restart", "the store lost"] as const) {
+    it(`any answer to the escalation has it reviewed first, with ${between} before the answer`, async () => {
+      const p = await escalated();
+      await p.level(4);
+      if (between === "a restart") await p.a.world.apply({ kind: "restart" });
+      if (between === "the store lost") await p.a.world.apply({ kind: "lose-store" });
+      await p.a.world.apply({ kind: "switch", to: "resume" });
+      await p.answer(p.a, "Why so?");
+      await reviewedFirst(p, p.a);
+    });
+  }
+
+  it("the merge queue's pause does not hold back the review", async () => {
+    const p = await escalated();
+    await p.level(4);
+    await p.a.world.request("POST", "/api/merge-queue/pause", {});
+    await p.answer(p.a, "Go on.");
+    await p.look(p.a);
+    await p.look(p.a);
+    assert.equal(p.roles(p.a).at(-1), "review");
+  });
+
+  for (const lost of [false, true]) {
+    it(`In review picked on one machine is a review on the machine that carries on${lost ? ", which has no job" : ""}`, async () => {
+      const p = await escalated();
+      await p.level(4);
+      await p.look(p.b);
+      await p.b.world.request("POST", "/api/review/pause", {});
+      await p.move(p.b, "in-review");
+      if (lost) {
+        await p.a.world.apply({ kind: "lose-store" });
+        await p.a.world.apply({ kind: "switch", to: "resume" });
+      }
+      await p.a.world.request("POST", "/api/merge-queue/pause", {});
+      await p.look(p.a);
+      const job = p.a.world.jobs()[p.a.world.key(ID)];
+      assert.equal(job?.at.kind, "review", "it does not wait for the merge queue");
+      await p.a.world.request("POST", "/api/merge-queue/start", {});
+      await reviewedFirst(p, p.a);
+    });
+  }
+
+  it("a person's own merge is theirs: the Item is done, with no review", async () => {
+    const p = await escalated();
+    await p.level(4);
+    await p.a.world.apply({ kind: "person-merge", item: ID });
+    await p.look(p.a);
+    await p.look(p.a);
+    assert.equal(p.a.world.items()[0]?.state, "done");
+    assert.deepEqual(p.roles(p.a), ["triage", "implement"]);
+  });
+});
+
+it("a change whose reviewer asked for changes, finished at level 2 with nothing new, is reviewed again at level 4 (#591)", async () => {
+  const p = await play(3);
+  await p.end(p.a, READY);
+  await p.end(p.a, BUILT, true);
+  await p.end(p.a, CHANGES);
+  assert.equal(p.roles(p.a).at(-1), "implement");
+  await p.level(2);
+  await p.end(p.a, BUILT);
+  await p.level(4);
+  await p.answer(p.a, "Why so?");
+  await reviewedFirst(p, p.a);
+});
