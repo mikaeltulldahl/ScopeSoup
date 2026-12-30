@@ -1090,7 +1090,7 @@ async function workHeld(ctx: Context, job: Job): Promise<string | null> {
 export async function afterBuild(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
   if (ctx.config.level >= 3) {
     dropMark(job, "merge");
-    return next(ctx, job, "review", "Built. Next: review by another model.");
+    return next(ctx, job, "review", "Built. Next: review.");
   }
   return handOver(ctx, job, item);
 }
