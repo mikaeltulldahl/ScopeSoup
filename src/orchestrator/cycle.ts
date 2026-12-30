@@ -39,7 +39,7 @@ import { personReviewWhy, reviewQuestion } from "../core/personReview.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { itemRepository } from "./workspaces.ts";
 import { setupFailedText } from "./setup.ts";
-import { triagedNow, triagedText } from "./recheck.ts";
+import { triagedNow, sameDescription, triagedText } from "./recheck.ts";
 import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
 import { restructuringId, restructuringOf } from "./restructure.ts";
@@ -131,17 +131,21 @@ export async function park(ctx: Context, job: Job, how: ParkedAs | Parking, reas
   // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted and its work is pushed
   // (`waitsForAnswer`), and whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person)
   // keeps it.
-  if (job.unpushed && (await saveWork(ctx, job, `Work on ${job.item.id} so far, kept while it waits for a person`))) return;
+  // Tried in this tick already (`branchStanding`), it is owed.
+  if (job.unpushed && (triedNow(ctx, job) || (await saveWork(ctx, job, keptMessage(job))))) return;
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
 }
 
+/** The commit message of what a parked job's worktree had not committed. */
+const keptMessage = (job: Job): string => `Work on ${job.item.id} so far, kept while it waits for a person`;
+
 /**
  * A held implementor's hold is over (#5): its wrap-up ended with `summary` (`wrapped`), or none could be had (no session to resume, the
- * wrap-up failed or was cut off, implementors are paused): `summary` is then what it said when it asked. The hold ends, the summary
- * goes in the Item's log (a session line, which a machine that rebuilds the wait reads), and the work is pushed and the worktree freed
- * (`saveWork`); from then on it is a plain wait, and whoever wins the claim after the answer starts a fresh implementor on the branch.
+ * wrap-up failed or was cut off, implementors are paused, a person took the Item: `heldBy`): `summary` is then what it said when it
+ * asked. The hold ends, the summary goes in the Item's log (a session line, which a machine that rebuilds the wait reads), and the work
+ * is pushed and the worktree freed (`saveWork`); from then on it is a plain wait, and whoever wins the claim after the answer starts a fresh implementor on the branch.
  */
-export async function endHold(ctx: Context, job: Job, summary: string, wrapped: boolean): Promise<void> {
+export async function endHold(ctx: Context, job: Job, summary: string, wrapped: boolean, heldBy?: string): Promise<void> {
   const key = refKey(job.item);
   setKeeps(job, undefined);
   // `unpushed` until the push is through, so a restart before it does not let the claim go with the work only here.
@@ -151,7 +155,7 @@ export async function endHold(ctx: Context, job: Job, summary: string, wrapped: 
   delete job.agentSession;
   ctx.commit("orchestrator.hold_ended", wrapped
     ? `Nobody answered ${job.item.id}'s question within its hold: its implementor committed its work and wrapped up (${clipText(said, 300)}).`
-    : `Nobody answered ${job.item.id}'s question within its hold, and its implementor could not wrap up: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
+    : `Nobody answered ${job.item.id}'s question within its hold, and ${heldBy ? `${heldBy} holds it now, so its implementor was not resumed to wrap up` : "its implementor could not wrap up"}: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
   // A session line, as a step's (`writeSession`): owed in the outbox where Scope Soup keeps the log, a comment on an issue host.
   const wrapUp = { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true };
   if (ctx.deps.actions.keepsLog) await writeLine(ctx, job.item, "session", wrapUp, `${job.item.id}'s hold ended${wrapped ? ", wrapped up" : ""}.`);
@@ -227,6 +231,9 @@ export function pushDue(ctx: Context, job: Job): boolean {
   const now = Date.parse(ctx.at);
   return tries.next === undefined || now >= tries.next || tries.next - now > PUSH_BACKOFF_MS;
 }
+
+/** Whether the job's push was tried in this tick. */
+const triedNow = (ctx: Context, job: Job): boolean => retries.get(ctx.deps.store)?.get(refKey(job.item))?.tried === ctx.at;
 
 /** The job is gone: its push tries are forgotten. */
 export function forgetPush(ctx: Context, key: string): void {
@@ -1124,12 +1131,11 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   const queuePick = pickedFor(job, "merge-queue");
   if (queuePick !== undefined) {
     const head = await headOf(ctx, job);
-    const approved = job.review?.verdict === "approve" && !job.review.findings.some((finding) => finding.severity === "must");
     pickDone(job, "merge-queue");
-    if (!approved || head === null || head !== job.reviewedHead) {
+    const what = notApproved(job, head);
+    if (what !== null || head === null) {
       const asker = queuePick;
       if (head !== null) job.head = head;
-      const what = head === null ? `${job.branch} could not be read` : !approved ? "its review did not approve it" : `${job.branch} is at ${head.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
       return next(ctx, job, "review", `${asker}'s Merge queue pick is not carried out: ${what}. Next: review.`);
     }
     // A person picked the merge queue for the revision the reviewer approved: that is a person's review of it too (#462).
@@ -1162,17 +1168,15 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     ...(job.review?.person ? { reviewerSays: job.review.person } : {}), ...(job.personAsked ? { askedCriterion: job.personAsked } : {}),
   });
   // The queue takes the branch as it is: only the revision the reviewer approved goes to it, and a person reviews (and approves) that one.
-  // A commit since (a push, a turn; one made while a person's review waited, say, and the setting no longer asks for one) goes to
-  // review first (#482).
-  if (why.length > 0 || job.reviewedHead !== undefined) {
-    const now = head ?? (await headOf(ctx, job));
-    if (now === null || now !== job.reviewedHead) {
-      if (now !== null) job.head = now;
-      const what = now === null ? `${job.branch} could not be read` : `${job.branch} is at ${now.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
-      delete job.personApproved;
-      const goes = why.length > 0 ? `A person reviews ${job.branch} before the merge queue` : `Only the revision the reviewer approved goes to the merge queue`;
-      return next(ctx, job, "review", `${goes}, but ${what}. Next: review.`);
-    }
+  // Whatever asked for this hand-over (an answer, a retry, a job rebuilt from its log, a level raised since), a change no reviewer
+  // approved (#591) and a commit since the approval (a push, a turn; #482) go to review first.
+  const now = head ?? (await headOf(ctx, job));
+  const unapproved = notApproved(job, now);
+  if (unapproved !== null || now === null) {
+    if (now !== null) job.head = now;
+    delete job.personApproved;
+    const goes = why.length > 0 ? `A person reviews ${job.branch} before the merge queue` : `Only the revision the reviewer approved goes to the merge queue`;
+    return next(ctx, job, "review", `${goes}, but ${unapproved}. Next: review.`);
   }
   if (why.length > 0 && (job.personApproved === undefined || job.personApproved !== job.reviewedHead)) {
     const at = job.reviewedHead ? ` at ${job.reviewedHead.slice(0, 7)}` : "";
@@ -1184,7 +1188,20 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     ctx.commit("orchestrator.merge_queue_paused", `The merge queue is paused: ${job.branch} is not handed to the queue now; it is when the merge queue is resumed.`, refKey(job.item));
     return;
   }
-  return handOverToQueue(ctx, job);
+  const moved = await handOverToQueue(ctx, job, now);
+  if (moved === undefined) return;
+  // A commit made since the check above.
+  job.head = moved;
+  delete job.personApproved;
+  return next(ctx, job, "review", `Only the revision the reviewer approved goes to the merge queue, but ${notApproved(job, moved)}. Next: review.`);
+}
+
+/** Why the change may not go to the merge queue with its branch at `head` (null when that cannot be read), or null when the reviewer approved exactly that revision. */
+function notApproved(job: Job, head: string | null): string | null {
+  if (head === null) return `${job.branch} could not be read`;
+  if (!job.review || job.reviewedHead === undefined) return `no reviewer has seen ${job.branch}`;
+  if (head !== job.reviewedHead) return `${job.branch} is at ${head.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead.slice(0, 7)})`;
+  return passes(job.review) ? null : "its review did not approve it";
 }
 
 /**
@@ -1223,12 +1240,52 @@ async function headOf(ctx: Context, job: Job): Promise<string | null> {
   }
 }
 
-/** Where a change handed to a person is, and what they do to merge it. */
-export function whereIsIt(remote: string, branch: string, change: Ref | null, repo: string | null): string {
-  if (change) return `Merge pull request ${change.id}.`;
-  const at = repo ? `in the clone ${repo}` : "in one of the pool's clones (the item's record says which)";
-  const push = repo ? ` To get it merged, run: git -C "${repo}" push ${remote} ${branch} and open a pull request from it, or merge it by hand.` : ` Push it from there with: git push ${remote} ${branch}, then open a pull request from it, or merge it by hand.`;
-  return `Scope Soup opens no pull request, so the branch exists only ${at}.${push}`;
+/**
+ * Whether the remote's branch holds the work: `pushed`, `here` (only this machine has it), `apart` (the remote's branch has commits this
+ * one lacks, so a plain push is refused), or `unread`. `uncommitted`: the commit of what the worktree held was refused. `retried`: Scope
+ * Soup tries the push again.
+ */
+export type BranchStanding = { is: "pushed" | "here" | "apart" | "unread"; uncommitted?: true; retried?: true };
+
+/**
+ * Where a branch handed to a person is, and what they do to merge it (#598). Every machine's board shows it, so a path names its machine,
+ * and what may change later says when it was so.
+ */
+export function whereIsIt(standing: BranchStanding, on: { remote: string; branch: string; machine: string; repo: string | null }): string {
+  const { remote, branch, machine, repo } = on;
+  const merge = "open a pull request from it, or merge it by hand.";
+  if (standing.is === "pushed") return `${branch} is on ${remote}. To get it merged, ${merge}`;
+  const at = `on ${machine}, ${repo ? `in the clone ${repo}` : "in one of the pool's clones (the Item's record there says which)"}`;
+  const push = `on ${machine}, ${repo ? `run: git -C "${repo}" push ${remote} ${branch}` : `run in that clone: git push ${remote} ${branch}`}`;
+  const more = `${standing.uncommitted ? " Some of it is not committed, as the commit was refused: commit it there first." : ""}${standing.retried ? " Scope Soup there tries again to push it." : ""}`;
+  if (standing.is === "apart") return `When this was written ${remote} had commits on ${branch} that the work ${at}, does not have, so a plain push of it is refused.${more} To get it merged, bring the two together there and push the branch. Then ${merge}`;
+  if (standing.is === "unread") return `The branch is ${at}. Whether it is on ${remote} too could not be read when this was written.${more} To get it merged, ${merge} If ${remote} does not have it, first, ${push}`;
+  return `When this was written ${remote} did not have the work, which was only ${at}.${more} To get it merged, first, ${push} Then ${merge}`;
+}
+
+/**
+ * Whether the remote has the job's branch as it is here, for what a person is told. Where work is shared, what only this machine has is
+ * pushed first, so that the words are true when they are read (`park` pushes only after it has told).
+ */
+async function branchStanding(ctx: Context, job: Job): Promise<BranchStanding> {
+  const more: Omit<BranchStanding, "is"> = {};
+  if (!changedSince(ctx, job) && (await hasLocalWork(ctx, job))) {
+    job.unpushed ??= { owed: true };
+    const failed = await saveWork(ctx, job, keptMessage(job));
+    if (failed?.text.startsWith(COMMIT_REFUSED)) more.uncommitted = true;
+    if (failed && !failed.final) more.retried = true;
+  }
+  const { runner } = ctx.deps;
+  try {
+    if (!runner.pushedHead) return { is: "unread", ...more };
+    const there = await runner.pushedHead(job.branch);
+    if (there === null) return { is: "here", ...more };
+    const here = await runner.head(job.branch);
+    if ((await runner.contains(job.branch, here, there)) === true) return more.uncommitted ? { is: "here", ...more } : { is: "pushed" };
+    return { is: (await runner.contains(job.branch, there, here)) === true ? "here" : "apart", ...more };
+  } catch {
+    return { is: "unread", ...more };
+  }
 }
 
 /** A link to a pull request the session says it opened: an http(s) URL with no spaces, as it gave it. */
@@ -1381,10 +1438,11 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     afterAnswer(ctx, job, name, askedBy);
     return true;
   }
-  const where = itemRepository(ctx.deps.store, ctx.config, job.item);
+  const standing = await branchStanding(ctx, job);
+  const where = whereIsIt(standing, { remote: ctx.config.remote, branch: job.branch, machine: ctx.config.machineName, repo: itemRepository(ctx.deps.store, ctx.config, job.item) });
   await park(
     ctx, job, { as: "escalated", retry: "hand-over" },
-    `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${whereIsIt(ctx.config.remote, job.branch, null, where)} Answer here once it is merged, and Scope Soup looks again.`,
+    `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${where} Answer here once it is merged, and Scope Soup looks again.`,
   );
   return true;
 }
@@ -2219,7 +2277,7 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   const questions = [...own, ...linkProposals(ctx, job, answer.links ?? [], item)];
   // The description this triage was given: a person may have changed it since, and Accept must not write over that. `Triaged` keeps it clipped.
   const now = item?.body?.trim() ?? "";
-  const read = !item || !job.triaged || triagedText(item).body === job.triaged.body ? now : job.triaged.body;
+  const read = !item || !job.triaged || sameDescription(item, job.triaged) ? now : job.triaged.body;
   // A rewrite that changes only whitespace, or only appends the Verification field again, changes nothing.
   // Nor does one that a person's change since made the description already.
   const rewrite = changedRewrite(changedRewrite(answer.rewrite, read, item?.verification), now, item?.verification);
@@ -2658,7 +2716,7 @@ export async function askAboutBranch(ctx: Context, item: WorkItem, branch: strin
 /**
  * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its
  * log names (`head`) must be on the branch here, on the remote's branch, or on main: one that only another machine has is on that machine,
- * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over (`bring`) reads the branch here, so the branch here is
+ * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over or a review (`bring`) reads the branch here, so the branch here is
  * made at the revision or moved up to it. Found nowhere, the job waits, says so once (`Job.elsewhere`, which the board shows) and asks
  * nobody; it goes on once the work is on the remote, or a person moves the Item to To do to start over. A revision a later restart, close
  * or reopen in the log set aside is not waited for.

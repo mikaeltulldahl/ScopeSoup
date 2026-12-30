@@ -16,7 +16,7 @@ import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { approves, personFindings } from "../core/personReview.ts";
+import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asDrafts } from "./drafts.ts";
 
 export type JobStep = "triage" | "implement" | "review";
@@ -508,6 +508,8 @@ export type JobPick = { by: string; to: PickTo; ending?: string };
 /** An Item's text as a triage read it: its hash (`itemTextHash`) and the text, each part clipped. */
 export interface TriagedText {
   textHash: string;
+  /** The hash of the whole description alone, as `body` is clipped. Absent in what an older version kept. */
+  bodyHash?: string;
   title: string;
   body: string;
   verification: string;
@@ -544,7 +546,7 @@ export interface Recheck {
   commits: TouchingCommit[];
   commitCount: number;
   /** The Item's text as the triage before read it, when it has been edited since. */
-  text?: Omit<TriagedText, "textHash">;
+  text?: Omit<TriagedText, "textHash" | "bodyHash">;
   /** The blockers that were open then and are done now, by id. */
   finished: string[];
   /** Chosen within the re-triage share while the Item waits in To do (#217), not just before its implement step. */
@@ -1335,6 +1337,14 @@ function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
   return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
 }
 
+/** The failed hand-over's question was answered with an In review pick on another machine's board: the review step starts, as there (#591). */
+export function pickReview(job: Job, by: string): void {
+  toReview(job, false);
+  delete job.resumeWith;
+  job.failures = 0;
+  pick(job, by, "in-review");
+}
+
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on", answer?: string): JobParked | null {
   const job = jobs[key];
@@ -1343,8 +1353,9 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
   const keeps = keepsOf(job);
   const resumes = then === "go-on" && resumesStep(job);
   if (was.as === "needs-review" && then === "go-on" && job.at.kind === "parked") personReviewed(job, answer);
+  else if (was.retry === "hand-over" && !job.pick && reviewMove(answer) === "in-review") pickReview(job, actor);
   else if (was.retry === "hand-over") {
-    // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
+    // The work is done: keep it, and let the next tick repeat only the hand-over (which looks at whether it was reviewed).
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
     if (!job.pick) pick(job, actor, "hand-over");
