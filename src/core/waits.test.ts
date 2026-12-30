@@ -53,7 +53,38 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     const timer: Phase = { at: "review", run: { is: "waiting", timer: { time: "2026-01-01T13:00:00.000Z", failures: 1, limit: false } } };
     assert.deepEqual(w(timer), { kind: "start", role: "review", cause: "timer" });
     assert.deepEqual(w(waiting(), {}, { claimedElsewhere: true }), { kind: "start", role: "implement", cause: "claim" });
-    assert.deepEqual(w(waiting(), {}, { workCapped: true }), { kind: "start", role: "implement", cause: "cap" });
-    assert.deepEqual(w(waiting("again"), {}, { workCapped: true }), { kind: "start", role: "implement", cause: "slot" });
+    const capped = { waiting: { count: 2, caps: { triage: 3, work: 2 } } };
+    assert.deepEqual(w(waiting(), {}, capped), { kind: "start", role: "implement", cause: "cap" });
+    assert.deepEqual(w(waiting("again"), {}, capped), { kind: "start", role: "implement", cause: "slot" });
+    assert.deepEqual(w(waiting(), {}, capped, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "slot" });
+    assert.deepEqual(w(waiting(), {}, { waiting: { count: 1, caps: { triage: 3, work: 2 } } }), { kind: "start", role: "implement", cause: "slot" });
+  });
+
+  it("an Item with no job: its triage is next, or its implement step when it states its size from level 2 (#517)", () => {
+    const none = (more: Partial<WaitFacts> = {}, inWorld: Partial<WaitWorld> = {}) => waitsFor({ facts: { ...facts, ...more }, world: { ...world, ...inWorld } });
+    assert.deepEqual(none(), { kind: "start", role: "triage", cause: "slot" });
+    assert.deepEqual(none({ skipsTriage: true }, { level: 2 }), { kind: "start", role: "implement", cause: "slot" });
+    assert.deepEqual(none({ skipsTriage: true }, { level: 1 }), { kind: "start", role: "triage", cause: "slot" });
+    assert.deepEqual(none({ closed: true }), { kind: "nothing" });
+    assert.deepEqual(none({ heldByPerson: true, backlog: true }), { kind: "person", why: "holds" });
+    // Nothing starts in Backlog, blocked or not (#221).
+    assert.deepEqual(none({ backlog: true, blockers: ["b"] }), { kind: "not-started" });
+    assert.deepEqual(none({ blockers: ["b"] }), { kind: "blocker", on: ["b"] });
+    assert.deepEqual(none({}, { level: 0 }), { kind: "start", role: "triage", cause: "level" });
+    assert.deepEqual(none({}, { level: 4, switches: { triage: "paused", implement: "started", review: "started" } }), { kind: "start", role: "triage", cause: "switch" });
+    assert.deepEqual(none({}, { claimedElsewhere: true }), { kind: "start", role: "triage", cause: "claim" });
+  });
+
+  it("the cap on new triage holds the triage of an Item with no job, not one that has its job (#526)", () => {
+    const capped = { waiting: { count: 2, caps: { triage: 2, work: 5 } } };
+    assert.deepEqual(waitsFor({ facts, world: { ...world, ...capped } }), { kind: "start", role: "triage", cause: "cap" });
+    assert.deepEqual(waitsFor({ facts, world: { ...world, waiting: { count: 1, caps: { triage: 2, work: 5 } } } }), { kind: "start", role: "triage", cause: "slot" });
+    // A triage of work under way (after an answer, a retry) is not new triage.
+    assert.deepEqual(w({ at: "triage", run: { is: "waiting" }, why: "first" }, {}, capped), { kind: "start", role: "triage", cause: "slot" });
+    // With no job, a stated size makes its first step new work: the cap on new work, not the one on new triage.
+    assert.deepEqual(waitsFor({ facts: { ...facts, skipsTriage: true }, world: { ...world, level: 2, ...capped } }), { kind: "start", role: "implement", cause: "slot" });
+    assert.deepEqual(waitsFor({ facts: { ...facts, skipsTriage: true }, world: { ...world, level: 2, waiting: { count: 5, caps: { triage: 9, work: 5 } } } }), { kind: "start", role: "implement", cause: "cap" });
+    // The causes before it in #211's order come first.
+    assert.deepEqual(waitsFor({ facts, world: { ...world, ...capped, usageReserve: true } }), { kind: "start", role: "triage", cause: "usage" });
   });
 });

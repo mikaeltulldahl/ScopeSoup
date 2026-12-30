@@ -186,13 +186,15 @@ function answersElsewhere(item: ItemObs["item"], machine: string | undefined, jo
 
 /**
  * Where the product's own W (`src/core/waits.ts`, read from the job's phase) differs from the checker's, given the same world. A live
- * session the job does not name (one a pick is ending) is the checker's alone; an owed hand-over the product calls its own role.
+ * session the job does not name (one a pick is ending) is the checker's alone; an owed hand-over the product calls its own role. For an
+ * Item with no job the product's W is the first step the checker names (`next`), with its role and cause.
  */
 function productDiffers(i: ItemObs): string | null {
   const p = i.product;
   const c = i.w;
   if (!p || c.kind === "session") return null;
   const said = (): string => `${i.id}: the product's waitsFor says ${p.kind === "start" ? `start(${p.role}, ${p.cause})` : p.kind === "person" ? `person(${p.why}${p.n !== undefined ? ` ${p.n}` : ""})` : p.kind}, the checker's W is ${wText(c)}`;
+  if (i.next) return p.kind === "start" && p.role === i.next.role && p.cause === i.next.cause ? null : `${said()}, with ${i.next.role} (${i.next.cause}) as its first step`;
   if (p.kind !== c.kind) return said();
   if (p.kind === "start" && c.kind === "start") return p.cause === c.cause || (p.role === "hand-over" && (p.cause === "next" || p.cause === "elsewhere")) ? null : said();
   if (p.kind === "person" && c.kind === "person") return p.why === c.why && (p.n ?? 1) === (c.n ?? 1) ? null : said();
@@ -277,6 +279,16 @@ export const RULES: Rule[] = [
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
+        // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
+        // for a free slot (#526).
+        const step = i.w.kind === "start" ? i.w : i.next;
+        // The pace comes before the caps (#211), and the product's pace also holds back what the checker's does not know of: its words
+        // are taken only while the snapshot has such a hold.
+        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
+        // A cap changed while the tick ran is on the cards after the next tick: the snapshot has the caps the tick wrote down.
+        if (step?.cause === "cap" && !paced && !o.capsBehind && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
     },
