@@ -268,8 +268,13 @@ async function main(): Promise<void> {
   if (configured.length > 0 || beside) {
     const readHosts = new Map<string, HostScope>(configured.map((host) => [host.info.id, "all" as const]));
     if (beside) readHosts.set(beside.info.id, "drafts");
-    const left = keepCurrentHosts(store, readHosts, isDraftRow, iso());
-    if (left.rows > 0) console.log(`Dropped ${left.rows} Items and other rows of ${left.hosts.length > 0 ? left.hosts.join(", ") : "the meta branch's non-drafts"} from the board's cache: they are not the project's host's. Nothing was changed there.`);
+    // Another repository or Jira project on the same host is read afresh as well (#617). GitHub's names do not tell cases apart.
+    const places = new Map([
+      ...(hostSet.github ? [["github", hostSet.github.repo.toLowerCase()] as const] : []),
+      ...(hostSet.jira ? [["jira", `${hostSet.jira.site} ${hostSet.jira.project}`] as const] : []),
+    ]);
+    const left = keepCurrentHosts(store, readHosts, isDraftRow, iso(), places);
+    if (left.rows > 0) console.log(`Dropped ${left.rows} Items and other rows of ${left.hosts.length > 0 ? left.hosts.join(", ") : "the meta branch's non-drafts"} from the board's cache: they are not the project's, as the settings have it now. Nothing was changed there.`);
   }
   const sync = createSync({
     store,
