@@ -9274,7 +9274,8 @@ describe("answers with a keyword, made inert by the host (#432)", () => {
   });
 });
 
-test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {
+/** A Jira issue whose triage on machine A posted a rewrite with one question, and machine B, which reads the issue before each tick. */
+async function twoOnJira() {
   const a = world(config({ level: 2, ...MERGES }));
   const jira = writable("cloud", { clock: a.clock });
   const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
@@ -9305,6 +9306,11 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
     await tick(depsB);
   };
   await tickB();
+  return { jira, made, key, posted, b, tickB };
+}
+
+test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {
+  const { jira, made, key, posted, b, tickB } = await twoOnJira();
   assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
   assert.match(cardJira(b, key).reason, /^Accept, edit or reject the rewrite of the description \(triage, round 1\); another answer to its questions? runs the triage again$/);
 
@@ -9321,6 +9327,20 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
   await tickB();
   assert.equal(parkedOf(loadJobs(b.store)[key]), undefined);
   assert.match(b.reasons("orchestrator.rewrite_accepted").at(-1) ?? "", /accepted the triage's rewrite \(round 1\) on jira, and nothing went on from it/);
+});
+
+test("Jira: a question comment is deleted, and the machine that saw it ended the rewrite and went no further: another one starts the Item again at its triage (#543)", async () => {
+  const { jira, made, key, posted, b, tickB } = await twoOnJira();
+  jira.fake.comments[made.work.id] = jira.fake.comments[made.work.id]!.filter((each) => each.id !== posted.questions[0]);
+  await jira.write.answerQuestion!(made.work, posted.id, { answer: "A question comment of the triage's rewrite (round 1) was deleted on jira", proposal: "rejected" });
+  await tickB();
+  assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision", "within the wait B leaves it to the machine that ended it");
+  b.clock.ms += 6 * 60_000;
+  jira.clock.ms = b.clock.ms;
+  await tickB();
+  assert.match(b.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on jira: the Item is no longer parked, and it starts again at its triage/);
+  assert.deepEqual((await jira.host.work.getWork(made.work))?.hostRecord?.deletedQuestions, ["Metric or imperial?"]);
+  assert.deepEqual(roles(b), ["triage"]);
 });
 
 function cardJira(w: World, key: string): { reason: string } {
