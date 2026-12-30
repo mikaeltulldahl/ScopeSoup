@@ -544,11 +544,9 @@ export const RULES: Rule[] = [
   {
     id: "B5",
     why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451); and a decision on a triage's rewrite, refused because that rewrite waits no more, had written nothing (#525).",
-    check(o, prev) {
-      // What a person said in the Item's log on the host, or a write that reached GitHub.
-      const said = (from: Observation | undefined, id: string): number => (from?.items.find((i) => i.id === id)?.host?.log ?? []).filter((line) => !line.by.agent).length;
+    check(o) {
       const code = (r: Request): string | undefined => (r.response as { error?: { code?: string } } | null)?.error?.code;
-      const halfTaken = o.requests.find((r) => r.path === "/api/rewrite" && r.item && ["NO_REWRITE", "PARKED_CHANGED", "ANSWERS_MISSING"].includes(code(r) ?? "") && (r.landed || (prev !== undefined && said(o, r.item) > said(prev, r.item))));
+      const halfTaken = o.requests.find((r) => r.path === "/api/rewrite" && r.item && ["NO_REWRITE", "PARKED_CHANGED", "ANSWERS_MISSING"].includes(code(r) ?? "") && r.wrote);
       if (halfTaken) return `the person's ${String(halfTaken.body.action)} of ${halfTaken.item}'s rewrite was written to the host and then refused (${code(halfTaken)})`;
       if (o.action.kind !== "inside-tick") return null;
       const dropped = new Set<string>();

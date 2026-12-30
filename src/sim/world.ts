@@ -120,6 +120,8 @@ export interface Request {
   onGithub?: true;
   /** Refused, yet one of its writes took effect on GitHub before the connection broke. */
   landed?: true;
+  /** The server's own calls to the host for this request that went through, if any. */
+  wrote?: number;
 }
 
 /** What an implementor says when it commits nothing and finds nothing left (#386). */
@@ -366,6 +368,8 @@ export class SimWorld {
   private insideAfter: number | undefined;
   /** How many more host writes of the person's request return before the tick runs inside it (`inside-tick` with `request`). */
   private tickAfter: number | undefined;
+  /** The server's calls to the host that went through (`Request.wrote`). */
+  private serverWrites = 0;
   /** One machine of several (`multi.ts`): the steps only the single-machine profile takes are left out, so its runs stay as they were. */
   readonly shared: boolean;
   /** The read-back the server asks for after it wrote a description does not come (a fetch that failed): the store reads the old text until a sync. */
@@ -501,6 +505,7 @@ export class SimWorld {
           const given: unknown = value.apply(target, args);
           if (!(given instanceof Promise)) return given;
           return given.then(async (done: unknown) => {
+            this.serverWrites++;
             if (this.tickAfter === undefined || this.tickAfter-- > 0) return done;
             this.tickAfter = undefined;
             this.count("meanwhile-in-request");
@@ -650,6 +655,7 @@ export class SimWorld {
     const text = body === undefined ? "" : JSON.stringify(body);
     const landed = method === "POST" && this.github && item ? this.landing(item) : null;
     const reachedBefore = this.github?.landed ?? 0;
+    const wroteBefore = this.serverWrites;
     const req = Object.assign(Readable.from(text === "" ? [] : [Buffer.from(text)]), {
       url: path, method, headers: { host: "127.0.0.1", "content-type": "application/json", "x-scopesoup-person": PERSON },
     }) as unknown as IncomingMessage;
@@ -686,7 +692,7 @@ export class SimWorld {
     if (status >= 400) landed?.();
     if (method === "POST") {
       const reached = status >= 400 && (this.github?.landed ?? 0) > reachedBefore;
-      this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}), ...(reached ? { landed: true as const } : {}) });
+      this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}), ...(reached ? { landed: true as const } : {}), ...(this.serverWrites > wroteBefore ? { wrote: this.serverWrites - wroteBefore } : {}) });
     }
     return { status, json };
   }
