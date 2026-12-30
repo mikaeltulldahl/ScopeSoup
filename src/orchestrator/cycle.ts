@@ -628,7 +628,7 @@ async function rewriteOnHost(ctx: Context, job: Job, rewrite: Rewrite): Promise<
   const { actions } = ctx.deps;
   let posted: { id: string; at: string } | null;
   try {
-    posted = await actions.postRewrite!(job.item, { round: rewrite.round, text: rewrite.text, ...(rewrite.labels ? { labels: rewrite.labels } : {}) });
+    posted = await actions.postRewrite!(job.item, { round: rewrite.round, text: rewrite.text, original: rewrite.original, ...(rewrite.labels ? { labels: rewrite.labels } : {}) });
   } catch (error) {
     if (error instanceof TooLarge) return keptLocal(ctx, job, "rewrite", error.limit);
     await hostFailed(ctx, job, `the rewrite of round ${rewrite.round}`, error, `The triage's rewrite (round ${rewrite.round}) waits on Scope Soup's board.`);
@@ -2203,9 +2203,13 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   // A proposal is asked again after a person rejected or removed it: a recorded answer is never taken for it.
   const own = ownQuestions(ctx, job, answer, answers).filter((question) => question.question.trim() && !(item && reusableAnswer(answers, item, question)));
   const questions = [...own, ...linkProposals(ctx, job, answer.links ?? [], item)];
-  const original = item?.body?.trim() ?? "";
+  // The description this triage was given: a person may have changed it since, and Accept must not write over that. `Triaged` keeps it clipped.
+  const now = item?.body?.trim() ?? "";
+  const read = !item || !job.triaged || triagedText(item).body === job.triaged.body ? now : job.triaged.body;
   // A rewrite that changes only whitespace, or only appends the Verification field again, changes nothing.
-  const rewrite = changedRewrite(answer.rewrite, original, item?.verification);
+  // Nor does one that a person's change since made the description already.
+  const rewrite = changedRewrite(changedRewrite(answer.rewrite, read, item?.verification), now, item?.verification);
+  const original = rewrite === "" ? now : read;
   const { change: labels, dropped } = await proposedLabels(ctx, job, answer, item);
   const droppedNote = dropped.length > 0 ? ` The triage named label${dropped.length > 1 ? "s" : ""} the repository does not have, dropped: ${dropped.join(", ")}.` : "";
   if (questions.length === 0 && rewrite === "" && isEmptyChange(labels)) return afterTriage(ctx, job, answer, ` The rewrite keeps the description as it is.${droppedNote}`);

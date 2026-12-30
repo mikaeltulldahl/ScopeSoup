@@ -719,4 +719,49 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 0 } },
     ]);
   });
+
+  test("P3: seed 52018, two machines, shrunk (#543): a rewrite posted again after its description was edited is the same comment", async () => {
+    await holdsOnMachines("P3", 52018, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "calm", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1004", v: 99962 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "edit", item: "1004", v: 151292 } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1002", act: "close", v: 502596 } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("B7: a rewrite that a person's change made the description already is not posted: seed 61072, two machines, shrunk", async () => {
+    await holdsOnMachines("B7", 61072, { machines: 2, items: 4, level: 4, slots: 2, steps: 150, profile: "calm", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "edit", item: "1002", v: 109465 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1002", v: 302155 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("M13: seed 53, two machines, shrunk (#543): Accept does not write a rewrite over a description a person changed before the rewrite was posted", async () => {
+    await holdsOnMachines("M13", 53, { machines: 2, items: 4, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 787357 } },
+      { m: 1, kind: "offline", steps: 11 },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "describe", v: 375217 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1003", v: 621287 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "inside-tick", inner: { kind: "answer", item: "1003", v: 874390 } } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "answer", item: "1001", v: 0 } },
+    ]);
+  });
 });

@@ -21,7 +21,6 @@ export const KNOWN_GITHUB: Known[] = [
   // A park that is not a question is only a comment in words there: no other machine reads from it that the Item waits for a person.
   { rule: "M9", seed: 6, long: false, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
   { rule: "M9", seed: 6, long: true, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
-  { rule: "M9", seed: 14, long: true, what: "as seed 6" },
   { rule: "M9", seed: 22, long: true, what: "as seed 6" },
   { rule: "M9", seed: 33, long: true, what: "as seed 6" },
   { rule: "M9", seed: 42, long: true, what: "as seed 6" },
@@ -44,6 +43,5 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "J2", seed: 21, long: true, what: "as seed 14" },
   { rule: "J2", seed: 39, long: true, what: "as seed 14, with a triage a person picked, which says that the Item stays in Backlog" },
   { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
-  { rule: "M13", seed: 53, long: true, what: "a rewrite made from the old description is posted after a person changed it on GitHub, and Accept writes over the change" },
   { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
 ];

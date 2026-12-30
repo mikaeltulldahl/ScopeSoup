@@ -15,7 +15,7 @@ import { threadWrites } from "../threadWrites.ts";
 import { pushRights } from "./pushRights.ts";
 import { assumptionBody, batchBody, mergedBody, readMarker, readThread, withConventions } from "./conventions.ts";
 import type { Scope } from "./map.ts";
-import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
+import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, splitBody, TODO_LABEL, workRef } from "./map.ts";
 import { relationshipsReader } from "./relationships.ts";
 import type { RestCheckRun, RestCombinedStatus, RestComment, RestIssue, RestJob, RestLabel, RestPull, RestReview, RestRunner, RestUser, RestWorkflow, RestWorkflowRun } from "./rest.ts";
 import type { SetTimer } from "./watch.ts";
@@ -618,7 +618,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       name: "GitHub",
       nameOf: refLabelOf,
       read: threadOf,
-      descriptionSha: async (subject) => sha256((await reread(subject)).body ?? ""),
+      description: async (subject) => {
+        const body = (await reread(subject)).body ?? "";
+        return { sha: sha256(body), text: splitBody(body).description };
+      },
       checkSize,
       async post(subject, body) {
         const posted = await postComment(subject, body);

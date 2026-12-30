@@ -6286,7 +6286,8 @@ const TWO_QUESTIONS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?
 
 /** Item 1 gets a triage session on a fake GitHub; asking, settling and the re-reads are the real ones. `clocked`: the host reads the world's clock. */
 async function questionWorld(clocked = false, numbers: number[] = [1]) {
-  const w = world(config(), [ghItem("1")]);
+  // As the fake issue has it: the description the triage reads.
+  const w = world(config(), [ghItem("1", { body: "Show the tides." })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", numbers);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
@@ -6544,6 +6545,18 @@ test("a triage round posts its rewrite as a comment with the hash of the body it
   assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), []);
   assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question ")), []);
   assert.equal(w.reasons("orchestrator.rewrite_posted").length, 1);
+});
+
+test("a description a person changes on GitHub while the triage runs: the rewrite is the one made from the old text, and Accept is refused (#543)", async () => {
+  const { w, fake, deps, sync } = await questionWorld();
+  fake.issues.get("1")!.body = "Show the tides by day.";
+  await sync();
+  w.runner.end("1", "succeeded", TRIAGE);
+  await tick(deps);
+  const [rewrite] = fake.comments.get("1")!;
+  assert.deepEqual(readMarker(rewrite!.body)?.data, { v: 1, round: 1, bodySha: createHash("sha256").update("Show the tides.").digest("hex") });
+  assert.equal(rewriteOf(loadJobs(w.store)[ghKey("1")])?.original, "Show the tides.");
+  await assert.rejects(deps.actions.checkRewrite!(ghRef("1"), String(rewrite!.id)), { name: "BodyChanged" });
 });
 
 test("a rewrite over 60,000 characters stays on the board, and the parked Item says so", async () => {
