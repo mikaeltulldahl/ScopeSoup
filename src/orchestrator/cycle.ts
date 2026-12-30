@@ -47,7 +47,7 @@ import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts, shouldDraft } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf, reviewRoles, reviewSettings } from "../config/types.ts";
-import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
+import { currentRewrites, busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
@@ -2717,7 +2717,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     }
     // Since kept: the asker's Item was closed (its questions went with it), or a person answered which of the two duplicates closes.
     const entries = store.tx(() => {
-      const kept = askersOpen(ctx, item, waitingFor);
+      const kept = askersOpen(ctx, item, currentRewrites(ctx, item, waitingFor));
       if (kept.length === waitingFor.length && kept.every((each, index) => each === waitingFor[index])) return kept;
       const waiting = readWaitingAbouts(store);
       waiting[key] = kept;
@@ -2763,10 +2763,13 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     ctx.forget("orchestrator.about_other_wait", key);
     const askedBy = [...new Set(entries.map((each) => each.askedBy))];
     const questions = entries.flatMap((each) => each.questions);
-    const original = item.body?.trim() ?? "";
+    // As the claim read it: a person can have changed the description since the tick's read.
+    const now = store.get<WorkItem>(item.ref) ?? item;
+    const rewrites = store.tx(() => currentRewrites(ctx, now, entries));
+    const original = now.body?.trim() ?? "";
     // Compared with the description as it is now: whitespace alone, or the Verification field appended again, is no change. Entries
     // here have questions: a rewrite alone is a proposed rewrite (`keepAboutOthers`), which leaves the job alone.
-    const rewrite = changedRewrite([...entries].reverse().find((each) => each.rewrite)?.rewrite, item.body, item.verification) || original;
+    const rewrite = changedRewrite(rewrites.reverse().find((each) => each.rewrite)?.rewrite, now.body, now.verification) || original;
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
     const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };

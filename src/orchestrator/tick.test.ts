@@ -7318,6 +7318,52 @@ test("a cross-Item rewrite that changes only whitespace is dropped, not written 
   assert.notEqual(parkedOf(w.job("2"))?.as, "needs-decision");
 });
 
+test("a rewrite of another Item made from a text a person changed since is dropped, and its question is still asked (#543)", async () => {
+  // Changed while the triage ran, while the question waited for the Item, or read only by the claim that writes it there.
+  for (const when of ["triage", "waiting", "claim", "never"]) {
+    const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." })]);
+    w.claims = true;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    const deps = w.depsFor();
+    let now = "";
+    const edit = (at: string): void => {
+      now = at;
+      if (at === when) w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, body: "Wind units, by hand." }, "sync", new Date(w.clock.ms).toISOString());
+    };
+    await tick(deps);
+    edit("triage");
+    let busy = true;
+    deps.runner.busy = (each: Ref) => busy && each.id === "2";
+    w.runner.end("1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [ABOUT_Q], rewrite: ABOUT_REWRITE }] });
+    await tick(deps);
+    edit("waiting");
+    busy = false;
+    const claim = deps.actions.claim;
+    deps.actions.claim = async (each, ...rest) => {
+      const claimed = await claim(each, ...rest);
+      if (each.id === "2" && now === "waiting") edit("claim");
+      return claimed;
+    };
+    w.clock.ms += 1000;
+    await tick(deps);
+    const rewrite = rewriteOf(w.job("2"))!;
+    assert.equal(rewrite.questions.length, 1, when);
+    assert.equal(rewrite.text, when === "never" ? ABOUT_REWRITE : "Wind units, by hand.", when);
+    assert.equal(rewrite.original, when === "never" ? "Wind units." : "Wind units, by hand.", when);
+    assert.equal(w.reasons("orchestrator.about_other_dropped").filter((each) => /was changed after triage of 1 read it/.test(each)).length, when === "never" ? 0 : 1, when);
+  }
+});
+
+test("a rewrite of another Item with no question is not proposed when a person changed that Item since the triage read it (#543)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, body: "Wind units, by hand." }, "sync", new Date(w.clock.ms).toISOString());
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [], rewrite: ABOUT_REWRITE }] });
+  assert.deepEqual(readProposedRewrites(w.store), {});
+  assert.deepEqual(w.reasons("orchestrator.about_other_dropped"), ["2 was changed after triage of 1 read it, so its rewrite of the description is dropped: Accept would write over the change."]);
+});
+
 test("a cross-Item rewrite with no question is proposed on that Item and leaves its job exactly as it is (#171)", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." }), item("3", { body: "Gusts." })]);
   w.store.addUsageSample(usage(0.1, 0.1));
