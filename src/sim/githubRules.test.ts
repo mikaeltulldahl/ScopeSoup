@@ -1151,6 +1151,18 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("A4", posting, start({ resume: "agent-1", message: "Answered: yes." })) ?? "", /implement started on 1004 while W was posting/);
   });
 
+  test("H5: seed 61026, shrunk: a machine that restarted during a rate limit is told the time that is left, and starts once it is over", async () => {
+    const act = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
+    await holdsOnMachines("H5", 61026, { machines: 2, items: 3, level: 4, slots: 1, steps: 150, profile: "normal", on: "github" }, [
+      act(1, { kind: "network", how: "limit", after: 2 }), act(1, { kind: "tick" }), act(0, { kind: "on-github", item: "1001", act: "label", v: 674204 }), act(0, { kind: "on-github", item: "1001", act: "label", v: 820965 }),
+      act(1, { kind: "on-github", item: "1001", act: "close", v: 754984 }), act(0, { kind: "on-github", item: "1001", act: "describe", v: 699809 }), act(1, { kind: "restart" }), act(1, { kind: "tick" }),
+      act(1, { kind: "fair" }), act(1, { kind: "tick" }), act(1, { kind: "tick" }),
+    ]);
+    const slot = { kind: "start", role: "triage", cause: "slot" } as W;
+    const idle = { ...watch(tick, [seen("1001", slot)]), tick: { idle: "" } } as Observation;
+    assert.match(fires("H5", watch(poll, [seen("1001", slot)]), idle) ?? "", /1001 waited only for a slot, a slot was free, and the tick did not start it/, "no limit holds");
+  });
+
   test("P1: GitHub's clock never runs back between two machines' writes, and a label a poll missed is still found", async () => {
     // laptop-b's clock is behind laptop-a's by what laptop-a's own requests took.
     const site = new GithubSite(1, Date.parse(AT));

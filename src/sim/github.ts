@@ -211,8 +211,11 @@ export class SimGithub {
     this.reachRecords();
   }
 
+  /** Refused, with the time that is left in whole seconds: a machine that restarted meanwhile asks again, and waits as long as it is told. */
   private limited(): FetchResponse {
-    const headers: Record<string, string> = { "retry-after": String(LIMIT_S) };
+    const left = Math.ceil((this.limitedUntil - this.ctx.ms()) / 1000);
+    this.limitedUntil = this.ctx.ms() + left * 1000;
+    const headers: Record<string, string> = { "retry-after": String(left) };
     const body = { message: "You have exceeded a secondary rate limit." };
     return { status: 403, headers: { get: (name: string) => headers[name.toLowerCase()] ?? null }, json: async () => body, text: async () => JSON.stringify(body) };
   }
