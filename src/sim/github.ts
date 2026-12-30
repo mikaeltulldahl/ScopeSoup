@@ -13,6 +13,7 @@ import type { FakeIssues, FakeState } from "../hosts/github/fakeIssues.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { RestComment, RestIssue } from "../hosts/github/rest.ts";
 import type { MemoryRecords } from "../hosts/memoryRecords.ts";
+import { logInRecords } from "../hosts/localLog.ts";
 import { foldRecord } from "../hosts/records.ts";
 import type { WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
@@ -150,6 +151,9 @@ export class SimGithub {
     return new Map([...this.site.soupClosed].filter(([, by]) => by.machine === this.ctx.machine).map(([id, by]) => [id, by.troubles]));
   }
 
+  /** Scope Soup's writes are off (#551): one it makes all the same is refused, as for a token that may only read, and noted in `touched`. */
+  private readOnly = false;
+
   constructor(ctx: GithubContext, site: GithubSite) {
     this.ctx = ctx;
     this.site = site;
@@ -173,13 +177,17 @@ export class SimGithub {
   }
 
   /** The adapter as a process has it: a new one remembers nothing of what the one before it read. */
-  host(): GitHubHost {
+  host(writesOff = false): GitHubHost {
+    this.readOnly = writesOff;
+    if (writesOff) return logInRecords(createGitHubHost({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: this.fetch, conventions: true, records: this.records, login: this.fake.login, now: this.ctx.ms }), this.records);
     return createGitHubHost({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: this.fetch, allowWrites: true, conventions: true, records: this.records, login: this.fake.login, now: this.ctx.ms });
   }
 
   /** Every issue as GitHub and the records have it, read by an adapter of its own over a network that works. */
   async read(): Promise<Map<string, WorkItem>> {
-    const host = createGitHubHost({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: this.fake.fetch, conventions: true, records: this.fake.records.machine("observer"), login: this.fake.login, now: this.ctx.ms });
+    const records = this.fake.records.machine("observer");
+    const plain = createGitHubHost({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: this.fake.fetch, conventions: true, records, login: this.fake.login, now: this.ctx.ms });
+    const host = this.readOnly ? logInRecords(plain, records) : plain;
     const out = new Map<string, WorkItem>();
     for (const id of [...this.fake.issues.keys()]) {
       const item = await host.work.getWork({ host: host.info.id, kind: "work", id });
@@ -203,7 +211,8 @@ export class SimGithub {
   }
 
   private reachRecords(): void {
-    this.records.online = !this.ctx.down() && this.recordsDown === 0;
+    // With writes off the records are this machine's own and never pushed.
+    this.records.online = this.readOnly || (!this.ctx.down() && this.recordsDown === 0);
   }
 
   /** Called at each step: whether the records' remote can be reached now. */
@@ -279,6 +288,10 @@ export class SimGithub {
       return answer;
     }
     this.watch(method, url);
+    if (this.readOnly) {
+      this.touched.push(`${method} ${url} with writes off`);
+      return { status: 403, headers: { get: () => null }, json: async () => ({ message: "Resource not accessible by personal access token" }), text: async () => "Resource not accessible by personal access token" };
+    }
     const answer = await this.write(url, init, this.ctx.machine);
     // Scope Soup's own close or reopen of an issue.
     const patched = method === "PATCH" ? /\/issues\/(\d+)$/.exec(url)?.[1] : undefined;

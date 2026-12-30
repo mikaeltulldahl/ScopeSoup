@@ -9,8 +9,9 @@ import type { BegunRestructuring } from "../model/restructure.ts";
 import { begunIn } from "../model/restructure.ts";
 import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
-import type { Cursor, Host, WorkPort, WritePort } from "../ports/host.ts";
+import type { Cursor, Host, LogLineInput, WorkPort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, WorkGone, WriteLater } from "../ports/host.ts";
+import { assumptionsOf } from "./metaBranch/map.ts";
 
 /** One line to write. The records add the machine, and the time when it has none. */
 export interface RecordWrite {
@@ -18,6 +19,10 @@ export interface RecordWrite {
   kind: string;
   by: { who: string; agent: boolean };
   fields?: Record<string, unknown>;
+  /** Fields worked out from the record as it is at the moment of the write, as `LogLineInput.fieldsFrom`. */
+  fieldsFrom?: LogLineInput["fieldsFrom"];
+  /** The line's time, when it is not the moment of the write (a line owed since then): one that is there already is not written again. */
+  at?: string;
 }
 
 /** The records as this machine has them at one moment. */
@@ -89,6 +94,8 @@ export interface ItemRecord {
    * comment is deleted later. The first line that names a comment stands.
    */
   answered: Map<string, KeptAnswer>;
+  /** The newest revision merged, as a `merged` line says: written where the host's comments cannot say it (writes off). */
+  merged?: NonNullable<WorkItem["merged"]>;
 }
 
 /** An answer as the record keeps it: as it was read from its comment. */
@@ -141,8 +148,13 @@ export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
       case "accepted":
       case "overturned": {
         const id = str(fields.decision);
+        // One that names a line of this log (`to`, writes off) and no comment's decision is read with the log.
+        if (!id) {
+          record.log.push(line);
+          break;
+        }
         // The first verdict stands.
-        if (!id || record.verdicts.has(id)) break;
+        if (record.verdicts.has(id)) break;
         const answer = str(fields.answer);
         const made = str(fields.item);
         record.verdicts.set(id, {
@@ -168,6 +180,15 @@ export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
         break;
       case "answered":
         if (line.by.agent) for (const each of Array.isArray(fields.answers) ? (fields.answers as unknown[]) : []) foldAnswer(record, each);
+        break;
+      case "merged":
+        if (str(fields.sha)) record.merged = { sha: str(fields.sha), target: str(fields.target) || "main", at: line.at };
+        record.log.push(line);
+        break;
+      case "revision":
+        // Work after the merge opens the change again.
+        if (record.merged && record.merged.sha !== str(fields.sha)) delete record.merged;
+        record.log.push(line);
         break;
       case "links":
         foldLinks(record, item.id, fields);
@@ -231,6 +252,13 @@ export function nameDuplicate(item: WorkItem, record: ItemRecord): void {
   const of = str(record.log.findLast((line) => line.kind === "duplicate" && str(line.fields.of))?.fields.of);
   if (of) item.duplicateOf = { host: item.ref.host, kind: "work", id: of };
 }
+
+/**
+ * The decisions the record itself holds (writes off, #551), with the verdicts given then. They stay a person's to accept or overturn once
+ * writes are on, when new ones are comments.
+ */
+export const loggedAssumptions = (item: Ref, record: ItemRecord): Assumption[] =>
+  assumptionsOf(record.log.map(({ at, by, kind, fields }) => ({ at, by, kind, data: fields })), { host: item.host, target: "", fallbackTime: "" });
 
 /** The decisions as their comments record them, each with its verdict once it has one. */
 export function settledAssumptions(assumptions: readonly Assumption[], record: ItemRecord): Assumption[] {

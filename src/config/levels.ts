@@ -50,11 +50,7 @@ function ownNeeds(level: Level, config: ProjectConfig, found: (command: string) 
       // Level 1 starts triages; the provider they run on names its program.
       const provider = providerFor(config, "triage");
       const program = provider.program(config);
-      return [
-        // A Jira host with writes off: Scope Soup can show the project and do nothing more.
-        ...(config.host?.kind === "jira" && !config.host.write ? [{ text: "writes on for the Jira host (host.write true)" }] : []),
-        ...(found(program) ? [] : [{ text: `${provider.label} (the program "${program}" was not found)` }]),
-      ];
+      return found(program) ? [] : [{ text: `${provider.label} (the program "${program}" was not found)` }];
     }
     case 4:
       return [

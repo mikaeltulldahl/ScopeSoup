@@ -18,6 +18,7 @@
 // A GitHub or Jira Item is read from its record on the meta branch and the comments with its waiting triage rewrite (`hostRecord`), and
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
+import { isIssue, withLogLines } from "../hosts/localLog.ts";
 import { restructuringNow } from "../core/restructure.ts";
 import { parseFinding } from "../core/rounds.ts";
 import { personScope, triageScope } from "../core/scope.ts";
@@ -36,6 +37,8 @@ import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
+/** In place of the lines read: the issue was closed when it was last looked at. */
+const WAS_CLOSED = -1;
 
 const STEPS: readonly string[] = ["triage", "implement", "review"];
 const PARKED_AS: readonly string[] = ["queued", "handed-over", "needs-decision", "needs-review", "not-ready", "escalated"];
@@ -45,8 +48,10 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 
 /** The job the item's log describes, or null when the item may start as new. Pure. */
 export function jobFromLog(item: WorkItem): Job | null {
-  const log = (item.log ?? []).filter(isScopeSoup);
-  if (log.length === 0 || item.state === "done" || item.state === "abandoned") return null;
+  // An issue with writes off stays open after its change merged (#551). One a person reopened since is new work.
+  const reopened = item.merged?.reopened;
+  const log = (item.log ?? []).filter((line) => isScopeSoup(line) && (reopened === undefined || Date.parse(line.at) > Date.parse(reopened)));
+  if (log.length === 0 || item.state === "done" || item.state === "abandoned" || (item.merged && !reopened)) return null;
   const { job, of, sessions, approved } = fromLines(item, log, log[0]!.at);
 
   // 1. Waits for the answer.
@@ -220,6 +225,32 @@ function fromSet(job: Job, question: OpenQuestion): string {
 }
 
 /**
+ * A GitHub or Jira Item, read with writes on, whose record still asks a person something from when they were off (#551): the Item with its
+ * record as its log, as it was read then. Undefined once the question is a comment there, something newer was asked or answered on the host, or the
+ * work went on or started again since. With writes on no question is written in the record. Pure.
+ */
+export function leftInLog(item: WorkItem): WorkItem | undefined {
+  const log = item.hostRecord?.log ?? [];
+  if (item.log || item.state === "done" || item.state === "abandoned" || !log.some((line) => line.kind === "question")) return undefined;
+  const { openQuestions, ...rest } = item;
+  const read = withLogLines(rest, log);
+  const asked = (read.openQuestions ?? []).filter(isScopeSoup).at(-1);
+  if (!asked) return undefined;
+  const since = (at: string | undefined): boolean => at !== undefined && Date.parse(at) >= Date.parse(asked.at);
+  const onHost = [
+    ...(openQuestions ?? []).map((question) => ({ question: question.question, at: question.at })),
+    ...(item.answers ?? []).map((answer) => ({ question: answer.question, at: answer.askedAt ?? answer.at })),
+    ...(item.hostRecord?.rewrite ? [{ question: undefined, at: item.hostRecord.rewrite.at }] : []),
+  ];
+  // The same words count whatever the clocks say: the host's may be behind this machine's.
+  if (onHost.some((each) => since(each.at) || each.question?.trim() === asked.question.trim())) return undefined;
+  const after = log.slice(log.findLastIndex((line) => line.kind === "question" && line.fields.question === asked.question) + 1);
+  // The session that asked writes its line after its question, and names no next step.
+  const [own, ...more] = after.filter((line) => line.kind === "session" && line.fields.wrapUp !== true);
+  return more.length > 0 || own?.fields.next !== undefined || after.some(resetsWork) ? undefined : read;
+}
+
+/**
  * The job a GitHub or Jira Item's record and comments describe, or null when the Item may start as new. Pure. A triage rewrite
  * that waits, and that the work did not go past (`wentPast`), comes back with its round, questions and rewrite comment: `original` is the body when its sha256 is the rewrite's
  * `bodySha`, else the current body, and the parked state's reason says so. Open question comments come back as the parked state that names them,
@@ -227,6 +258,9 @@ function fromSet(job: Job, question: OpenQuestion): string {
  */
 export function jobFromHost(item: WorkItem): Job | null {
   if (item.state === "done" || item.state === "abandoned") return null;
+  const left = leftInLog(item);
+  // The log names a rewrite's round and not its text: with the job gone there is nothing to accept, and its triage runs again.
+  if (left && left.log?.findLast((line) => line.kind === "question" && isScopeSoup(line))?.fields.rewrite === undefined) return jobFromLog(left);
   const record = item.hostRecord;
   const log = (record?.log ?? []).filter(isScopeSoup);
   const inRewrite = new Set(record?.rewriteQuestions ?? []);
@@ -557,6 +591,18 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     const key = refKey(item.ref);
     const read = known[key];
     if (read === undefined && heldElsewhere(item)) continue;
+    // An issue whose log is its record (writes off, #551): a close on the host writes no line, so the questions open then are open again
+    // when a person reopens it, and wait again.
+    if (isIssue(item) && item.log && (item.state === "done" || item.state === "abandoned")) {
+      known[key] = WAS_CLOSED;
+      continue;
+    }
+    if (read === WAS_CLOSED) {
+      if (heldElsewhere(item)) continue;
+      known[key] = othersLines(claimant, item) + personScopes(item);
+      if (item.needsDecision || leftInLog(item)) fresh.push(item);
+      continue;
+    }
     // A person's size counts too: set after the log was read, it may take an answered question about a split past triage (#485).
     const lines = othersLines(claimant, item) + personScopes(item);
     // With a job here the tick itself looks at what other machines wrote (`outOfDate`). On GitHub or Jira, an open issue whose question

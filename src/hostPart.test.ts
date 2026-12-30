@@ -32,6 +32,7 @@ test("config:host --look: counts the open issues with the token from the environ
   assert.equal(seen.code, 0);
   assert.match(seen.lines.join("\n"), new RegExp(`signs in to ${FAKE_SITE} as ${CLOUD_ROBIN.displayName}`));
   assert.match(seen.lines.join("\n"), /"write": false/);
+  assert.match(seen.lines.join("\n"), /With writes off the project must be in singleplayer: put "multiplayer": false/);
   const none = jira();
   const missing = await jiraHostPart(answers, { env: {}, fetchImpl: none.fetch }, true);
   assert.equal(missing.code, 3);

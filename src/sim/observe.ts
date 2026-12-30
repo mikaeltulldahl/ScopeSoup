@@ -25,6 +25,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { clearWithoutTriage } from "../core/statedSize.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import type { Action, Ledger, PageJson, SimWorld } from "./world.ts";
+import { readLinks } from "../store/links.ts";
 import type { Posted, SimGithub } from "./github.ts";
 import { labelsOf } from "./github.ts";
 import { keepsOf, parkedOf, sessionIdOf } from "../orchestrator/jobs.ts";
@@ -251,11 +252,14 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // What the same-files wait compares: a person's paths, when they set some, else the triage's (#369).
   const usedOf = (job: Job): string[] => pathsInUse(items.find((item) => refKey(item.ref) === refKey(job.item)), job);
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
-  // The Items a person linked an Item to with `conflictsWith` (#368), from either side: its header, and the headers that name it.
-  const conflictsOf = (key: string): string[] => [...new Set(items.flatMap((item) => (item.links ?? []).filter((l) => l.type === "conflictsWith").flatMap((l) => {
+  // The Items a person linked an Item to with `conflictsWith` (#368), from either side: its header, and the headers that name it; with
+  // writes off, the links are in this machine's store.
+  const storedConflicts = readLinks(world.store).filter((link) => link.kept === "scopesoup" && link.type === "conflictsWith").map((link) => [link.from, link.to] as const);
+  const idOf = (key: string): string => key.split(":").pop()!;
+  const conflictsOf = (key: string): string[] => [...new Set([...storedConflicts.flatMap(([from, to]) => (from === key ? [idOf(to)] : to === key ? [idOf(from)] : [])), ...items.flatMap((item) => (item.links ?? []).filter((l) => l.type === "conflictsWith").flatMap((l) => {
     if (refKey(item.ref) === key) return [l.item.id];
     return refKey(l.item) === key ? [item.ref.id] : [];
-  })))];
+  }))])];
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: usedOf(job), conflicts: conflictsOf(refKey(job.item)) }));
   // Items another machine's agent holds (#296), as their logs tell: the paths of the newest finished triage line (a person's over them), and their links. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.

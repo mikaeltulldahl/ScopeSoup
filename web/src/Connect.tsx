@@ -184,7 +184,7 @@ export function ConnectDialog({ kind, from, join = false, host, onClose, onConne
         {!join && !back && (
           <label class="resource-check">
             <input type="checkbox" checked={fields.write} disabled={busy} onChange={(event) => set({ write: (event.target as HTMLInputElement).checked })} />
-            {" "}Let Scope Soup write {kind === "github" ? "issues, labels and comments" : "issues, comments, labels and properties"} (off: it only reads, at level 0)
+            {" "}Let Scope Soup write {kind === "github" ? "issues, labels and comments" : "issues, comments, labels and properties"} (off: only in singleplayer; it writes nothing there, and its log stays on this machine)
           </label>
         )}
         {items && items.length > 0 && (

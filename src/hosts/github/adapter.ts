@@ -9,7 +9,7 @@ import { COMMENT_LIMIT, NotPermitted, NotScopeSoups, PartlyAssigned, TooLarge, W
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { Records } from "../records.ts";
-import { besideHost, checkVerdicts, recordWrites, withRecords, writeVerdicts } from "../records.ts";
+import { besideHost, checkVerdicts, loggedAssumptions, recordIn, recordWrites, withRecords, writeVerdicts } from "../records.ts";
 import type { ThreadRead } from "../threadWrites.ts";
 import { threadWrites } from "../threadWrites.ts";
 import { pushRights } from "./pushRights.ts";
@@ -652,7 +652,8 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     /** The verdicts of one Send go into the record in one commit; then the label goes once no decision is open. */
     async settleAssumptions(subject, settles) {
       const { assumptions } = (await threadOf(subject)).thread;
-      const record = await writeVerdicts(records!, subject, assumptions, settles);
+      const logged = loggedAssumptions(subject, recordIn(await records!.read("none"), subject));
+      const record = await writeVerdicts(records!, subject, [...assumptions, ...logged], settles);
       if (assumptions.some((each) => !record.verdicts.has(each.id))) return;
       const label = hasLabel(labelNames((await reread(subject)).labels), ASSUMPTION_LABEL);
       if (!label) return;

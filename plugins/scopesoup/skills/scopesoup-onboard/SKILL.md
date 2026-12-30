@@ -67,7 +67,7 @@ The backlog question has two parts, asked together in one message (decided): whe
 Offer "GitHub Issues" in (b) only when the remote is on GitHub. One question, three choices; "Jira" asks its details after (3d). What each answer to (b) means, in plain words, for the person:
 
 - **Items**: the backlog lives in the project's own repository, on a ref of its own (`refs/scopesoup/meta`, next to the shared settings) that git fetches and pushes like a branch. Everyone who uses Scope Soup on the project shares it; it needs no token and no website, and it reads as plain files without Scope Soup. The board is where you read and change it. Config: `"host": { "kind": "metaBranch", "write": true }` in the shared settings, and this machine's `"meta": { "authorName": "...", "authorEmail": "...", "prefix": "A" }` in the private file, with `authorName` and `authorEmail` from `git config user.name` and `user.email` in the project clone, shown in the summary. Question 3 (the prefix) follows.
-- **GitHub Issues**: the issues on GitHub stay the backlog, and Scope Soup reads them live (`docs/github-mapping.md`: GitHub is the source of truth). Nothing moves. It needs a token in the `SCOPESOUP_GITHUB_TOKEN` environment variable, never in the file. Config (shared settings): `"host": { "kind": "github", "repo": "owner/name", "write": false }`, with `owner/name` read from the remote's URL. No question 3.
+- **GitHub Issues**: the issues on GitHub stay the backlog, and Scope Soup reads them live (`docs/github-mapping.md`: GitHub is the source of truth). Nothing moves. It needs a token in the `SCOPESOUP_GITHUB_TOKEN` environment variable, never in the file. Config (shared settings): `"host": { "kind": "github", "repo": "owner/name", "write": true }`, with `owner/name` read from the remote's URL. `"write": false` leaves GitHub untouched and keeps Scope Soup's log on this machine; only in singleplayer (step 3c), and refused in multiplayer. No question 3.
 - **Jira**: the Jira project is the backlog, read live; step 3d. It needs a token in `SCOPESOUP_JIRA_TOKEN`, never in a file. No question 3.
 
 What the two answers lead to:
@@ -93,7 +93,7 @@ Ask in one message what the host needs: the site (`https://...`, https only), th
 pnpm --silent --dir "SCOPESOUP" config:host jira --site <site> --project <KEY> [--deployment datacenter] [--email <email>] [--filter "<JQL>"] [--component <name>]... [--read-only] --look
 ```
 
-It uses Settings' "Connect to Jira" checks and prints the `host` for the shared settings and `jira.email` for this machine's private file; copy both as printed. Exit 1: show the problems and ask again. Exit 3: the host is valid but could not be read; it names what is missing (usually `SCOPESOUP_JIRA_TOKEN` not set in this session): say so in the summary, the person sets it before starting Scope Soup. Exit 0: show how many open issues would be the Items.
+It uses Settings' "Connect to Jira" checks and prints the `host` for the shared settings and `jira.email` for this machine's private file; copy both as printed. `--read-only` (nothing is written to Jira) goes only with singleplayer (step 3c). Exit 1: show the problems and ask again. Exit 3: the host is valid but could not be read; it names what is missing (usually `SCOPESOUP_JIRA_TOKEN` not set in this session): say so in the summary, the person sets it before starting Scope Soup. Exit 0: show how many open issues would be the Items.
 
 ### 3b. Today GitHub Issues, from now on Items: the import
 

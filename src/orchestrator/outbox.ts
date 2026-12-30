@@ -5,6 +5,7 @@
 // the owed lines folded in (`withOutbox`), so a line counts as soon as it is owed; the other machines read it once it is written. The
 // tick writes what is owed first (`flushOutbox`), before it reads its Items; a line is written behind the lines its Item owed before it.
 
+import { isIssue, withLogLines } from "../hosts/localLog.ts";
 import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { hasConflict, itemFacts } from "../hosts/metaBranch/map.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
@@ -192,11 +193,9 @@ export function withOutbox(items: WorkItem[], outbox: Outbox, jobs: Readonly<Job
 
 function folded(item: WorkItem, owed: readonly OwedLine[], writer: string): WorkItem {
   const by = { who: SCOPESOUP.who, agent: true, machine: writer.slice(writer.indexOf("@") + 1) };
-  const lines = [
-    ...(item.log ?? []).map((line) => ({ at: line.at, by: line.by, kind: line.kind, ...line.fields })),
-    ...owed.map((line) => ({ at: line.since, by, kind: line.kind, ...line.fields })),
-  ];
-  const picture = foldLog(parseLog(lines.map((line) => JSON.stringify(line)).join("\n")));
+  const lines = [...(item.log ?? []), ...owed.map((line) => ({ at: line.since, by, kind: line.kind, fields: line.fields }))];
+  if (isIssue(item)) return withLogLines(item, lines);
+  const picture = foldLog(parseLog(lines.map((line) => JSON.stringify({ at: line.at, by: line.by, kind: line.kind, ...line.fields })).join("\n")));
   // The item as its header gives it, then the log's facts again over it. A conflict's wait is the header's, not the log's.
   const { log: _log, history: _history, openQuestions: _open, assumptions: _assumptions, holder: _holder, needsDecision: _needs, headerBlockedBy, ...header } = item;
   return itemFacts({ ...header, blockedBy: headerBlockedBy ?? item.blockedBy, ...(hasConflict(item) ? { needsDecision: true } : {}) }, picture);

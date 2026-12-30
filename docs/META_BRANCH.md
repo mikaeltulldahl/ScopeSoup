@@ -4,7 +4,7 @@ The format of the data machines share, and how it is written. It is fixed: machi
 
 ## Items on a meta branch
 
-For a project whose items live in its own repository, the host is `src/hosts/metaBranch`. It reads one ref, `refs/scopesoup/meta` (a fixed name; the shared settings are on it too), straight from the object store with `git rev-parse`, `git ls-tree` and `git cat-file --batch`. It never checks the branch out, and fetches and writes only when writes are switched on ("Writing to the meta branch"). A repository without the ref is an empty project. The cursor of a listing is the meta commit plus the ids it returned, so a listing on an unchanged ref is free.
+For a project whose items live in its own repository, the host is `src/hosts/metaBranch`. It reads one ref, `refs/scopesoup/meta` (a fixed name; the shared settings are on it too), straight from the object store with `git rev-parse`, `git ls-tree` and `git cat-file --batch`. It never checks the branch out, and fetches, and writes more than its log lines, only when writes are switched on ("Writing to the meta branch"). A repository without the ref is an empty project. The cursor of a listing is the meta commit plus the ids it returned, so a listing on an unchanged ref is free.
 
 ```
 format                  the meta branch's format: a whole number and a line end
@@ -24,7 +24,7 @@ Anything else under `items/`, and any `item.md` or `log.jsonl` that is not a reg
 - Lines that could not be pushed wait in the clone and go with a later push. A claim that could not be pushed is not won, and a verdict that could not be is refused; both are taken back in the record, so they count nowhere when they are pushed later.
 - `scopesoup item list` and `show` fetch the meta branch and push nothing (`fetchOnly`).
 - A GitHub or Jira host that may be written is not made without records (`createHosts`).
-- Singleplayer keeps the records on this machine's meta ref.
+- Singleplayer keeps the records on this machine's meta ref. With writes to GitHub or Jira off, nothing is a comment there, so the record holds every line an Item's log would (`question`, `answer`, `assumption`, `blocked`, `merged` too) and is read as the Item's log.
 
 **The shared settings** (`src/hosts/metaBranch/settings.ts`, `src/config/metaSettings.ts`). Every project has the meta ref on every host; a GitHub or Jira project has it for the settings, its drafts and Scope Soup's records of its issues. `settings/settings.json` holds the keys of [`RUNNING.md`](RUNNING.md), "The project's configuration". `settings/log.jsonl` is append-only like an item's log; its lines have the kind `settings` and `changes`, a list of `{ key, from?, to? }` (the dotted path of each changed value). A save is one commit by the writer, with the person who saved as author and as the line's `by`, and the two files as the only changed paths.
 
@@ -108,7 +108,7 @@ There is a change when there is a `revision` line: it has the item's id, the bra
 
 ## Writing to the meta branch
 
-With writes switched on (`SCOPESOUP_META_WRITE=1`), `src/hosts/metaBranch/writer.ts` creates items, edits `item.md` and appends log lines, through the write port (`createWork`, `editWork`, `appendLog`). Each returns the item (whose id may have moved, see below), whether it is shared, pending or local only, and whether the item is in conflict. Without writes the host changes nothing in the repository, not even by a fetch.
+With writes switched on (`SCOPESOUP_META_WRITE=1`), `src/hosts/metaBranch/writer.ts` creates items, edits `item.md` and appends log lines, through the write port (`createWork`, `editWork`, `appendLog`). Each returns the item (whose id may have moved, see below), whether it is shared, pending or local only, and whether the item is in conflict. With writes off, Scope Soup in singleplayer only appends log lines, on this machine's ref (`src/hosts/localLog.ts`, #551); otherwise the host then changes nothing in the repository, not even by a fetch.
 
 **One write, one commit.** The writer builds the new files with `git hash-object`, the changed directories with `git mktree --batch`, the commit with `git commit-tree`, and moves the ref with `git update-ref <ref> <new> <old>`. No checkout, no working directory, no index. When another writer on the machine moved the ref first, the write is planned again from the new value. The ref is never moved while a working copy has it checked out.
 

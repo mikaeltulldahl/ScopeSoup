@@ -3,7 +3,7 @@
 
 import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
-import { GITHUB_RULES } from "./githubRules.ts";
+import { GITHUB_RULES, WRITES_OFF_RULES } from "./githubRules.ts";
 import type { Observation } from "./observe.ts";
 import { observe } from "./observe.ts";
 import type { Rng } from "./random.ts";
@@ -221,7 +221,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
     case "people":
       return drawOnGithub(rnd, items, asking);
     case "network":
-      return rnd.chance(0.1) ? { kind: "records-down", steps: 1 + rnd.int(3) } : { kind: "network", how: rnd.pick(["unsent", "lost", "lost", "lost-502", "busy", "limit", "behind", "behind", "behind"] as const)!, after: rnd.int(12) };
+      return rnd.chance(0.1) && !world.writesOff ? { kind: "records-down", steps: 1 + rnd.int(3) } : { kind: "network", how: rnd.pick(["unsent", "lost", "lost", "lost-502", "busy", "limit", "behind", "behind", "behind"] as const)!, after: rnd.int(12) };
     case "restart":
       return { kind: "restart" };
     case "lose":
@@ -272,6 +272,8 @@ export function fairRound(world: SimWorld, round: number): Action[] {
     }
     // Backlog and To do (#221): under Fair a person pulls every Item into To do, again where GitHub still refuses requests at first.
     if (round === 0 || (world.github && item.backlog)) out.push({ kind: "lane", item: id, to: "todo" });
+    // With writes off a person closes the issue of a change that merged (#551).
+    if (world.writesOff && world.github && item.merged && !item.merged.reopened) out.push({ kind: "on-github", item: id, act: "close", v: round });
     if (world.liveFor(id)) out.push({ kind: "end", item: id, v: round * 31 + numberOf(id) });
     if (parkedOf(job)?.as === "handed-over") out.push({ kind: "person-merge", item: id });
     // An answer given already waits in the log while the work is pushed (#271): the person does not answer it again.
@@ -290,7 +292,7 @@ export interface Played {
 }
 
 /** The rules of the world the options make. */
-export const rulesFor = (options: Pick<RunOptions, "on">): Rule[] => (options.on === "github" ? GITHUB_RULES : RULES);
+export const rulesFor = (options: Pick<RunOptions, "on" | "writesOff">): Rule[] => (options.writesOff ? WRITES_OFF_RULES[options.on ?? "metaBranch"] : options.on === "github" ? GITHUB_RULES : RULES);
 
 /**
  * Plays a run. With `given`, the actions are replayed as they are (the fair tail included), and an action whose target is
@@ -322,7 +324,7 @@ export async function play(seed: number, options: RunOptions, given?: Action[], 
       }
       if (!message) continue;
       failures.push({ rule: rule.id, step: o.step, message });
-      reports.set(rule.id, report(seed, o, rule.id, message, recent, options.long === true, options.on === "github" ? "github" : "lifecycle"));
+      reports.set(rule.id, report(seed, o, rule.id, message, recent, options.long === true, options.writesOff ? "writesOff" : options.on === "github" ? "github" : "lifecycle"));
     }
   };
   const run = async (action: Action): Promise<void> => {
@@ -428,10 +430,10 @@ export async function shrinkList<T>(steps: readonly T[], failsStill: (candidate:
 
 /** The shrunk steps as a test to paste into `src/sim/rules.test.ts`. */
 export function pasteable(result: RunResult, rule: string, actions: Action[]): string {
-  const { items, level, slots, steps, profile, ageing, restructures, on, personReviews, reviewers } = result.options;
+  const { items, level, slots, steps, profile, ageing, restructures, on, personReviews, reviewers, writesOff } = result.options;
   return [
     `test("${rule}: seed ${result.seed}, shrunk", async () => {`,
-    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}), ...(personReviews ? { personReviews } : {}), ...(reviewers ? { reviewers } : {}) })}, [`,
+    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}), ...(writesOff ? { writesOff } : {}), ...(personReviews ? { personReviews } : {}), ...(reviewers ? { reviewers } : {}) })}, [`,
     ...actions.map((a) => `    ${JSON.stringify(a)},`),
     "  ]);",
     "});",

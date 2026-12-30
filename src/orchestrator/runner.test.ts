@@ -138,7 +138,7 @@ test("a session gets the token its item commands need on the project's host, and
     const session = await w.runner.finished((await w.runner.start(request())).ref.id);
     return fakeEvents(session).find((event) => event.subtype === "fake")?.scopesoupEnv;
   };
-  assert.deepEqual(await given({ kind: "metaBranch" }), ["SCOPESOUP_CONFIG"]);
+  assert.deepEqual(await given({ kind: "metaBranch", write: true }), ["SCOPESOUP_CONFIG"]);
   assert.deepEqual(await given({ kind: "github", repo: "acme/widgets", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_GITHUB_TOKEN"]);
   assert.deepEqual(await given({ kind: "jira", site: "https://jira.example.test", project: "DEMO", deployment: "datacenter", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_JIRA_TOKEN"]);
 });

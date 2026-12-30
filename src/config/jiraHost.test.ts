@@ -11,9 +11,10 @@ import { fileSettings, validateFiles } from "./shared.ts";
 import { validateConfig } from "./validate.ts";
 
 const BASE = resolve("/srv/scopesoup");
-const base = { project: "p", machineName: "laptop-a", repoPath: "/srv/clone" };
+/** Writes are off in most of these, which needs singleplayer (#551). */
+const base = { project: "p", machineName: "laptop-a", repoPath: "/srv/clone", multiplayer: false };
 /** This machine's own file: the project is a shared setting. */
-const own = { machineName: "laptop-a", repoPath: "/srv/clone" };
+const own = { machineName: "laptop-a", repoPath: "/srv/clone", multiplayer: false };
 const cloud = { kind: "jira", site: "https://example.atlassian.net/", project: "DEMO", deployment: "cloud", email: "robin@example.test" };
 const dc = { kind: "jira", site: "https://jira.example.test/jira", project: "DEMO", deployment: "datacenter" };
 
@@ -51,8 +52,7 @@ test("a Jira host with writes on takes the write settings, and any level", () =>
   assert.equal(choices[2]?.pickable, true);
 });
 
-test("a Jira host is refused above level 0 with writes off, or with a bad site, key, deployment or map; a Cloud host may lack the email", () => {
-  assert.match(bad({ ...base, level: 1, host: dc }), /level is 1, but the Jira host has writes off.*Set host.write to true, or level to 0/);
+test("a Jira host is refused with a bad site, key, deployment or map; a Cloud host may lack the email", () => {
   assert.match(bad({ ...base, host: { ...dc, site: "jira.example.test" } }), /host.site .* must be an https address/);
   assert.match(bad({ ...base, host: { ...dc, site: "http://jira.example.test" } }), /must be an https address: over http the Jira token would travel unencrypted/);
   assert.match(bad({ ...base, host: { ...dc, site: undefined } }), /host.site must be the Jira site's address/);
@@ -100,12 +100,9 @@ test("config:check accepts a Jira host and says it is read-only", () => {
   }
 });
 
-test("the level picker offers only level 0 for a Jira host with writes off", () => {
-  const config = good({ ...base, host: dc });
-  const choices = levelChoices(config, () => true);
-  assert.equal(choices[0]?.pickable, true);
-  assert.equal(choices[1]?.pickable, false);
-  assert.match(choices[1]?.blocked ?? "", /writes on for the Jira host/);
+test("the level picker offers level 1 for a Jira host with writes off, as for GitHub: its log is kept on this machine", () => {
+  const choices = levelChoices(good({ ...base, host: dc }), () => true);
+  assert.deepEqual([choices[1]?.pickable, choices[1]?.blocked], [true, null]);
 });
 
 test("the Jira host is created from the file with SCOPESOUP_JIRA_TOKEN, and refused without it", () => {

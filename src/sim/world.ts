@@ -32,6 +32,7 @@ import { syncHost } from "../sync/syncHost.ts";
 import type { Host, NewWork, WriteOutcome, WritePort } from "../ports/host.ts";
 import { FakeGit, PATHS } from "./git.ts";
 import type { StashEntry } from "./git.ts";
+import { logLinesOnly, readOtherwise } from "../hosts/localLog.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import { serializeItem } from "../hosts/metaBranch/serialize.ts";
 import type { RestructureOp } from "../model/restructure.ts";
@@ -173,6 +174,8 @@ export interface WorldOptions {
   personReviews?: true;
   /** Two review roles (`review.roles`, #463), run serial or parallel. */
   reviewers?: RoleMode;
+  /** Writes to the host are off (#551): Scope Soup only adds lines to the Items' logs, on this machine. One machine only. */
+  writesOff?: true;
   /**
    * The implementor mostly leaves its change unmerged; the person raises the level to 4 while such a change waits on its failed hand-over,
    * answers it or picks a move for it, and lowers the level again later (#591). A profile of its own, as `meanwhile`.
@@ -390,6 +393,10 @@ export class SimWorld {
   /** A read-back was lost: the server's next poll reads it, so a minute or more on the clock syncs first. */
   private readBackOwed = false;
   private actions: ReturnType<typeof createHostActions>;
+  /** Writes to the host are off (#551). */
+  writesOff: boolean;
+  /** The meta branch as the people who file Items write it, whatever Scope Soup may write. */
+  private readonly filer: Host;
   /** The GitHub the Items are on (`on: "github"`). The meta branch remote then holds nothing, and only says whether the network is there. */
   readonly github: SimGithub | null;
   /** The poll loop over GitHub, as the server runs it. */
@@ -432,7 +439,9 @@ export class SimWorld {
     this.github = options.on === "github" ? new SimGithub({
       ms: () => this.ms, skew: machine?.skew ?? 0, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
     }, machine?.site ?? new GithubSite(options.items, T0)) : null;
-    this.host = this.github?.host() ?? metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    this.writesOff = options.writesOff === true;
+    this.filer = metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    this.host = this.github?.host(this.writesOff) ?? (this.writesOff ? logLinesOnly(this.filer) : this.filer);
     if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
     // Agents' drafts (#339) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
     this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
@@ -452,7 +461,7 @@ export class SimWorld {
    */
   async init(items: number): Promise<void> {
     for (let i = 0; !this.github && i < items; i++) {
-      await this.host.write!.createWork!({ title: `Item ${i + 1}`, body: `Do thing ${i + 1}.`, lane: "todo", log: [{ kind: "created", by: { who: PERSON, agent: false } }] });
+      await this.filer.write!.createWork!({ title: `Item ${i + 1}`, body: `Do thing ${i + 1}.`, lane: "todo", log: [{ kind: "created", by: { who: PERSON, agent: false } }] });
     }
     await this.sync();
   }
@@ -466,13 +475,13 @@ export class SimWorld {
   }
 
   private makeActions(): ReturnType<typeof createHostActions> {
-    if (this.github) this.polls = createSync({ store: this.store, hosts: [this.host], intervalMs: 30_000, now: () => new Date(this.ms), setTimer: () => () => undefined, fullEvery: FULL_EVERY });
+    if (this.github) this.polls = createSync({ store: this.store, hosts: [this.host], intervalMs: 30_000, now: () => new Date(this.ms), setTimer: () => () => undefined, fullEvery: FULL_EVERY, fullFirst: readOtherwise(this.host, this.items()) ? [this.host.info.id] : [] });
     return createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
   }
 
   /** A new process: the adapter and the poll loop remember nothing. */
   private connectAgain(): void {
-    if (this.github) this.host = this.github.host();
+    if (this.github) this.host = this.github.host(this.writesOff);
     this.actions = this.makeActions();
   }
 
@@ -580,7 +589,19 @@ export class SimWorld {
     });
   }
 
+  /** As `main.ts` gives the server a host whose writes are off: a port for log lines, and nothing that edits an Item. */
+  private logOnlyServer(): ScopeSoupServer {
+    return createServer({
+      store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
+      logs: { host: this.host.info.id, write: this.host.write! },
+      planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
+      syncNow: () => this.sync(),
+      onRefresh: () => void (this.refreshing ??= this.sync()),
+    });
+  }
+
   private makeServer(): ScopeSoupServer {
+    if (this.writesOff) return this.logOnlyServer();
     if (this.github) return this.githubServer();
     return createServer({
       store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
@@ -638,7 +659,7 @@ export class SimWorld {
     if (this.unshared.length > 0) {
       const { cut, watched } = this.remote;
       Object.assign(this.remote, { cut: null, watched: null });
-      for (const input of this.unshared.splice(0)) await this.host.write!.createWork!(input);
+      for (const input of this.unshared.splice(0)) await this.filer.write!.createWork!(input);
       Object.assign(this.remote, { cut, watched });
     }
     await syncHost(this.store, this.host, { pipelines: [], recentLimit: 0, batchLimit: 0, full: true }, () => this.now());
@@ -749,7 +770,7 @@ export class SimWorld {
         this.tickError = null;
         const seq = this.store.lastSeq();
         try {
-          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, ...(this.github ? {} : { drafts: { host: this.draftsHost.info.id, write: this.interrupted(this.draftsHost.write!), read: (ref: Ref) => this.draftsHost.work!.getWork(ref) } }) });
+          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, ...(this.github || this.writesOff ? {} : { drafts: { host: this.draftsHost.info.id, write: this.interrupted(this.draftsHost.write!), read: (ref: Ref) => this.draftsHost.work!.getWork(ref) } }) });
         } catch (error) {
           this.tickError = error instanceof Error ? error.message : String(error);
         }
@@ -897,6 +918,7 @@ export class SimWorld {
       case "draft":
         return this.onDraft(action.item, action.v, action.decide);
       case "lane": {
+        if (this.writesOff) return this.laneOnHost(action.item, action.to);
         // Backlog and To do (#221): a person pulls an Item into To do or puts it back, the lane edit the State menu sends (Backlog
         // drops work under way first, or is refused).
         const kept = keepsOf(this.jobs()[this.key(action.item)])?.is;
@@ -919,6 +941,7 @@ export class SimWorld {
       }
       case "new-item": {
         if (this.github) return this.newIssue(action.v);
+        if (this.writesOff) return this.fileOnHost(action.v);
         const got = await this.request("POST", "/api/items", { title: `New item ${action.v}`, body: `Do new thing ${action.v}.` });
         if (got.status === 200) {
           const ref = (got.json as { ref?: string }).ref;
@@ -977,7 +1000,8 @@ export class SimWorld {
         this.count("host-down");
         return;
       case "foreign-claim": {
-        if (!this.store.get(this.ref(action.item)) || this.remote.down > 0) return this.skip();
+        // Writes off is singleplayer: there is no other machine (#551).
+        if (this.writesOff || !this.store.get(this.ref(action.item)) || this.remote.down > 0) return this.skip();
         // Another machine's Scope Soup claims it on the shared remote. On GitHub that machine is a real one (`multi.ts`, #543).
         if (this.github) return this.skip();
         const other = metaHost({ remote: this.remote, machine: "laptop-b", idPrefix: "B", now: () => this.now() });
@@ -1085,6 +1109,33 @@ export class SimWorld {
     await this.github!.person(on ? "POST" : "DELETE", `/${id}/assignees`, { assignees: [had ?? MEMBER] });
     this.did(id, on ? "/api/item/claim" : "/api/item/release", { id });
     this.count(on ? "claim" : "release");
+  }
+
+  /** With writes off the board edits no Item, so people move and file them on the host itself (#551): a label on GitHub, else the Item's file. */
+  private async laneOnHost(id: string, to: "backlog" | "todo"): Promise<void> {
+    if (this.github) {
+      const issue = this.github.issue(id);
+      if (!issue || labelsOf(issue).includes(TODO) === (to === "todo")) return this.skip();
+      await this.github.person(to === "todo" ? "POST" : "DELETE", to === "todo" ? `/${id}/labels` : `/${id}/labels/${encodeURIComponent(TODO)}`, to === "todo" ? { labels: [TODO] } : undefined);
+      this.did(id, "/api/item/edit", { lane: to });
+    } else {
+      const item = this.store.get<WorkItem>(this.ref(id));
+      if (!item || this.remote.down > 0 || item.state !== "todo") return this.skip();
+      await this.filer.write!.editWork!(this.ref(id), { lane: to });
+      this.ledger.requests.push({ step: this.step, path: "/api/item/edit", body: { ref: this.key(id), lane: to }, status: 200, response: null, item: id, onGithub: true });
+      await this.sync();
+    }
+    this.count(`lane-${to}`);
+  }
+
+  private async fileOnHost(v: number): Promise<void> {
+    if (this.remote.down > 0) return this.skip();
+    const text = { title: `New item ${v}`, body: `Do new thing ${v}.` };
+    const { work } = await this.filer.write!.createWork!({ ...text, lane: "backlog", log: [{ kind: "created", by: { who: PERSON, agent: false } }] });
+    this.ledger.texts.set(refKey(work), text);
+    this.ledger.requests.push({ step: this.step, path: "/api/items", body: text, status: 200, response: { ref: refKey(work) }, onGithub: true });
+    await this.sync();
+    this.count("new-item");
   }
 
   private async newIssue(v: number): Promise<void> {
@@ -1236,6 +1287,12 @@ export class SimWorld {
     if (this.github) this.connectAgain();
     this.server = this.makeServer();
     pauseAtStartup(this.store, this.now());
+  }
+
+  /** A person turns writes to GitHub on (#551), which Scope Soup starts again for. */
+  async turnWritesOn(): Promise<void> {
+    this.writesOff = false;
+    await this.apply({ kind: "restart" });
   }
 
   /** The store is lost: a new one, read back from the host; the runner's processes are gone too. */
@@ -1728,8 +1785,8 @@ export class SimWorld {
     const got = await this.lagging(lag, () => this.request("POST", "/api/proposed-rewrite", { ref: key, at: proposal.at, action, ...(action === "edit" ? { text } : {}) }, id));
     if (got.status !== 200) return;
     this.count(`proposed-${action}`);
-    if (action === "accept") this.ledger.texts.set(key, { title: page.item.title, body: proposal.text.trim() });
-    if (action === "edit") this.ledger.texts.set(key, { title: page.item.title, body: text });
+    if (!this.writesOff && action === "accept") this.ledger.texts.set(key, { title: page.item.title, body: proposal.text.trim() });
+    if (!this.writesOff && action === "edit") this.ledger.texts.set(key, { title: page.item.title, body: text });
     if (!(got.json as { written?: boolean } | null)?.written) return;
     if (lag) this.count("read-back-lost");
     for (const as of before) this.count(`accept-over-${as}`);
@@ -1823,8 +1880,8 @@ export class SimWorld {
         const same = ask.rewrite.text.replace(/\s+/g, " ").trim() === (page.item.body ?? "").replace(/\s+/g, " ").trim();
         // A rewrite that proposes no text (only questions) writes none at Accept (#296, seed 264).
         const proposes = ask.rewrite.text.replace(/\s+/g, " ").trim() !== ask.rewrite.original.replace(/\s+/g, " ").trim();
-        if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: ask.rewrite.text.trim() });
-        if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
+        if (!this.writesOff && settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: ask.rewrite.text.trim() });
+        if (!this.writesOff && settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
         choices.forEach(({ text, given }) => given || this.ledger.answers.push({ step: this.step, item: key, text }));
         noteClose(Array.from(labels), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
       }
@@ -1898,7 +1955,7 @@ export class SimWorld {
       }
       if (got.status === 200) {
         this.count(`proposed-${action}`);
-        if (action === "accept") this.ledger.texts.set(key, { title: page.item.title, body: page.proposedRewrite.text.trim() });
+        if (!this.writesOff && action === "accept") this.ledger.texts.set(key, { title: page.item.title, body: page.proposedRewrite.text.trim() });
       }
       return;
     }

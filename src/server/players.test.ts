@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { ref, session, T0 } from "../core/testing.ts";
 import { type MetaSettings, metaSettings } from "../config/metaSettings.ts";
+import type { ProjectConfig } from "../config/types.ts";
+import { writesOffRefusal } from "../hostSetup.ts";
 import { git, isolateGitConfig } from "../orchestrator/fixtures/git-env.ts";
 import { openStore, type Store } from "../store/store.ts";
 import { createServer, type ScopeSoupServer } from "./server.ts";
@@ -42,16 +44,16 @@ after(async () => {
 });
 
 /** A clone that played alone, with its own settings, and its server. */
-async function solo(name: string, project: string) {
+async function solo(name: string, project: string, write = true, configRefusal?: (config: ProjectConfig) => string | null) {
   const repo = join(dir, name);
   git(dir, "clone", "-q", origin, repo);
   const file = join(dir, `${name}.config.json`);
   writeFileSync(file, JSON.stringify({ version: 4, machineName: name, repoPath: name, multiplayer: false, meta: { authorName: "Test Person", authorEmail: "test.person@example.invalid", prefix: "A" } }, null, 2) + "\n");
-  const saved = await settings.save({ repoPath: repo, remote: "origin", machine: name, by: "Ada", multiplayer: false, update: () => ({ project, host: { kind: "metaBranch", write: true } }) });
+  const saved = await settings.save({ repoPath: repo, remote: "origin", machine: name, by: "Ada", multiplayer: false, update: () => ({ project, host: { kind: "metaBranch", write } }) });
   assert.ok(saved.ok);
   const store = openStore(":memory:");
   stores.push(store);
-  const server = createServer({ store, now: () => new Date(T0), port: 0, configFile: file, programFound: () => true, sharedSettings: settings, machine: name });
+  const server = createServer({ store, now: () => new Date(T0), port: 0, configFile: file, programFound: () => true, sharedSettings: settings, machine: name, ...(configRefusal ? { configRefusal } : {}) });
   servers.push(server);
   const base = (await server.start()).url;
   const post = async (body: unknown) => {
@@ -119,4 +121,29 @@ test("Join theirs waits while an agent session runs, naming the machine", async 
   assert.equal(refused.status, 400);
   assert.match(refused.body.errors?.join(" ") ?? "", /Join theirs waits for every agent session to end\. Pause agents on: laptop-e, then try again\./);
   assert.equal(git(s.repo, "rev-parse", "refs/scopesoup/meta"), mine);
+});
+
+test("with writes off the switch to multiplayer is refused, says why, and changes nothing (#551)", async () => {
+  // The project the remote holds by now, so nothing else asks; and another, where "Make mine the project's" is refused too.
+  for (const [name, project, body] of [["laptop-f", "tidepool", {}], ["laptop-g", "harbour", { players: "mine" }]] as const) {
+    const s = await solo(name, project, false);
+    const file = readFileSync(s.file, "utf8");
+    const mine = git(s.repo, "rev-parse", "refs/scopesoup/meta");
+    const theirs = git(origin, "rev-parse", "refs/scopesoup/meta");
+    const refused = await s.post({ multiplayer: true, ...body });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.errors?.join(" ") ?? "", /Writes to the meta branch are off and the project is in multiplayer, which cannot go together.*turn writes on first/);
+    assert.deepEqual([readFileSync(s.file, "utf8"), git(s.repo, "rev-parse", "refs/scopesoup/meta"), git(origin, "rev-parse", "refs/scopesoup/meta")], [file, mine, theirs]);
+  }
+});
+
+test("a host the environment names, with writes off: the switch to multiplayer is refused, and the remote gets nothing (#551)", async () => {
+  const environment = (config: ProjectConfig): string | null => writesOffRefusal(config, { from: "environment", meta: { kind: "metaBranch", repoPath: "/srv/meta", write: false, remote: "origin", fetchSeconds: 60 } });
+  const s = await solo("laptop-h", "tidepool", true, environment);
+  const file = readFileSync(s.file, "utf8");
+  const theirs = git(origin, "for-each-ref");
+  const refused = await s.post({ multiplayer: true });
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.errors?.join(" ") ?? "", /Writes to the meta branch are off.*SCOPESOUP_META_WRITE=1 turns writes on/);
+  assert.deepEqual([readFileSync(s.file, "utf8"), git(origin, "for-each-ref")], [file, theirs]);
 });

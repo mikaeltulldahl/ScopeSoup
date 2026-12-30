@@ -55,7 +55,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { leftInLog, othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -478,6 +478,28 @@ export async function retryPost(ctx: Context, job: Job): Promise<void> {
   }
 }
 
+/** What a parked reason says of a rewrite or split too large for a comment. */
+const KEPT_HERE = "it stays on Scope Soup's board.";
+
+/**
+ * Whether a job on an issue host waits on what it asked in the Item's record while writes were off, and writes are on now (#551): people
+ * read the comments there, and no answer in a comment would reach it.
+ */
+export function askedInRecord(ctx: Context, job: Job, item: WorkItem): boolean {
+  const parked = parkedOf(job);
+  if (!parked || (parked.as !== "needs-decision" && parked.as !== "needs-review") || parked.questions || rewritePosted(job) || parked.reason.endsWith(KEPT_HERE)) return false;
+  return ctx.deps.actions.askQuestions !== undefined && leftInLog(item) !== undefined;
+}
+
+/** Asks it on the host, as it would be asked now; a post that fails is tried again or escalated as any other. */
+export async function postFromRecord(ctx: Context, job: Job): Promise<void> {
+  const parked = parkedOf(job)!;
+  await tellPeople(ctx, job, parked.as === "needs-review" ? "needs-review" : "needs-decision", parked.reason);
+  if (parkedOf(job)?.questions || rewritePosted(job)) {
+    ctx.commit("orchestrator.question_posted", `Scope Soup may write to ${job.item.host} now, so what it asked while it could not is posted there: ${clipText(parked.reason, 300)}`, refKey(job.item), { step: stepAt(job) });
+  }
+}
+
 /** A question's own part of its log line or its comment, without the fields it does not use. */
 const questionFields = (each: Decision): Pick<QuestionWrite, "question" | "options" | "recommendation" | "context" | "multiSelect"> => ({
   question: each.question, options: each.options,
@@ -591,7 +613,7 @@ async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision &
 
 /** A rewrite or split over the comment limit is not posted: the parked state's reason says so, and a person's list and log take it as before. */
 function keptLocal(ctx: Context, job: Job, what: "rewrite" | "split", limit: number = COMMENT_LIMIT): false {
-  const note = `The ${what} is over ${limit.toLocaleString("en-GB")} characters, too large for a comment on ${job.item.host}: it stays on Scope Soup's board.`;
+  const note = `The ${what} is over ${limit.toLocaleString("en-GB")} characters, too large for a comment on ${job.item.host}: ${KEPT_HERE}`;
   editParked(job, { ...parkedOf(job)!, reason: `${parkedOf(job)!.reason} ${note}` });
   ctx.commit("orchestrator.kept_local", note, refKey(job.item), { what });
   return false;

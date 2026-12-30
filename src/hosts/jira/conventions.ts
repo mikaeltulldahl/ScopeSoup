@@ -127,12 +127,13 @@ export function readJiraThread(subject: Ref, thread: readonly JiraThreadComment[
 
 /**
  * Sets the item's questions, answers, decisions, record and `needsDecision` from its thread and its record, as on GitHub. A live agent
- * claim holds an open (todo or doing) issue. A `merged` marker on an issue that is no longer done was reopened.
+ * claim holds an open (todo or doing) issue. A `merged` marker comes with the close, so an issue that has one and is no longer done was
+ * reopened; a `merged` line in the record alone (writes off, #551) closed nothing.
  */
 export function applyJiraThread(item: WorkItem, read: JiraRead, record: ItemRecord, bodyKnown: (sha: string) => boolean, now: number): WorkItem {
   const open = item.state === "todo" || item.state === "doing";
   applyThread(item, read.thread, record, open, now, bodyKnown);
-  if (item.merged && open) item.merged.reopened = item.updatedAt || new Date(now).toISOString();
+  if (item.merged && read.thread.merged && open) item.merged.reopened = item.updatedAt || new Date(now).toISOString();
   if (item.state === "abandoned") nameDuplicate(item, record);
   // In progress on Jira with no mark from the Scope Soup board: someone else's (or a hold's) work, left alone. The newest `marked` line decides.
   if (item.state === "doing" && !item.holder && record.log.findLast((line) => line.kind === "marked")?.fields.state !== "doing") item.startedOutside = true;

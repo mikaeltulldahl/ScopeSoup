@@ -94,7 +94,7 @@ export async function filterPreview(host: Extract<HostConfig, { kind: "jira" }>,
       ? "At level 0 they only show on the board: nothing reads or writes them on Jira."
       : host.write
         ? "Triage reads each of them and writes comments and labels on Jira."
-        : "Triage reads each of them; Scope Soup is read-only on Jira (host.write is false), so nothing is written there.");
+        : "Triage reads each of them; Scope Soup is read-only on Jira (host.write is false), so nothing is written there and its log stays on this machine.");
   }
   if (removed > 0) lines.push(`It removes ${issues(removed)} from the board: Scope Soup no longer reads, shows or touches them.`);
   if (lines.length === 0) lines.push("No open issue becomes an Item or stops being one.");

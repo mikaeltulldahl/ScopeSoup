@@ -1171,10 +1171,12 @@ export function createWriter(config: WriterConfig): Writer {
             const path = recordFile(write.item);
             if (!path) throw new RefusedWrite(`${write.item.host}:${write.item.kind}:${write.item.id} cannot have a record on the meta branch.`);
             const old = logs.get(path) ?? (await state.text(path)) ?? "";
-            const line = (again?: number): string => serializeLogLine({ at, by: { ...write.by, machine }, kind: write.kind, fields: { ...write.fields, ...(again ? { again } : {}) } });
+            const counted = write.fieldsFrom?.(loggedLines(parseLog(old).entries));
+            const line = (again?: number): string => serializeLogLine({ at: write.at ?? at, by: { ...write.by, machine }, kind: write.kind, fields: { ...write.fields, ...counted, ...(again ? { again } : {}) } });
             // The newest line of a kind counts, so one written before (a vote back to what it was, in one second) is a line of its own.
             const had = new Set(logLines(old));
             let text = line();
+            if (write.at !== undefined && had.has(text)) continue;
             for (let again = 1; had.has(text); again++) text = line(again);
             const next = appendLines(old, [text]);
             if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The record of ${write.item.id} would be over ${maxAppend} bytes; nothing more is written to it.`);

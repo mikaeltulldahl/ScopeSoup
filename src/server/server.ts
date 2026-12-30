@@ -13,7 +13,7 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { buildBoard } from "../core/board.ts";
 import { pastStepView, pastSteps, withPastSessions } from "../core/replay.ts";
-import { type HostConfig, mergeQueueCi, type ResourceConfig } from "../config/types.ts";
+import { type HostConfig, mergeQueueCi, type ProjectConfig, type ResourceConfig } from "../config/types.ts";
 import type { OffboardView } from "../offboard/plan.ts";
 import type { BranchProtection } from "./branchProtection.ts";
 import type { PublicCode } from "./publicCode.ts";
@@ -260,6 +260,8 @@ export interface ServerOptions {
   recordShare?: (report: SharingReport, machine: string) => void;
   /** Why nothing is written to the project's host, decided once at start; the board's status line says it. Absent while writes are on. */
   readOnly?: string;
+  /** The project's host with writes off, where its Items' logs are kept on this machine: a port that only adds log lines (`src/hosts/localLog.ts`). */
+  logs?: { host: string; write: WritePort };
   planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number | null>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
   /** Reads the diff of an item's branch for `GET /api/diff`. Absent in board-only mode. */
   diff?: (ref: Ref) => Promise<DiffView>;
@@ -283,6 +285,8 @@ export interface ServerOptions {
   branches?: RemoteBranches;
   /** Where the shared settings are read from and saved to: the meta ref (`metaSettings`) by default. */
   sharedSettings?: SharedSettings;
+  /** Why a save from Settings is refused though the configuration is valid by itself, or null (`writesOffRefusal`). */
+  configRefusal?: (config: ProjectConfig) => string | null;
   /** How Settings' connect dialogs read the token and look at GitHub or Jira (#127): `process.env` and `fetch` by default. Tests and the demo give fakes. */
   connect?: ConnectDeps;
   /**
@@ -666,7 +670,7 @@ function withoutBudgets(change: Record<string, unknown>): Record<string, unknown
 }
 
 export function createServer(options: ServerOptions): ScopeSoupServer {
-  const configOptions = { programFound: options.programFound, checkCommandProblem: options.checkCommandProblem, mergeQueue: options.mergeQueue, shared: options.sharedSettings };
+  const configOptions = { programFound: options.programFound, checkCommandProblem: options.checkCommandProblem, mergeQueue: options.mergeQueue, shared: options.sharedSettings, refuses: options.configRefusal };
   const { store } = options;
   const now = options.now ?? (() => new Date());
   /** The time the board is read at: the server's clock, which the simulator sets. */
@@ -4201,11 +4205,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const workByKey = (key: string): WorkItem | undefined => snapshotHere().works.find((work) => refKey(work.ref) === key);
   /**
    * The meta branch an Item lives on, with its write port: the project's Items, or the meta branch a GitHub or Jira project keeps its
-   * drafts on (#339), so a draft is edited, linked, scoped and closed there like any meta branch Item. Undefined for an Item of
-   * another host (GitHub, Jira: `hostEdit`). The Item page and every Item endpoint that writes the meta branch ask this.
+   * drafts on (#339), so a draft is edited, linked, scoped and closed there like any meta branch Item; or, with writes to the project's
+   * host off, the port that only adds lines to its Items' logs here (#551). Undefined for an Item of another host (GitHub, Jira: `hostEdit`).
+   * The Item page and every Item endpoint that writes the meta branch ask this.
    */
   const metaOf = (ref: Ref): { host: string; write: WritePort } | undefined =>
-    items && ref.host === items.host ? items : options.drafts && ref.host === options.drafts.host ? { host: options.drafts.host, write: options.drafts.write } : undefined;
+    items && ref.host === items.host ? items : options.drafts && ref.host === options.drafts.host ? { host: options.drafts.host, write: options.drafts.write } : options.logs && ref.host === options.logs.host ? options.logs : undefined;
   /** Why an Item has no place in an order (vote and place, and the page's vote buttons): a draft is in none until it is approved. */
   const orderOff = (work: { ref: Ref; draft?: unknown }): string | undefined =>
     work.draft ? `${work.ref.id} is a draft: it has no place in the order until a person approves it.` : undefined;

@@ -58,7 +58,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     const w = waitsFor({
       facts: {
         closed: false, heldByPerson: holder !== undefined && !holder.bot, answered: false, draft: item.draft === true, asks: item.needsDecision,
-        ...(touched.has(key) ? { change: "open" as const } : merged.has(key) ? { change: "merged" as const } : {}), backlog: item.backlog === true, blockers, textHash: "",
+        ...(touched.has(key) ? { change: "open" as const } : merged.has(key) || mergedInLog(item) ? { change: "merged" as const } : {}), backlog: item.backlog === true, blockers, textHash: "",
       },
       world: { claimedElsewhere: holder?.bot === true },
     });
@@ -67,6 +67,13 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
   }
   return result;
 }
+
+/**
+ * An issue whose own log or record says that its change merged (writes off, #551): it stays open until a person closes it, and is not
+ * started again meanwhile, also when its job is gone with the store. With writes on that line is a comment, and the close comes with it.
+ */
+const mergedInLog = (item: WorkItem): boolean =>
+  item.merged !== undefined && item.merged.reopened === undefined && (item.log ?? item.hostRecord?.log ?? []).some((line) => line.kind === "merged");
 
 /** Why an Item with no job is not started, in words after its number. */
 function heldWords(w: Wait, holder = "someone"): string {

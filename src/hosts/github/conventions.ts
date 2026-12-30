@@ -10,7 +10,7 @@ import { asOptions, optionText } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
 import { WorkGone } from "../../ports/host.ts";
 import type { ItemRecord, KeptAnswer, Records, RecordsView } from "../records.ts";
-import { applyRecord, nameDuplicate, recordIn } from "../records.ts";
+import { applyRecord, loggedAssumptions, nameDuplicate, recordIn } from "../records.ts";
 import type { Client } from "./client.ts";
 import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
@@ -505,8 +505,10 @@ export function applyThread(item: WorkItem, read: Thread, record: ItemRecord, op
   if (waitsForAnswer({ ...thread, openQuestions: asks })) item.needsDecision = true;
   if (thread.answers.length > 0) item.answers = thread.answers;
   if (record.log.length > 0 || record.deleted.length > 0 || thread.rewrites.length > 0) item.hostRecord = hostRecordOf(thread, record, bodyKnown);
-  if (thread.merged) item.merged = { ...thread.merged };
-  if (thread.assumptions.length > 0) item.assumptions = thread.assumptions;
+  const merged = thread.merged ?? record.merged;
+  if (merged) item.merged = { ...merged };
+  const assumptions = [...thread.assumptions, ...loggedAssumptions(item.ref, record)];
+  if (assumptions.length > 0) item.assumptions = assumptions;
   return applyRecord(item, record, open, now);
 }
 

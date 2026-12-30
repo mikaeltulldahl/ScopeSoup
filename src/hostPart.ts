@@ -41,13 +41,14 @@ export async function jiraHostPart(answers: JiraAnswers, deps: ConnectDeps, look
   const { connection } = given;
   // The configuration's own validation, on the two files as they will be: this host and this machine's email.
   const checked = validateFiles(
-    { version: 4, machineName: "check", repoPath: ".", ...(connection.email ? { jira: { email: connection.email } } : {}) },
+    { version: 4, machineName: "check", repoPath: ".", multiplayer: !answers.readOnly, ...(connection.email ? { jira: { email: connection.email } } : {}) },
     { project: "check", host: connection.host },
     process.cwd(),
   );
   if (!checked.ok) return { ok: false, code: 1, lines: [`The Jira host is not valid. ${plural(checked.errors.length, "problem")}:`, ...checked.errors.map((error) => `- ${error}`)] };
   const out = { host: connection.host, ...(connection.email ? { private: { jira: { email: connection.email } } } : {}) };
   const lines = ["The host for the shared settings, and this machine's private part (put each in its file):", JSON.stringify(out, null, 2)];
+  if (answers.readOnly) lines.push('With writes off the project must be in singleplayer: put "multiplayer": false in this machine\'s private file.');
   if (connection.host.deployment === "cloud" && !connection.email) lines.push("Jira Cloud needs the email of the account the API token belongs to (--email): it is kept in this machine's private file.");
   if (!look) return { ok: true, code: 0, lines };
   const seen = await lookAtHost("jira", connection, deps);

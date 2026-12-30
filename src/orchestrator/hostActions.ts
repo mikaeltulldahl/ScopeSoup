@@ -180,8 +180,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
   const wasSha = (item: Ref): string => sha256((deps.store.get<WorkItem>(item)?.body ?? "").trim());
 
   return {
-    // The meta branch: nothing closes an Item when its change merges but Scope Soup (#184).
-    ...(!write?.closeWork && write?.appendLog && write.editWork ? { closesItself: true as const } : {}),
+    // The meta branch, and any host with writes off (#551): nothing says that a change merged but Scope Soup (#184).
+    ...(!write?.closeWork && write?.appendLog ? { closesItself: true as const } : {}),
     ...(claimMachine ? { claimant: `${SCOPESOUP.who}@${claimMachine}` } : {}),
     // Claims are written by themselves where other machines can see them: a shared meta branch, or the records of a GitHub or Jira project.
     // Read each time: a meta branch is shared only in multiplayer, which can be switched while Scope Soup runs.
@@ -267,7 +267,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         await readAfterWrite(item);
         return "closed";
       }
-      if (!write?.closeWork) return write?.appendLog ? "not-needed" : "by-hand";
+      if (!write?.closeWork) return write?.appendLog && !host.info.logOnly ? "not-needed" : "by-hand";
       const where = `${merged.target} as ${merged.sha.slice(0, 7)}${merged.batch !== undefined ? ` in batch ${merged.batch}` : ""}`;
       // The comment carries the `merged` marker where the host reads it back (GitHub).
       await write.closeWork(item, inertText(`Merged on ${where}. Closing this item.`) + SIGNATURE, merged);
@@ -452,7 +452,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
 
     ...(write?.hierarchy ? { hierarchy: async (item: Ref) => (mine(item) ? write.hierarchy!() : null) } : {}),
     // The labels a triage may propose: the repository's list (GitHub), or every label the host's items have (meta branch).
-    ...(host.work?.labels || (write?.appendLog && write.editWork)
+    ...((host.work?.labels && !host.info.logOnly) || (write?.appendLog && write.editWork)
       ? {
         async repoLabels(item: Ref) {
           if (!mine(item)) return null;

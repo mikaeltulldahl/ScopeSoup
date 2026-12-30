@@ -136,9 +136,22 @@ describe("POST /api/connect", { concurrency: 4 }, () => {
     }
   });
 
+  test("GitHub: writes are not turned off in multiplayer (#551), and nothing is saved", async () => {
+    const github = fakeGitHub(repoRoute(true));
+    const s = await setUp({ env: { SCOPESOUP_GITHUB_TOKEN: "ghp-synthetic" }, fetchImpl: github.fetch, githubApi: FAKE_API }, { own: { ...OWN, multiplayer: true } });
+    try {
+      const plan = await s.post({ kind: "github", repo: "acme/widgets", write: false, confirm: true });
+      assert.equal(plan.status, 400);
+      assert.match(plan.body.problems.join(" "), /Writes to GitHub are off and the project is in multiplayer, which cannot go together/);
+      assert.deepEqual([s.settings.current(), s.own()], [SHARED, { ...OWN, multiplayer: true }]);
+    } finally {
+      await s.stop();
+    }
+  });
+
   test("GitHub: a read-only token connects read-only only", async () => {
     const github = fakeGitHub(repoRoute(false));
-    const s = await setUp({ env: { SCOPESOUP_GITHUB_TOKEN: "ghp-synthetic" }, fetchImpl: github.fetch, githubApi: FAKE_API });
+    const s = await setUp({ env: { SCOPESOUP_GITHUB_TOKEN: "ghp-synthetic" }, fetchImpl: github.fetch, githubApi: FAKE_API }, { own: { ...OWN, multiplayer: false } });
     try {
       assert.deepEqual((await s.post({ kind: "github", repo: "acme/widgets", write: false })).body.problems, []);
       const plan = await s.post({ kind: "github", repo: "acme/widgets", confirm: true });
@@ -529,7 +542,7 @@ describe("POST /api/connect back to the meta branch (#134)", { concurrency: 4 },
     } finally {
       await s.stop();
     }
-    const readOnly = await setUp(deps(tides()), { own: BARE, shared: { ...GITHUB, host: { ...GITHUB.host, write: false } }, meta: fakeMeta("B") });
+    const readOnly = await setUp(deps(tides()), { own: { ...BARE, multiplayer: false }, shared: { ...GITHUB, host: { ...GITHUB.host, write: false } }, meta: fakeMeta("B") });
     try {
       assert.match((await readOnly.post(back({ move: ["#1"] }))).body.problems.join(" "), /read-only here/);
       assert.deepEqual((await readOnly.post(back())).body.problems, [], "switching without moving needs no writes on GitHub");

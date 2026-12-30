@@ -43,13 +43,17 @@ test("hostWrites: no host that may be written to, or a remote that is not the Gi
   const readOnly = host("github", undefined);
 
   const none = await hostWrites([readOnly], "owner/name", git, "/r", "origin");
-  assert.deepEqual(none, { off: "Read-only host: nothing is written to it, and finished work stays on its local branch." });
+  assert.deepEqual(none, { off: "Read-only host: nothing is written to it, and what the agents do is not logged." });
 
   const mismatch = await hostWrites([github], "fork/name", git, "/r", "origin");
   assert.ok("off" in mismatch);
-  assert.match(mismatch.off, /^Read-only host: nothing is written to it \(the remote origin in \/r is git@github\.com:owner\/name\.git, but the configured repository is https:\/\/github\.com\/fork\/name;/);
+  assert.match(mismatch.off!, /^Read-only host: nothing is written to it \(the remote origin in \/r is git@github\.com:owner\/name\.git, but the configured repository is https:\/\/github\.com\/fork\/name;/);
 
   assert.deepEqual(await hostWrites([readOnly, github], "owner/name", git, "/r", "origin"), { host: github });
-  const meta = host("meta", { appendLog: async () => ({ ok: true }) } as unknown as Host["write"]);
+  const meta = host("meta", { appendLog: async () => ({ ok: true }), editWork: async () => ({ ok: true }) } as unknown as Host["write"]);
   assert.deepEqual(await hostWrites([meta], undefined, git, "/r", "origin"), { host: meta }, "a meta branch host that keeps logs writes, with no remote to compare");
+
+  // Writes off in singleplayer (#551): the logs are written, and the board says the rest is not.
+  const logOnly = host("github", { appendLog: async () => ({ ok: true }) } as unknown as Host["write"]);
+  assert.deepEqual(await hostWrites([logOnly], "fork/name", git, "/r", "origin"), { host: logOnly, off: "Writes to GitHub are off: Scope Soup changes no Item there. What it logs of the work stays on this machine." });
 });

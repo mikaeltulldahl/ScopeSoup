@@ -145,13 +145,28 @@ describe("meta settings", { concurrency: 3 }, () => {
     const { origin, a, fileA } = project();
     const settings = metaSettings();
     try {
-      const saved = await settings.save({ repoPath: a, remote: "origin", machine: "laptop-a", by: "Ada", update: () => ({ project: "tides", host: { kind: "github", repo: "harbour/tides" }, level: 0 }) });
+      const saved = await settings.save({ repoPath: a, remote: "origin", machine: "laptop-a", by: "Ada", update: () => ({ project: "tides", host: { kind: "github", repo: "harbour/tides", write: true }, level: 0 }) });
       assert.ok(saved.ok);
       const config = createConfigLoader(fileA, undefined, { shared: settings, sharedTtlMs: 0 }).load().config;
-      assert.deepEqual(config?.host, { kind: "github", repo: "harbour/tides", write: false });
+      assert.deepEqual(config?.host, { kind: "github", repo: "harbour/tides", write: true });
       assert.deepEqual(git(origin, "ls-tree", "-r", "--name-only", "refs/scopesoup/meta").split("\n"), ["format", "settings/log.jsonl", "settings/settings.json"]);
       // The main branch is not touched: the remote has no branch at all.
       assert.equal(git(origin, "for-each-ref", "--format=%(refname)", "refs/heads"), "");
+    } finally {
+      await settings.stop();
+    }
+  });
+
+  test("onboarding writes no shared settings Scope Soup would not start with: writes off in multiplayer (#551)", async () => {
+    const { origin, a, fileA } = project();
+    const shared = join(a, "..", "settings.json");
+    writeFileSync(shared, JSON.stringify({ project: "tides", host: { kind: "github", repo: "harbour/tides", write: false }, level: 0 }));
+    const settings = metaSettings();
+    try {
+      const refused = await initSettings(shared, fileA, "Ada", settings);
+      assert.equal(refused.ok, false);
+      assert.match(refused.lines.join("\n"), /"multiplayer": false/);
+      assert.equal(git(origin, "for-each-ref", "--format=%(refname)"), "");
     } finally {
       await settings.stop();
     }

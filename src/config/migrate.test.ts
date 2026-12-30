@@ -54,7 +54,9 @@ function sharedPart(raw: Obj): Obj {
 const asText = (raw: Obj): string => JSON.stringify(raw, null, 2) + "\n";
 const OLD_OWN = asText(ownPart(JSON.parse(read(FORMAT_0)) as Obj));
 const NEW_OWN = asText(ownPart(JSON.parse(read(FORMAT_4)) as Obj));
-const SHARED_RAW = sharedPart(JSON.parse(read(FORMAT_4)) as Obj);
+const FROM_FILE = sharedPart(JSON.parse(read(FORMAT_4)) as Obj);
+/** With writes on: off is refused in multiplayer, which these files are by default (#551). */
+const SHARED_RAW: Obj = { ...FROM_FILE, host: { ...(FROM_FILE.host as Obj), write: true } };
 const sharedDir = mkdtempSync(join(tmpdir(), "scopesoup-migrate-shared-"));
 dirs.push(sharedDir);
 writeFileSync(join(sharedDir, "project.json"), asText(SHARED_RAW));

@@ -47,7 +47,7 @@ test("in an install, the item commands the roles may run work without pnpm", { t
 
   const file = join(root, "scopesoup.config.json");
   const raw = { version: 4, machineName: "laptop-a", repoPath: repo.dir };
-  const shared = { project: "synthetic", host: { kind: "metaBranch", write: false } };
+  const shared = { project: "synthetic", host: { kind: "metaBranch", write: true } };
   writeFileSync(file, JSON.stringify(raw));
   repo.commit("refs/scopesoup/meta", { format: "1\n", "settings/settings.json": JSON.stringify(shared), "items/A-1/item.md": itemMd("A-1", "Tide table", "todo") }, "2026-11-20T08:00:00Z");
 
