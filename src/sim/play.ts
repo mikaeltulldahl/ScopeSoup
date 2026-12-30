@@ -13,7 +13,7 @@ import type { Action, WorldOptions } from "./world.ts";
 import { numberOf, SimWorld } from "./world.ts";
 import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
+import { askOf, keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
@@ -175,8 +175,10 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       const roll = rnd.int(7);
       if (roll === 0) return { kind: "main-commit", v: v() };
       if (roll === 1) return { kind: "host-down", steps: 1 + rnd.int(3) };
-      // Another machine's agent claims an Item; never a draft, which no agent claims anywhere (#339, N1).
-      if (roll === 2) return { kind: "foreign-claim", item: rnd.pick(open.filter((i) => !i.draft).map((i) => i.ref.id)) ?? "A-1" };
+      // Another machine's agent claims an Item; never a draft, which no agent claims anywhere (#339, N1). Not on GitHub, where the other
+      // machine is a real one (`multi.ts`, #543). The one-machine runs on the meta branch keep it: only they lose the store, also while
+      // another machine holds an Item, and the multiplayer runs leave that out.
+      if (roll === 2 && !world.github) return { kind: "foreign-claim", item: rnd.pick(open.filter((i) => !i.draft).map((i) => i.ref.id)) ?? "A-1" };
       if (roll === 3) {
         const which = rnd.int(10);
         return which < 4 ? { kind: "usage", reserve: true } : which < 7 ? { kind: "usage", reserve: false, pace: true } : { kind: "usage", reserve: false };
@@ -210,6 +212,8 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       return { kind: "lose-store" };
     case "inside": {
       const inner = rnd.chance(0.5) && asking.length > 0 ? { kind: "answer" as const, item: rnd.pick(asking)!, v: v() } : person();
+      // Half the decisions on a triage's rewrite have the tick inside the request, between its writes to the host (#525).
+      if (options.meanwhile && inner.kind === "answer" && askOf(jobs[world.key(inner.item)])?.is === "rewrite" && rnd.chance(0.5)) return { kind: "inside-tick", inner, after: rnd.int(3), request: true };
       // Mostly on an Item whose session is over or that is parked: the tick is about to move it. A start is an await as any other.
       if (options.meanwhile && rnd.chance(0.9)) {
         const moving = open.filter((i) => jobs[refKey(i.ref)]).map((i) => i.ref.id);
@@ -353,6 +357,7 @@ export function actionText(action: Action): string {
     case "answer":
       return `person answers ${action.item} (${action.v})`;
     case "inside-tick":
+      if (action.request) return `${actionText(action.inner)}, with a tick inside the request after ${action.after ?? 0} of its writes`;
       return `tick, with inside it${action.after === undefined ? "" : ` after ${action.after} awaits`}: ${actionText(action.inner)}`;
     case "clock":
       return `clock +${action.ms / 1000} s`;
@@ -382,13 +387,17 @@ export async function shrink(result: RunResult, rule: string): Promise<Action[]>
   const rules = rulesFor(result.options).filter((r) => r.id === rule);
   const failing = result.failures.find((f) => f.rule === rule);
   if (!failing) return result.actions;
-  let list = result.actions.slice(0, failing.step + 1);
-  const until = Date.now() + 5000;
+  return shrinkList(result.actions.slice(0, failing.step + 1), async (candidate) => (await play(result.seed, result.options, candidate, rules)).failures.some((f) => f.rule === rule));
+}
+
+/** Takes chunks out of a list of steps as long as it `failsStill`: at most 200 replays or `limitMs`. */
+export async function shrinkList<T>(steps: readonly T[], failsStill: (candidate: T[]) => Promise<boolean>, limitMs = 5000): Promise<T[]> {
+  let list = [...steps];
+  const until = Date.now() + limitMs;
   let replays = 0;
-  const fails = async (candidate: Action[]): Promise<boolean> => {
+  const fails = (candidate: T[]): Promise<boolean> => {
     replays++;
-    const again = await play(result.seed, result.options, candidate, rules);
-    return again.failures.some((f) => f.rule === rule);
+    return failsStill(candidate);
   };
   for (let size = Math.max(1, Math.floor(list.length / 2)); size >= 1; size = Math.floor(size / 2)) {
     for (let at = 0; at < list.length && replays < 200 && Date.now() < until;) {

@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -2006,7 +2006,7 @@ async function keepDrafts(ctx: Context, job: Job, role: DraftRole, drafts: reado
     return;
   }
   if (made.made.length > 0) {
-    ctx.commit("orchestrator.drafts_filed", `The ${role} of ${job.item.id} proposed ${made.made.length === 1 ? "a new Item" : `${made.made.length} new Items`}: ${titles(made.made.map((each) => each.title))}. ${made.made.length === 1 ? "It waits" : "They wait"} in Backlog as ${made.made.length === 1 ? "a draft" : "drafts"} (${made.made.map((each) => each.ref.id).join(", ")}) for a person to approve or deny.`, key, { drafts: made.made.map((each) => refKey(each.ref)) });
+    ctx.commit("orchestrator.drafts_filed", `The ${role} of ${job.item.id} proposed ${made.made.length === 1 ? "a new Item" : `${made.made.length} new Items`}: ${titles(made.made.map((each) => each.title))}. ${made.made.length === 1 ? "It waits" : "They wait"} in Backlog as ${made.made.length === 1 ? "a draft" : "drafts"} (${made.made.map((each) => each.ref.id).join(", ")}) for a person to approve or deny.`, key, { role, drafts: made.made.map((each) => refKey(each.ref)) });
   }
   if (made.known.length > 0) ctx.commit("orchestrator.drafts_known", `The ${role} of ${job.item.id} proposed ${titles(made.known)} again: proposed as a draft before, not made twice.`, key, { count: made.known.length });
   if (made.error) ctx.commit("orchestrator.host_write_failed", `The ${role} of ${job.item.id} proposed ${titles(made.failed ?? [])}; they could not be made drafts on the meta branch: ${made.error}`, key, { count: made.failed?.length ?? 0 });
@@ -2296,6 +2296,8 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
  * rewrite posted on the host (GitHub) is left as it is, and so is one a person answered on another board, which `followLog` settles. True when the job is not to be acted on further in this tick.
  */
 export async function caughtUpRewrite(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
+  // A request of this machine's board writes a person's decision on it now, and settles it: the job is left to that request (#525).
+  if (rewriteTaken(job)) return true;
   const rewrite = parkedRewrite(job);
   const body = item.body?.trim() ?? "";
   if (!rewrite || rewritePosted(job) || sameText(rewrite.text, rewrite.original) || !sameText(rewrite.text, body)) return false;
