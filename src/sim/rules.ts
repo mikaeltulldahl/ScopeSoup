@@ -294,9 +294,11 @@ export const RULES: Rule[] = [
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
         const step = i.w.kind === "start" ? i.w : i.next;
-        if (step?.cause === "cap" && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Caps a person changed during the tick: it had read its settings before, so the card's words are those of the caps from then.
+        const newCap = step?.cause === "cap" && o.action.kind === "inside-tick" && !!prev && o.waiting < prev.caps[step.role === "triage" ? "triage" : "work"];
+        if (step?.cause === "cap" && !newCap && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
         // Only a step with nothing else before it waits for a slot, in any lane: what holds it is said in its place (#542).
-        if (step && step.cause !== "slot" && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
+        if (step && step.cause !== "slot" && !newCap && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
