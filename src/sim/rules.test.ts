@@ -1063,7 +1063,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   const EDITED: ItemWrite = { id: "A-2", before: fields(), after: fields({ body: "New." }) };
   const restructured = (writes: ItemWrite[], over: Partial<Restructured> = {}, host = [workItem("A-1"), workItem("A-2"), workItem("A-3", { parent: workItem("A-1").ref })]) => obs({
     ledger: ledger({ restructured: new Map([["abc12345", { item: key("A-1"), lists: [OPS], writes, on: new Set([`A-2 ${itemTextHash(fields())}`]), now: writes, step: 1, ...over }]]) }),
-    hostRead: { version: 1, items: new Map(host.map((each) => [key(each.ref.id), each])) },
+    hostRead: { version: "1", items: new Map(host.map((each) => [key(each.ref.id), each])) },
   });
   it("O1", "an operation of an accepted restructuring is done twice, not at all, over a newer text, or was never in the list (#395)", () => {
     assert.equal(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" })), null);

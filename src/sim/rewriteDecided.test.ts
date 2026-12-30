@@ -76,7 +76,7 @@ describe("a tick inside a person's decision on a rewrite (#525)", () => {
   test("a decision the host did not take leaves the rewrite waiting, to be decided again", async () => {
     const { world, id, page } = await parked("metaBranch", 0);
     const key = world.key(id);
-    await world.apply({ kind: "host-down", steps: 1 });
+    world.remote.cut = { after: 0, how: "before" };
     assert.equal((await decide(world, id, page, DECISIONS["Accept, no question"]!)).status, 502);
     await world.apply({ kind: "tick" });
     assert.ok(parkedOf(world.jobs()[key]));

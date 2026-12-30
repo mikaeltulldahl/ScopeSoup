@@ -24,7 +24,7 @@ import { knownAnswers } from "../store/answers.ts";
 import { FakeGit, GitOrigin } from "./git.ts";
 import { GithubSite } from "./github.ts";
 import { answerStands, GITHUB_RULES } from "./githubRules.ts";
-import { MetaRemote } from "./metaHost.ts";
+import { MetaRemote, NotReached } from "./metaHost.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { MultiObs, MultiRule } from "./multiRules.ts";
 import { MULTI_RULES, multiRulesFor, noteTexts } from "./multiRules.ts";
@@ -99,7 +99,7 @@ export class RemoteLink {
   }
 
   swap(expected: number, next: ReadonlyMap<string, MetaFiles>): boolean {
-    if (this.down > 0) throw new WriteLater("the remote did not answer");
+    if (this.down > 0) throw new NotReached("the remote did not answer");
     if (this.races > 0 && this.racer) {
       this.races--;
       // Not a write of the restructuring this machine carries out.
@@ -112,7 +112,7 @@ export class RemoteLink {
   }
 
   read(): { version: number; files: ReadonlyMap<string, MetaFiles> } {
-    if (this.down > 0) throw new WriteLater("the remote did not answer");
+    if (this.down > 0) throw new NotReached("the remote did not answer");
     return this.shared.read();
   }
 }
