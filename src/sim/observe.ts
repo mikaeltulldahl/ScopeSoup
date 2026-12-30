@@ -7,7 +7,7 @@ import { buildIndex } from "../core/snapshot.ts";
 import { DEFAULT_BUDGETS } from "../orchestrator/machineStore.ts";
 import type { RoleMode } from "../config/types.ts";
 import type { CardView } from "../core/views.ts";
-import type { LogRecord, RecordedAnswer, Ref, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
+import type { Change, LogRecord, RecordedAnswer, Ref, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
@@ -17,11 +17,12 @@ import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { switchState } from "../store/control.ts";
 import type { Commit, FakeGit, StashEntry, Worktree } from "./git.ts";
-import type { Role, W } from "./waits.ts";
-import { isBusy, pathsInUse, personHolds, unreadChild, unreadChildKey, recordOf, waitsFor } from "./waits.ts";
+import type { FirstStep, Role, W } from "./waits.ts";
+import { firstStep, isBusy, pathsInUse, personHolds, unreadChild, unreadChildKey, recordOf, waitsFor } from "./waits.ts";
 import type { Wait } from "../core/waits.ts";
 import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
+import { clearWithoutTriage } from "../core/statedSize.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import type { Action, Ledger, PageJson, SimWorld } from "./world.ts";
 import type { Posted, SimGithub } from "./github.ts";
@@ -36,6 +37,8 @@ export interface ItemObs {
   host: WorkItem | null;
   job?: Job;
   w: W;
+  /** With no job, where a tick takes it as new: the step its job would start with, and why that has not started (`firstStep`). */
+  next?: FirstStep;
   /** The product's own W (`src/core/waits.ts`) from the job's phase and the same world the checker reads; A1 compares the two. */
   product?: Wait;
   card?: CardView;
@@ -140,6 +143,8 @@ export interface Observation {
    * start then but by the kick, one while nothing runs (#223).
    */
   overPace: boolean;
+  /** The product's snapshot says that pacing holds starts back: it knows more of it than `overPace` does. */
+  paced?: boolean;
   /**
    * Some window's use is over its pace line now and more than a fresh window's (about one session's worth): with nothing running, no
    * session may start either (the kick is for a fresh window, #223).
@@ -151,6 +156,8 @@ export interface Observation {
   retriageShare: number;
   /** The waiting caps the configuration holds. */
   caps: { triage: number; work: number };
+  /** The snapshot's caps are the last tick's, and the configuration's were changed since (inside this tick): its cards are a tick behind. */
+  capsBehind?: boolean;
   fair: boolean;
   items: ItemObs[];
   sessions: Session[];
@@ -316,6 +323,9 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const holds = (sha: string | undefined): boolean => sha !== undefined && world.git.contains(job.head!, sha) === true;
     return !holds(world.git.branches.get(job.branch)) && !holds(world.git.remoteBranches.get(job.branch)) && !holds(world.git.main);
   };
+  // The Items a change is open or merged for: another's holds the Item back, and with its own (work from before, its job gone) the card
+  // is at the change's stage, whose words are not a To do card's.
+  const covered = new Set(store.list<Change>("change").filter((change) => change.state === "open" || change.state === "merged").flatMap((change) => change.works.map(refKey)));
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
@@ -325,11 +335,13 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const keeps = keepsOf(job);
     const ended = sessionIdOf(job) ?? (keeps?.is === "wrapping" ? keeps.session : undefined);
     const settlingRole = ended && mine.length === 0 ? (world.store.get<Session>({ host: "scopesoup", kind: "session", id: ended })?.role as Role | undefined) : undefined;
-    const w = waitsFor({
+    const wInput = {
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
-      workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
+      workCapped: waiting >= caps.work, triageCapped: waiting >= caps.triage, covered: covered.has(key), paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
       workElsewhere: workElsewhere(job, item), unreadChild: unreadChild(item, items),
-    });
+    };
+    const w = waitsFor(wInput);
+    const next = firstStep(wInput, w);
     // Its open blockers and open children (#386), as the product reads what holds it.
     const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each)).concat(unreadChild(item, items) ? [unreadChildKey(key)] : []);
     const others = busyFor(item);
@@ -338,13 +350,15 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const holder = item.holder;
     // A merged job of an Item reopened since is over: the next tick drops it, so the product's W of it is not compared (#482, long seed 90).
     const over = job?.at.kind === "merged" && !closedState(item) && (item.merged?.reopened !== undefined || job.nothingLeft !== undefined);
-    const product = job && !over ? productWaitsFor({
-      phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}),
-      facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item) },
+    // With no job, the product's W is compared where the checker's has a first step: what else holds an Item with no job is not in the
+    // product's W yet (#542).
+    const product = (job && !over) || next ? productWaitsFor({
+      ...(job ? { phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}) } : {}),
+      facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item), ...(clearWithoutTriage(item) ? { skipsTriage: true } : {}) },
       world: {
-        now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, workCapped: waiting >= caps.work,
+        now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
-        claimedElsewhere: !!holder && holder.actor.bot === true && holder.actor.id !== claimant && (!holder.until || holder.until > at),
+        claimedElsewhere: !!holder && holder.actor.bot === true && (!job || holder.actor.id !== claimant) && (!holder.until || holder.until > at),
         workElsewhere: workElsewhere(job, item),
       },
     }) : undefined;
@@ -355,7 +369,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const same = was?.served !== undefined && was.w.kind === w.kind && JSON.stringify(was.w) === JSON.stringify(w);
     const served = w.kind === "answered" || (w.kind === "person" && tickStep) ? (same ? was!.served : await world.page(item.ref.id)) : undefined;
     const asks = asksOn(key);
-    itemObs.push({ key, id: item.ref.id, item, ...(asks.length > 0 ? { asks } : {}), paths: job ? pathsOf(job) : [], used: job ? usedOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
+    itemObs.push({ key, id: item.ref.id, item, ...(asks.length > 0 ? { asks } : {}), paths: job ? pathsOf(job) : [], used: job ? usedOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(next ? { next } : {}), ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
   }
   const lastSeq = store.lastSeq();
   const fromSeq = previous?.lastSeq ?? 0;
@@ -369,7 +383,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, ...(snapshot.waiting && (snapshot.waiting.caps.triage !== caps.triage || snapshot.waiting.caps.work !== caps.work) ? { capsBehind: true } : {}), retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,

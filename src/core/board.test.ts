@@ -329,7 +329,7 @@ test("with no person picked no mention is marked as mine, on the card or the ite
 test("the item page and the item list say a waiting Item waits for a paused triage", () => {
   const snap = { ...snapshot({ works: [work(1), work(2)] }), triage: "paused" as const };
   const notTriaged = new Set(["demo:work:1"]);
-  const words = "ready, but triage is paused (Resume on To do)";
+  const words = "triage next, but triage is paused (Resume on To do)";
   assert.equal(buildItemPage(snap, "demo:work:1", now, undefined, undefined, notTriaged)!.reason, words);
   assert.equal(buildItemPage(snap, "demo:work:1", now)!.reason, "ready; waiting for a free agent slot");
   const list = buildItemList(snap, {}, now, undefined, notTriaged);
