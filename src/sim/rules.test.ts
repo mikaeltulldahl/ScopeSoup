@@ -324,6 +324,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("B5", inside([moved, step])) ?? "", /still went on from its old job/);
     assert.equal(fires("B5", inside([step, moved])), null);
   });
+  it("B5", "a decision on a rewrite is refused after it was written (#525)", () => {
+    const refused = (code: string, wrote?: number): Observation => obs({
+      action: { kind: "inside-tick", inner: { kind: "answer", item: "A-1", v: 1 }, after: 0, request: true }, items: [item("A-1", SLOT)],
+      requests: [{ step: 1, path: "/api/rewrite", body: { ref: key("A-1"), action: "accept" }, status: 409, response: { error: { code } }, item: "A-1", ...(wrote ? { wrote } : {}) }],
+    });
+    assert.match(fires("B5", refused("NO_REWRITE", 2)) ?? "", /written to the host and then refused \(NO_REWRITE\)/);
+    // Refused before anything was written, or because the host refused a later write, which the reply says.
+    assert.equal(fires("B5", refused("NO_REWRITE")), null);
+    assert.equal(fires("B5", refused("WRITE_REFUSED", 1)), null);
+  });
   it("B6", "a session starts on an Item a person holds", () => {
     const held = workItem("A-1", { holder: { actor: { id: "Ada@laptop-a", name: "Ada on laptop-a" } } });
     assert.match(fires("B6", obs({ items: [item("A-1", { kind: "person", why: "holds" }, { item: held })] }), obs({ started: [started("A-1", "implement")] })) ?? "", /holds/);

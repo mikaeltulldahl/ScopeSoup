@@ -85,9 +85,10 @@ export type Action =
   | { kind: "lose-store" }
   /**
    * A person acts during a tick: while a session starts, or with `after`, once that many of the tick's other awaited calls (the runner's and
-   * the host actions', #451) have returned, before the tick goes on.
+   * the host actions', #451) have returned, before the tick goes on. With `request` it is the other way round (#525): a poll and the tick
+   * run during the person's request, once `after` of that request's own host writes have returned.
    */
-  | { kind: "inside-tick"; inner: Action; after?: number }
+  | { kind: "inside-tick"; inner: Action; after?: number; request?: true }
   | { kind: "queue"; item: string; merge: boolean }
   | { kind: "person-merge"; item: string }
   /**
@@ -119,6 +120,8 @@ export interface Request {
   onGithub?: true;
   /** Refused, yet one of its writes took effect on GitHub before the connection broke. */
   landed?: true;
+  /** The server's own calls to the host for this request that went through, if any. */
+  wrote?: number;
 }
 
 /** What an implementor says when it commits nothing and finds nothing left (#386). */
@@ -363,6 +366,10 @@ export class SimWorld {
   private pendingInside: Action | null = null;
   /** How many of the tick's awaited calls return before the person acts; absent: they act while a session starts. */
   private insideAfter: number | undefined;
+  /** How many more host writes of the person's request return before the tick runs inside it (`inside-tick` with `request`). */
+  private tickAfter: number | undefined;
+  /** The server's calls to the host that went through (`Request.wrote`). */
+  private serverWrites = 0;
   /** One machine of several (`multi.ts`): the steps only the single-machine profile takes are left out, so its runs stay as they were. */
   readonly shared: boolean;
   /** The read-back the server asks for after it wrote a description does not come (a fetch that failed): the store reads the old text until a sync. */
@@ -488,6 +495,39 @@ export class SimWorld {
     });
   }
 
+  /** The server's writes `of` to the host, which count down `tickAfter`: a poll and the tick run once it is at 0, before the request goes on. */
+  private ticking<T extends object>(of: T): T {
+    return new Proxy(of, {
+      get: (target, name) => {
+        const value: unknown = Reflect.get(target, name, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]): unknown => {
+          const given: unknown = value.apply(target, args);
+          if (!(given instanceof Promise)) return given;
+          return given.then(async (done: unknown) => {
+            this.serverWrites++;
+            if (this.tickAfter === undefined || this.tickAfter-- > 0) return done;
+            this.tickAfter = undefined;
+            this.count("meanwhile-in-request");
+            await this.sync();
+            await this.apply({ kind: "tick" });
+            return done;
+          });
+        };
+      },
+    });
+  }
+
+  /** The person's `act` with a poll and the tick inside its request, after `after` of its writes; with fewer writes the tick comes after it (false). */
+  async tickInside(after: number, act: () => Promise<unknown>): Promise<boolean> {
+    this.tickAfter = after;
+    await act();
+    if (this.tickAfter === undefined) return true;
+    this.tickAfter = undefined;
+    await this.apply({ kind: "tick" });
+    return false;
+  }
+
   private makeQueue(): SimQueue {
     const q = simQueue(() => this.configNow.level < 4 || !mergeQueueOn(this.store));
     q.enqueue = async (item, branch) => {
@@ -501,7 +541,8 @@ export class SimWorld {
 
   /** As `main.ts` gives the server a project on GitHub. */
   private githubServer(): ScopeSoupServer {
-    const { actions, host } = this;
+    const { host } = this;
+    const actions = this.ticking(this.actions);
     const id = host.info.id;
     const logged = loggedLinkTypes(host.write);
     return createServer({
@@ -520,7 +561,7 @@ export class SimWorld {
     if (this.github) return this.githubServer();
     return createServer({
       store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
-      items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
+      items: { host: this.host.info.id, write: this.ticking(this.host.write!), work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
       drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref), machine: this.machine },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
       ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: async (ref: Ref) => (this.remote.down > 0 ? this.store.get<WorkItem>(ref) ?? null : this.host.work!.getWork(ref)), machine: this.machine }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
@@ -614,6 +655,7 @@ export class SimWorld {
     const text = body === undefined ? "" : JSON.stringify(body);
     const landed = method === "POST" && this.github && item ? this.landing(item) : null;
     const reachedBefore = this.github?.landed ?? 0;
+    const wroteBefore = this.serverWrites;
     const req = Object.assign(Readable.from(text === "" ? [] : [Buffer.from(text)]), {
       url: path, method, headers: { host: "127.0.0.1", "content-type": "application/json", "x-scopesoup-person": PERSON },
     }) as unknown as IncomingMessage;
@@ -650,7 +692,7 @@ export class SimWorld {
     if (status >= 400) landed?.();
     if (method === "POST") {
       const reached = status >= 400 && (this.github?.landed ?? 0) > reachedBefore;
-      this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}), ...(reached ? { landed: true as const } : {}) });
+      this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}), ...(reached ? { landed: true as const } : {}), ...(this.serverWrites > wroteBefore ? { wrote: this.serverWrites - wroteBefore } : {}) });
     }
     return { status, json };
   }
@@ -937,6 +979,7 @@ export class SimWorld {
       case "lose-store":
         return this.loseStore();
       case "inside-tick":
+        if (action.request) return void (await this.tickInside(action.after ?? 0, () => this.apply(action.inner)));
         this.pendingInside = action.inner;
         this.insideAfter = action.after;
         await this.apply({ kind: "tick" });

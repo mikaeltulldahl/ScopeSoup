@@ -13,7 +13,7 @@ import type { Action, WorldOptions } from "./world.ts";
 import { numberOf, SimWorld } from "./world.ts";
 import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
+import { askOf, keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
@@ -210,6 +210,8 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       return { kind: "lose-store" };
     case "inside": {
       const inner = rnd.chance(0.5) && asking.length > 0 ? { kind: "answer" as const, item: rnd.pick(asking)!, v: v() } : person();
+      // Half the decisions on a triage's rewrite have the tick inside the request, between its writes to the host (#525).
+      if (options.meanwhile && inner.kind === "answer" && askOf(jobs[world.key(inner.item)])?.is === "rewrite" && rnd.chance(0.5)) return { kind: "inside-tick", inner, after: rnd.int(3), request: true };
       // Mostly on an Item whose session is over or that is parked: the tick is about to move it. A start is an await as any other.
       if (options.meanwhile && rnd.chance(0.9)) {
         const moving = open.filter((i) => jobs[refKey(i.ref)]).map((i) => i.ref.id);
@@ -353,6 +355,7 @@ export function actionText(action: Action): string {
     case "answer":
       return `person answers ${action.item} (${action.v})`;
     case "inside-tick":
+      if (action.request) return `${actionText(action.inner)}, with a tick inside the request after ${action.after ?? 0} of its writes`;
       return `tick, with inside it${action.after === undefined ? "" : ` after ${action.after} awaits`}: ${actionText(action.inner)}`;
     case "clock":
       return `clock +${action.ms / 1000} s`;

@@ -11,7 +11,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
-import type { Restructured } from "./world.ts";
+import type { Request, Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
@@ -543,8 +543,11 @@ export const RULES: Rule[] = [
   },
   {
     id: "B5",
-    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451).",
+    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451); and a decision on a triage's rewrite, refused because that rewrite waits no more, had written nothing (#525).",
     check(o) {
+      const code = (r: Request): string | undefined => (r.response as { error?: { code?: string } } | null)?.error?.code;
+      const halfTaken = o.requests.find((r) => r.path === "/api/rewrite" && r.item && ["NO_REWRITE", "PARKED_CHANGED", "ANSWERS_MISSING"].includes(code(r) ?? "") && r.wrote);
+      if (halfTaken) return `the person's ${String(halfTaken.body.action)} of ${halfTaken.item}'s rewrite was written to the host and then refused (${code(halfTaken)})`;
       if (o.action.kind !== "inside-tick") return null;
       const dropped = new Set<string>();
       for (const e of o.events) {
