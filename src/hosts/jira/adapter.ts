@@ -12,6 +12,7 @@ import { actorOf, DEFAULT_ABANDONED_RESOLUTIONS, DEFAULT_BACKLOG_STATUS, DEFAULT
 import type { JiraComment, JiraIssue, JiraProperty, JiraUser } from "./rest.ts";
 import type { Records, RecordsView } from "../records.ts";
 import { besideHost, recordIn, withRecords } from "../records.ts";
+import { rewriteLooks } from "../rewriteLooks.ts";
 import type { JiraRead } from "./conventions.ts";
 import { applyJiraThread, COMMENT_PROPERTY, HANDBACK_KIND, readJiraThread } from "./conventions.ts";
 import type { TransitionTarget } from "./write.ts";
@@ -105,8 +106,6 @@ export interface JiraHost extends Host {
 
 /** JQL compares `updated` to the minute, so each listing asks from this much before the cursor and gets the newest again. */
 const OVERLAP_MS = 2 * 60_000;
-/** How long an open issue with a waiting rewrite and no open question goes without a read of its own. */
-const REWRITE_LOOK_MS = 5 * 60_000;
 
 /**
  * What changing the filter `from` to `to` does to the open issues of the project: the keys that would become Items (`added`) and the
@@ -347,15 +346,20 @@ export function createJiraHost(config: JiraConfig): JiraHost {
 
   /** Issues with an open question: read again each listing, so a deleted question comment is seen. */
   const parked = new Set<string>();
-  /** Open issues with a waiting rewrite and no open question, and when each is read again for a deleted comment: seldom, as no read is free on Jira. */
-  const rewrites = new Map<string, number>();
+  const looks = rewriteLooks();
+  /** The issue is not there any more. */
+  const forget = (id: string): void => {
+    parked.delete(id);
+    looks.waits(id, false);
+    looks.looked(id);
+  };
   const recordsHere = async (): Promise<RecordsView | null> => (await records?.read("none")) ?? null;
   const fill = (item: WorkItem, read: JiraRead, view: RecordsView | null): WorkItem => {
     const filled = applyJiraThread(item, read, recordIn(view, item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
     if ((filled.openQuestions?.length ?? 0) > 0) parked.add(item.ref.id);
     else parked.delete(item.ref.id);
-    if (!parked.has(item.ref.id) && filled.hostRecord?.rewrite && filled.state !== "done" && filled.state !== "abandoned") rewrites.set(item.ref.id, now() + REWRITE_LOOK_MS);
-    else rewrites.delete(item.ref.id);
+    looks.looked(item.ref.id);
+    looks.waits(item.ref.id, !parked.has(item.ref.id) && filled.state !== "done" && filled.state !== "abandoned" && filled.hostRecord?.rewrite !== undefined);
     return filled;
   };
 
@@ -369,21 +373,19 @@ export function createJiraHost(config: JiraConfig): JiraHost {
         const items = [...page.items];
         const removed: Ref[] = [];
         const movedTo: Record<string, string> = {};
-        for (const id of [...parked, ...[...rewrites].filter(([, again]) => again <= now()).map(([id]) => id)]) {
+        for (const id of new Set([...parked, ...looks.next()])) {
           if (listed.has(id)) continue;
           const ref = workRef(scope, id);
           try {
             const item = await plainWork.getWork(ref);
             if (item) items.push(item);
             else {
-              parked.delete(id);
-              rewrites.delete(id);
+              forget(id);
               removed.push(ref);
             }
           } catch (error) {
             if (!(error instanceof WorkGone)) throw error;
-            parked.delete(id);
-            rewrites.delete(id);
+            forget(id);
             removed.push(ref);
             if (error.movedTo) movedTo[`${ref.host}:${ref.kind}:${ref.id}`] = error.movedTo;
           }
@@ -418,6 +420,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
       onOutsideFilter: config.onOutsideFilter ?? ((key, reason) => log(`Jira: ${key} ${reason}`)),
       self: async () => (await myself()).actor.id,
       read,
+      missed: (ref) => looks.soon(ref.id),
       now,
       ...(records ? { records } : {}),
     })

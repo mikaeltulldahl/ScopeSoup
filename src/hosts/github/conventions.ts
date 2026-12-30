@@ -16,6 +16,7 @@ import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
 import { workRef } from "./map.ts";
 import type { PushRights } from "./pushRights.ts";
+import type { RewriteLooks } from "../rewriteLooks.ts";
 import type { RestComment, RestTimelineEvent } from "./rest.ts";
 
 export type MarkerKind = "question" | "answer" | "rewrite" | "merged" | "batch" | "assumption" | "moved";
@@ -529,6 +530,8 @@ export interface ConventionsDeps {
   records?: Records;
   /** Who besides the token may answer: people with push rights to the repository (#482). */
   pushRights: PushRights;
+  /** The issues with a waiting rewrite, which the polls look at in turn. */
+  looks: RewriteLooks;
 }
 
 /**
@@ -584,8 +587,9 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     return changed;
   }
 
-  /** Issues with an open question, or open with a rewrite that waits. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
+  /** Issues with an open question. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
   const parkedIssues = new Set<string>();
+  const { looks } = deps;
   /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`), and when they may be read again for it. */
   const unsure = new Map<string, number>();
 
@@ -615,8 +619,9 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       if (reopened) filled.merged.reopened = reopened;
     }
     const open = (filled.openQuestions?.length ?? 0) > 0;
-    if (open || (filled.hostState === "open" && filled.hostRecord?.rewrite)) parkedIssues.add(item.ref.id);
+    if (open) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
+    looks.waits(item.ref.id, !open && filled.hostState === "open" && filled.hostRecord?.rewrite !== undefined);
     // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
     // change; after a refusal only while a question or a rewrite waits there (a rewrite with no open question is decided by an answer
     // comment too), so a lasting one does not keep every issue it met.
@@ -636,11 +641,11 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     (a?.size ?? 0) === b.size && [...b].every(([id, comment]) => a?.get(id)?.body === comment.body);
 
   /**
-   * The parkedIssues issues whose comments changed since the last look, with what `kept` holds updated. An issue whose comments
+   * The parkedIssues issues, and those whose turn it is (`rewriteLooks.ts`), whose comments changed since the last look, with what `kept` holds updated. An issue whose comments
    * cannot be listed any more (moved: 301, deleted: 410, or 404) goes into `gone`, and is parked no more.
    */
   async function relistParked(changed: Set<string>, gone: Set<string>): Promise<void> {
-    for (const id of [...parkedIssues]) {
+    for (const id of new Set([...parkedIssues, ...looks.next()])) {
       if (!kept) continue;
       let got: Awaited<ReturnType<typeof commentsOf>>;
       try {
@@ -648,10 +653,13 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       } catch (error) {
         if (!(error instanceof GitHubError && [301, 404, 410].includes(error.status))) throw error;
         parkedIssues.delete(id);
+        looks.waits(id, false);
+        looks.looked(id);
         kept.delete(id);
         gone.add(id);
         continue;
       }
+      looks.looked(id);
       // A 304 is not enough: another read of the same list (a board's answer, a write's check) may have taken the change first.
       if (sameComments(kept.get(id), got.comments)) continue;
       if (got.comments.size > 0) kept.set(id, got.comments);

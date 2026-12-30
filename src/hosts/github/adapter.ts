@@ -10,6 +10,7 @@ import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { Records } from "../records.ts";
 import { besideHost, checkVerdicts, recordWrites, withRecords, writeVerdicts } from "../records.ts";
+import { rewriteLooks } from "../rewriteLooks.ts";
 import type { ThreadRead } from "../threadWrites.ts";
 import { threadWrites } from "../threadWrites.ts";
 import { pushRights } from "./pushRights.ts";
@@ -242,8 +243,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
 
   // Who may answer: people with push rights, asked of GitHub and kept a while (#482).
   const rights = pushRights(client, now, config.onRightsRefused ?? ((line: string) => console.warn(line)));
+  const looks = rewriteLooks();
   const commented = config.conventions
-    ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
+    ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, looks, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
   const work = records ? withRecords(commented, records, scope.host) : commented;
 
@@ -616,6 +618,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       name: "GitHub",
       nameOf: refLabelOf,
       read: threadOf,
+      missed: (subject) => looks.soon(subject.id),
       description: async (subject) => {
         const body = (await reread(subject)).body ?? "";
         return { sha: sha256(body), text: splitBody(body).description };

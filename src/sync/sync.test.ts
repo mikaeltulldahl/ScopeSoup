@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
-import { type Host, type HostEvent, NotPermitted, type Page } from "../ports/host.ts";
+import { AskGone, type Host, type HostEvent, NotPermitted, type Page } from "../ports/host.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { buildBoard } from "../core/board.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { REWRITES_A_POLL } from "../hosts/rewriteLooks.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { createSync } from "./sync.ts";
 import { storeRead } from "./storeRead.ts";
@@ -526,22 +527,38 @@ test("GitHub: a waiting rewrite with no question, whose comment is deleted, leav
   assert.equal(stored().hostRecord?.rewrite, undefined);
 });
 
-test("GitHub: a poll does not list the comments of a closed Item whose rewrite nobody decided (#543)", async () => {
-  const { fake, host, one, question, sync, stored } = await onGitHub();
-  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
-  await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
-  const listed: string[] = [];
-  const real = fake.fetch;
-  fake.fetch = (url, init) => {
-    if (url.includes("/issues/1/comments")) listed.push(url);
-    return real(url, init);
+test("GitHub: a quiet poll looks at two of 30 waiting rewrites, in turn, at none of a closed Item, and at once at one whose answer was refused (#543)", async () => {
+  const ids = Array.from({ length: 30 }, (_, n) => n + 1);
+  const fake = fakeIssues("harbour/tides", ids);
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: (url, init) => fake.fetch(url, init), allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
+  const store = openStore(":memory:");
+  const refs = ids.map((id): Ref => ({ host: "github", kind: "work", id: String(id) }));
+  const rewrites: string[] = [];
+  for (const ref of refs) rewrites.push((await host.write!.postRewrite!(ref, { round: 1, text: "Show the tides in metres.", original: "Show the tides." }))!.id);
+  /** One poll, and the issues whose comments it listed. */
+  const poll = async (): Promise<string[]> => {
+    fake.clear();
+    assert.deepEqual((await syncHost(store, host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => fake.clock)).filter((failure) => failure.part === "work"), []);
+    return fake.calls.flatMap((call) => /\/issues\/(\d+)\/comments/.exec(call)?.[1] ?? []);
   };
-  for (let n = 0; n < 3; n++) await sync();
-  assert.ok(listed.length > 0);
-  await host.write!.closeWork!(one, "Not needed.");
-  for (let n = 0; n < 3; n++) await sync();
-  assert.equal(stored().state, "done");
-  listed.length = 0;
-  for (let n = 0; n < 3; n++) await sync();
-  assert.deepEqual(listed, []);
+  const shown = (at: number): string | undefined => store.get<WorkItem>(refs[at]!)?.hostRecord?.rewrite?.id;
+  for (let n = 0; n < 3; n++) await poll();
+  const turns: string[] = [];
+  for (let n = 0; n < 15; n++) {
+    const looked = await poll();
+    assert.equal(looked.length, REWRITES_A_POLL);
+    turns.push(...looked);
+  }
+  assert.equal(new Set(turns).size, 30);
+  // Not one of the two whose turn is next.
+  const last = Number(turns.at(-1)) - 1;
+  fake.deleteComment(Number(rewrites[last]));
+  await poll();
+  assert.equal(shown(last), rewrites[last]);
+  await assert.rejects(host.write!.checkRewrite!(refs[last]!, rewrites[last]!), AskGone);
+  await poll();
+  assert.equal(shown(last), undefined);
+  for (const ref of refs) await host.write!.closeWork!(ref, "Not needed.");
+  for (let n = 0; n < 3; n++) await poll();
+  assert.deepEqual(await poll(), []);
 });
