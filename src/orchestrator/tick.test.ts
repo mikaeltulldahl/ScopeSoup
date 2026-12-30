@@ -7375,6 +7375,7 @@ test("a rewrite of another Item made from a text a person changed since is dropp
     await tick(deps);
     const rewrite = rewriteOf(w.job("2"))!;
     assert.equal(rewrite.questions.length, 1, when);
+    assert.equal(rewrite.questions[0]!.context, when === "never" || when === "title" ? undefined : "Triage of 1 also gave a rewrite of the description. It was dropped, as the description was changed meanwhile.", when);
     const kept = when === "never" || when === "title";
     assert.equal(rewrite.text, kept ? ABOUT_REWRITE : "Wind units, by hand.", when);
     assert.equal(rewrite.original, kept ? "Wind units." : "Wind units, by hand.", when);

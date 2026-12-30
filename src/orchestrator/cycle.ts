@@ -2771,10 +2771,10 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     if (jobNow(store, ctx.jobs, key) !== existing) continue;
     ctx.forget("orchestrator.about_other_wait", key);
     const askedBy = [...new Set(entries.map((each) => each.askedBy))];
-    const questions = entries.flatMap((each) => each.questions);
     // As the claim read it: a person can have changed the description since the tick's read.
     const now = store.get<WorkItem>(item.ref) ?? item;
     const rewrites = store.tx(() => currentRewrites(ctx, now, entries));
+    const questions = rewrites.flatMap((each) => each.questions);
     const original = now.body?.trim() ?? "";
     // Compared with the description as it is now: whitespace alone, or the Verification field appended again, is no change. Entries
     // here have questions: a rewrite alone is a proposed rewrite (`keepAboutOthers`), which leaves the job alone.
