@@ -244,7 +244,7 @@ export function mergeQueueSetup(config: ProjectConfig, options: MergeQueueOption
   let checkCommandFrom: string;
   if (config.checkCommand) {
     checkCommand = config.checkCommand;
-    checkCommandFrom = "the configuration file";
+    checkCommandFrom = "the project's shared settings";
   } else {
     const proposed = proposeCheckCommand(config.repoPath, options);
     checkCommand = proposed.command;
