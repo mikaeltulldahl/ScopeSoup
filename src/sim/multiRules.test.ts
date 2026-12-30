@@ -351,3 +351,23 @@ describe("M16: what a person answered is over on every machine (#437)", () => {
     assert.equal(set("Ada set it.", [split, size("small"), person(2, "answer", { answer: "Size set to small.", toSet: "1@x" })]), null);
   });
 });
+
+describe("on GitHub, the rules across machines read what a person did there, and what still waits for the records (#543)", () => {
+  const issue = { ...item, ref: { host: "github", kind: "work", id: "A-1" } as const };
+  const GH = "github:work:A-1";
+  const gh = (over: Partial<MachineObs> & { name: string }): MachineObs => machine(over.name, { items: [issue], ...over });
+  const on = (machines: MachineObs[], log: string[], step = 1, over: Partial<MultiObs> = {}): MultiObs => ({ ...obs(machines, log, step), host: "github", ...over });
+  const triage = (step: number) => ({ step, request: { ...started(step).request, subject: issue.ref } });
+  const asking: Job = { ...parked, item: issue.ref };
+
+  it("M9: a size a person set on the other board is theirs, though the line names Scope Soup as its writer", () => {
+    const a = gh({ name: "laptop-a", jobs: { [GH]: { ...asking, at: atStep("triage") } }, started: [triage(2)] });
+    const b = gh({ name: "laptop-b" });
+    const went = on([{ ...a, started: [triage(2)] }, b], [claimed(0, "laptop-a")], 2);
+    const then = (...lines: string[]): string | null => fires(went, on([a, b], [claimed(0, "laptop-a"), ...lines], 3));
+    assert.equal(then(line(1, "laptop-b", "scope", { size: "small", paths: [], person: "Ada" })), null);
+    assert.match(then(line(1, "laptop-b", "scope", { size: "small", paths: [] })) ?? "", /laptop-a went on after the last person's input on it \(step 0\), and laptop-b wrote a scope line on it too/, "a triage's size");
+    assert.match(then(line(1, "laptop-b", "scope", { size: "small", paths: [], person: "Ada" }), line(1, "laptop-b", "revision", { sha: "b1" })) ?? "", /laptop-b wrote a revision line on it too/, "and it went on itself");
+  });
+
+});

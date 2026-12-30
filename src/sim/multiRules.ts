@@ -418,8 +418,8 @@ export const MULTI_RULES: MultiRule[] = [
         for (const entry of entries.slice(read[id] ?? 0)) {
           if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
           // GitHub's records name Scope Soup as the writer of what a person did on a board: an edit (all but the blockers a triage found),
-          // the links they set or accepted, and their answer, which on the meta branch are the person's lines.
-          if (o.host === "github" && (entry.kind === "answered" || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
+          // the links they set or accepted, a size they set (the line names them), and their answer, which on the meta branch are the person's lines.
+          if (o.host === "github" && (entry.kind === "answered" || (entry.kind === "scope" && typeof entry.data.person === "string") || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
           // Nor does a machine go on that ends its own question (a size set smaller, #369): whoever wins the claim then does.
           if (entry.kind === "answer" && entries.some((each) => each.kind === "question" && each.by.machine === entry.by.machine && Date.parse(each.at) === Date.parse(String(entry.data.to)))) continue;
           // A session's end line is the write-up of the session it ends: the step that session started at.
