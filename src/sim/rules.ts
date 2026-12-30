@@ -52,6 +52,8 @@ const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
+/** The card says that its step waits only for a free slot. */
+const saysSlot = (reason: string): boolean => /(waiting|waits) for (a free agent slot|an implementor session|a reviewer session)/.test(reason);
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
   for (const each of list) {
     const found = f(each);
@@ -272,12 +274,16 @@ export const RULES: Rule[] = [
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
-        if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        // The pace comes before the timer and the caps (#211), and the product's pace also holds back what the checker's does not know of.
+        const paced = /held back by usage pacing/.test(card.reason);
+        if (i.w.kind === "start" && i.w.cause === "timer" && !paced && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
         // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
         const step = i.w.kind === "start" ? i.w : i.next;
-        if (step?.cause === "cap" && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        if (step?.cause === "cap" && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Only a step with nothing else before it waits for a slot, in any lane: what holds it is said in its place (#542).
+        if (step && step.cause !== "slot" && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });

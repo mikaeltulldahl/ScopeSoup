@@ -67,6 +67,8 @@ export interface Snapshot {
   usageHistory?: UsageSample[];
   /** Usage pacing holds the next session back (the orchestrator's last tick, #223). */
   paced?: PaceHold;
+  /** The roles whose start a usage budget holds back (the orchestrator's last tick), each with when it goes on, when that is known (#542). */
+  budgetHeld?: Partial<Record<Step, { resumeAt?: string }>>;
   /**
    * How many things wait for a person now, and the caps on new triage and new work as the orchestrator's last tick had them (#223): a
    * card whose step they hold back says so. Absent before the first tick.

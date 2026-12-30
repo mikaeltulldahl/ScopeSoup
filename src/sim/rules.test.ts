@@ -166,6 +166,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", waits("ready; waiting for a free agent slot", { job: job("A-1") }, work)) ?? "", /its implement step waits until fewer things wait for a person/);
     assert.equal(fires("A1", waits("ready; new work waits: 5 things wait for you (it starts below 5)", { job: job("A-1") }, work)), null);
   });
+  it("A1", "a card in any lane that waits for a slot or a session while something else holds its step (#542)", () => {
+    const at = (cause: Extract<W, { kind: "start" }>["cause"], reason: string) => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "in-progress", reason }) })] });
+    for (const cause of ["switch", "level", "usage", "pace", "claim", "elsewhere", "same-files"] as const) {
+      assert.match(fires("A1", at(cause, "its implement step waits for a free agent slot")) ?? "", new RegExp(`its implement step waits \\(${cause}\\), but the card says`));
+      assert.match(fires("A1", at(cause, "the checks failed on the current revision; waiting for an implementor session")) ?? "", /but the card says/);
+    }
+    assert.equal(fires("A1", at("slot", "its implement step waits for a free agent slot")), null);
+    assert.equal(fires("A1", at("switch", "its implement step is next, but implementors are paused (Resume on In progress)")), null);
+  });
   it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
     const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
     assert.match(fires("A1", fresh({ kind: "start", role: "triage", cause: "slot" })) ?? "", /the product's waitsFor says start\(triage, slot\), the checker's W is not-started, with triage \(cap\) as its first step/);

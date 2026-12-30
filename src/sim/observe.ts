@@ -341,7 +341,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(job ? { phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}) } : {}),
       facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item), ...(clearWithoutTriage(item) ? { skipsTriage: true } : {}) },
       world: {
-        now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
+        now: at, switches, level: world.configNow.level, usageHolds: () => usageReserve, paceHolds: () => live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
         claimedElsewhere: !!holder && holder.actor.bot === true && (!job || holder.actor.id !== claimant) && (!holder.until || holder.until > at),
         workElsewhere: workElsewhere(job, item),

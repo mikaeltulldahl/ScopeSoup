@@ -211,11 +211,12 @@ export function waitsFor(input: WaitInput): W {
     if (input.busy.some((other) => other.paths.some((p) => paths.includes(p)) || mine.includes(other.key.split(":").pop()!) || other.conflicts.includes(id))) return start("same-files");
   }
   const picked = pickedFor(job, STEP_PICK[role]);
+  // A switch the level does not show yet is not what holds it.
+  if (STEP_LEVEL[role] > input.level && !picked) return start("level");
   // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (#156); below it,
   // Stop (every role's switch stopped) holds the pick too (#482).
   const stopped = Object.values(input.switches).every((each) => each === "stopped");
   if (input.switches[role] !== "started" && (!picked || input.level >= STEP_LEVEL[role] || stopped)) return start("switch");
-  if (STEP_LEVEL[role] > input.level && !picked) return start("level");
   if (input.usageReserve) return start("usage");
   if (input.paceHolds) return start("pace");
   const notBefore = waitingOf(job)?.notBefore;
@@ -245,8 +246,8 @@ export function firstStep(input: WaitInput, w: W): FirstStep | undefined {
   const sized = item.labels.some((label) => ["size:small", "size:medium"].includes(label.trim().toLowerCase()));
   const role: Role = input.level >= 2 && sized ? "implement" : "triage";
   const cause = (): StartCause => {
-    if (input.switches[role] !== "started") return "switch";
     if (STEP_LEVEL[role] > input.level) return "level";
+    if (input.switches[role] !== "started") return "switch";
     if (input.usageReserve) return "usage";
     if (input.paceHolds) return "pace";
     // Any agent's claim that stands: with no job here, this machine's own left over holds it too.

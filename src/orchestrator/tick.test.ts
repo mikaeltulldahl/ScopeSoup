@@ -1265,6 +1265,8 @@ test("the budget: at it nothing starts, and the event says until when", async ()
   assert.deepEqual([report.running, report.queued], [0, 1]);
   assert.match(report.idle ?? "", /5-hour window is at 85 %/);
   assert.match(w.reasons("orchestrator.budget_wait")[0] ?? "", /Waiting until the reset at 2026-11-18T12:00:00.000Z/);
+  // The board's cards say it for each role (#542).
+  assert.deepEqual(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()).budgetHeld?.triage, { resumeAt: "2026-11-18T12:00:00.000Z" });
   await w.run();
   assert.equal(w.events("orchestrator.budget_wait").length, 1);
 
