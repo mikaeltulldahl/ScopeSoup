@@ -902,6 +902,20 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("A7", answered(poll, 1), answered(tick, 2, [failed]), answered(tick, 2)) ?? "", stuck, "the next tick");
   });
 
+  test("F3: an issue the tick before read closed is closed here now, and its slot is filled", () => {
+    const running = watch(poll, [seen("1001", session, {}, { job: jobAt("1001") }), seen("1002", notStarted)]);
+    const read = watch(tick, [seen("1001", { kind: "nothing" }, { state: "done" }, { job: jobAt("1001") }), seen("1002", notStarted)]);
+    const stopped = [event("orchestrator.stopped", "1001"), event("orchestrator.job_closed", "1001")];
+    const start = { session: "s2", item: key("1002"), role: "triage", request: {} } as unknown as StartObs;
+    const created: ScopeSoupEvent = { seq: 2, at: AT, kind: "session.created", actor: "orchestrator", data: { subject: ref("1002") } };
+    const next = (events: ScopeSoupEvent[], starts: StartObs[] = []): Observation => watch(tick, [seen("1001", { kind: "nothing" }, { state: "done" }), seen("1002", starts.length > 0 ? session : notStarted, {}, starts.length > 0 ? { job: jobAt("1002") } : {})], { events, started: starts });
+    assert.equal(fires("F3", running, read, next(stopped)), null);
+    assert.equal(fires("F3", running, read, next([...stopped, created, event("orchestrator.started", "1002")], [start])), null);
+    assert.match(fires("F3", running, read, next([created, event("orchestrator.started", "1002")], [start])) ?? "", /wrote session.created/, "no session ended, so no slot was freed");
+    assert.match(fires("F3", running, read, next([...stopped, event("orchestrator.step", "1002")])) ?? "", /wrote orchestrator.step about 1002/, "another Item");
+    assert.match(fires("F3", running, read, read, next(stopped)) ?? "", /wrote orchestrator.stopped about 1001/, "read two ticks before");
+  });
+
   test("P1: GitHub's clock never runs back between two machines' writes, and a label a poll missed is still found", async () => {
     // laptop-b's clock is behind laptop-a's by what laptop-a's own requests took.
     const site = new GithubSite(1, Date.parse(AT));
