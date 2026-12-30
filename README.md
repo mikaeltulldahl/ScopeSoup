@@ -64,7 +64,7 @@ Needs Node 22.18 or newer, pnpm and git. `pnpm web:build` is needed once: after 
 2. Onboard: in a Claude Code session in your repository, run `/scopesoup:scopesoup-onboard`. It asks three questions, shows one summary, and acts on one yes. It writes this machine's config outside the repository and never commits in your clone. Install the plugin once, in any Claude Code session: `/plugin marketplace add mikaeltulldahl/scopesoup`, then `/plugin install scopesoup@scopesoup`.
 3. Open the board: `scopesoup open`.
 
-A new project starts at level 0 and paused. Nothing runs until you raise the level and press "Resume".
+A new project starts at level 0 and paused. Nothing runs until you raise the level and press "Resume". On an account you already used this week, the default budgets (80 % of each window's even pace) may then hold every session for days: the markers on the Usage page change them, up to "No cap".
 
 To leave, `scopesoup offboard` lists everything Scope Soup made (work in progress, Items, what is on the remote, what is on this machine) and removes each group only on your yes, after exporting the Items to Markdown. Your history and your checkout are left alone.
 

@@ -40,6 +40,23 @@ describe("the claim that stands", () => {
   });
 });
 
+test("a claim whose push lost to the machine that has the Item names it; one that could not be shared for another reason is said to wait (#565)", async () => {
+  const remote = memoryRecords(() => T(0));
+  const [a, b] = [remote.machine("laptop-a"), remote.machine("laptop-b")];
+  const on = (records: typeof a) => recordWrites({ records, now: () => Date.parse(T(0)), assignee: async () => undefined });
+  // Laptop-a's claim lands first, and every push of laptop-b is refused, though each brings the others' lines.
+  let first = true;
+  const racing: typeof b = { ...b, append: async (lines) => {
+    if (first) await on(a).claim(ONE, { until: T(60) });
+    first = false;
+    await b.append(lines);
+    return { shared: "pending", problem: "the remote kept moving" };
+  } };
+  assert.deepEqual(await on(racing).claim(ONE, { until: T(60) }), { won: false, why: "scopesoup on laptop-a claimed it first" });
+  assert.equal(liveClaim(recordIn(await a.read("now"), ONE), Date.parse(T(1)))?.machine, "laptop-a");
+  await assert.rejects(on(racing).claim({ ...ONE, id: "2" }, { until: T(60) }), /could not be shared with the other machines \(the remote kept moving\)/);
+});
+
 test("the newest vote counts, 0 clears it; lines folded into a field are not in the log", () => {
   assert.equal(foldRecord(ONE, [line(1, "a", "vote", { vote: 2 }), line(1, "b", "vote", { vote: -1.5 })]).vote, -1.5);
   const cleared = foldRecord(ONE, [line(1, "a", "vote", { vote: 2 }), line(2, "a", "session", { role: "triage" }), line(3, "a", "vote", { vote: 0 })]);

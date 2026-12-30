@@ -56,7 +56,7 @@ export function checkConfigFile(file: string, readFile: (path: string) => string
   // The setup of a fresh clone, as onboarding wrote it.
   if (config.setupCommand) lines.push(`  setup ${config.setupCommand.join(" ")}, again when ${config.setupWatch ? config.setupWatch.join(", ") || "nothing (it runs once per folder)" : "a lockfile"} changes`);
   // The check only reads: an older format is migrated, and written, when Scope Soup starts.
-  if (result.from < CONFIG_VERSION) lines.push(`  The file is format ${result.from}: Scope Soup migrates it to format ${CONFIG_VERSION} when it starts, keeping a copy of the old file. It changes:`);
+  if (result.from < CONFIG_VERSION) lines.push(`  The file is format ${result.from}: Scope Soup migrates it to format ${CONFIG_VERSION} when it starts, keeping a copy of the old file. ${result.notices.length > 0 ? "It changes:" : "Only the format's number changes."}`);
   for (const notice of result.notices) lines.push(`  Notice: ${notice}`);
   const advice = recommendations(config);
   if (advice.length === 0) lines.push("No recommendations.");

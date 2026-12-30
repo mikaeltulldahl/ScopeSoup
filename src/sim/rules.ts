@@ -11,7 +11,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
-import type { Restructured } from "./world.ts";
+import type { Request, Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
@@ -53,6 +53,8 @@ const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
+/** The card says that its step waits only for a free slot. */
+const saysSlot = (reason: string): boolean => /(waiting|waits) for (a free agent slot|an implementor session|a reviewer session)/.test(reason);
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
   for (const each of list) {
     const found = f(each);
@@ -284,17 +286,22 @@ export const RULES: Rule[] = [
         // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine.
         if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level < 4) {
           const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
-          if (says && !says.test(card.reason) && !/not pushed yet/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
+          if (says && !says.test(card.reason) && !/not pushed yet|remote can be read/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
         }
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
-        if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        // The pace comes before the timer and the caps (#211), and the product's pace also holds back what the checker's does not know of:
+        // its words are taken only while the snapshot has such a hold.
+        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
+        if (i.w.kind === "start" && i.w.cause === "timer" && !paced && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
         // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
         const step = i.w.kind === "start" ? i.w : i.next;
-        if (step?.cause === "cap" && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        if (step?.cause === "cap" && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Only a step with nothing else before it waits for a slot, in any lane: what holds it is said in its place (#542).
+        if (step && step.cause !== "slot" && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
@@ -442,8 +449,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "A6",
-    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot.",
+    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot, and it names the slots only when an Item waits for one (#542).",
     check(o, prev) {
+      if (o.tick?.idle && !meanwhile(o)) {
+        const waits = (...causes: string[]): boolean => o.items.some((i) => [i.w.kind === "start" ? i.w : undefined, i.next].some((step) => step && causes.includes(step.cause)));
+        // Another machine's claim, as this store read it, is asked for again when a slot is free.
+        if (/session slots? (is|are) in use/.test(o.tick.idle) && !waits("slot", "claim")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no Item waits for a slot`;
+        if (/the free slot is kept/.test(o.tick.idle) && !waits("timer")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no step of work under way starts in a moment`;
+      }
       if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;
@@ -465,6 +478,8 @@ export const RULES: Rule[] = [
         // Another open question on it (another machine's park), or a rewrite another Item's triage proposed, is a person's turn of its own.
         if (card && (card.actor === "anyone" || card.actor === "person") && card.waits !== "a push that fails" && !i.item.needsDecision && !proposalTurn(card.reason)) return `everything ${i.id} asked is answered, but it is a person's turn ("${card.reason}")`;
         if (i.served?.parked?.ask && i.served.parked.ask.is !== "answered-elsewhere") return `everything ${i.id} asked is answered, but its page still asks (${i.served.parked.ask.is})`;
+        const [move, refused] = Object.entries(i.served?.moves ?? {}).find(([, each]) => /waits for an answer/.test(each?.why ?? "")) ?? [];
+        if (move) return `everything ${i.id} asked is answered, but its page refuses ${move}: ${refused!.why}`;
         const before = prevOf(prev, i.key);
         if (!isTick(o) || before?.w.kind !== "answered" || parkedOf(before.job)?.at !== parkedOf(i.job)?.at || before.job?.parks !== i.job?.parks) return null;
         if (i.job?.unpushed || before.job?.unpushed) return null;
@@ -571,8 +586,11 @@ export const RULES: Rule[] = [
   },
   {
     id: "B5",
-    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451).",
+    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451); and a decision on a triage's rewrite, refused because that rewrite waits no more, had written nothing (#525).",
     check(o) {
+      const code = (r: Request): string | undefined => (r.response as { error?: { code?: string } } | null)?.error?.code;
+      const halfTaken = o.requests.find((r) => r.path === "/api/rewrite" && r.item && ["NO_REWRITE", "PARKED_CHANGED", "ANSWERS_MISSING"].includes(code(r) ?? "") && r.wrote);
+      if (halfTaken) return `the person's ${String(halfTaken.body.action)} of ${halfTaken.item}'s rewrite was written to the host and then refused (${code(halfTaken)})`;
       if (o.action.kind !== "inside-tick") return null;
       const dropped = new Set<string>();
       for (const e of o.events) {
