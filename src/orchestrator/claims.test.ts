@@ -155,6 +155,26 @@ test("a claim whose every push lost to the machine that has the Item names it, a
   for (const each of [b, a]) assert.equal((await listed(each))[0]?.holder?.actor.id, "scopesoup@laptop-a");
 });
 
+test("a renewal made offline does not take the Item back from the machine that claimed it once the shared claim had run out (#565)", async () => {
+  const remote = origin();
+  const a = laptop(remote, "laptop-a", "A");
+  const b = laptop(remote, "laptop-b", "B");
+  await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
+  assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
+  const tip = a.clone.git(["rev-parse", REF]);
+  a.clone.git(["remote", "set-url", "origin", `${remote.dir}-gone`]);
+  a.clock.ms += 61 * 60_000;
+  for (let i = 0; i < 2; i++) await assert.rejects(a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), WriteLater);
+  assert.equal(a.clone.git(["rev-parse", REF]), tip, "nothing waits for a later push");
+  b.clock.ms = a.clock.ms + 64 * 60_000;
+  assert.deepEqual(await b.actions.claim(ref("A-1"), untilFrom(b, 120), at(b)), { won: true });
+  // Laptop-a is back: it shares what waited, and learns who has the Item.
+  a.clone.git(["remote", "set-url", "origin", remote.dir]);
+  a.clock.ms = b.clock.ms;
+  assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: false, why: "held by scopesoup on laptop-b" });
+  assert.equal((await listed(b))[0]?.holder?.actor.id, "scopesoup@laptop-b");
+});
+
 test("a shared meta branch with writes on is claimed on by itself, with no rule in any file; one with no remote is not", () => {
   const remote = origin();
   const a = laptop(remote, "laptop-a", "A");

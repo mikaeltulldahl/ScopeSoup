@@ -180,7 +180,6 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         deps.store.put(read!, "sync", new Date().toISOString());
         return { won: false, why: `held by ${before.actor.name}` };
       }
-      const renews = before !== undefined && before.actor.id === me && holdStands(before, Date.parse(at));
       // A claim written in the same second as an earlier identical one (a release and a claim again within one tick, which every wait
       // for a person's answers makes, #271) is that line again, which the fold drops (#243). So its `until` is set past this machine's
       // claims written since (each `until` this far out was written this second or later), which makes it a line of its own. Nobody
@@ -189,8 +188,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       for (let attempt = 0; attempt < 2; attempt++) {
         const lasts = new Date(Date.parse(until) + (since + attempt) * 1000).toISOString();
         // Other machines see the claim only once it is shared; one that is not shared protects nothing, and must not take the Item from
-        // the machine that has it when it is pushed later (#565). A renewal's line may go later: the claim it renews is shared.
-        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, renews ? {} : { onlyShared: true }).catch((error: unknown) => {
+        // the machine that has it when it is pushed later (#565): also not a renewal, once the claim it renews ran out and another took it.
+        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, { onlyShared: true }).catch((error: unknown) => {
           if (error instanceof WriteLater) return { shared: "pending" as const, problem: error.message };
           throw error;
         });
