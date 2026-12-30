@@ -16,8 +16,9 @@ import { parkedOf, rewritePosted } from "../orchestrator/jobs.ts";
 import { itemStamp } from "../core/item-page.ts";
 import { readRequests } from "../hosts/metaBranch/requests.ts";
 import { serializeLogLine } from "../hosts/metaBranch/serialize.ts";
+import { foldRecord } from "../hosts/records.ts";
 import { refKey } from "../model/types.ts";
-import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { WriteLater } from "../ports/host.ts";
 import type { PickRequestPort } from "../server/server.ts";
 import { knownAnswers } from "../store/answers.ts";
@@ -148,6 +149,10 @@ export interface Machine {
   othersActedAt: number;
   /** Ticks run with the remote up and no race due (M9). */
   onlineTicks: number;
+  /** GitHub: the Items whose claim it let go in its own copy of the records and not on their remote, each with the step first seen (M9). */
+  releasing: Map<string, number>;
+  /** The step of its last sync that could reach the records' remote, which takes the lines that wait here along. */
+  sharedAt: number;
 }
 
 /** A step of a multiplayer run, as plain data. */
@@ -276,7 +281,7 @@ export class MultiWorld {
       const git = new FakeGit(this.origin);
       git.machine = name;
       const machine: Machine = {
-        index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index, options.on), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0,
+        index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index, options.on), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0, releasing: new Map(), sharedAt: 0,
         world: undefined as unknown as SimWorld,
       };
       machine.world = new SimWorld(options, { machine: name, idPrefix: name.slice(-1).toUpperCase(), remote: link as unknown as MetaRemote, git, requests: this.requestPort(machine), skew: machine.skew, ...(this.site ? { site: this.site } : {}) });
@@ -494,6 +499,7 @@ export class MultiWorld {
         main: m.world.git.main,
         onlineTicks: m.onlineTicks,
         syncedAt: m.syncedAt,
+        releasing: [...m.releasing].filter(([, since]) => since >= m.sharedAt).map(([key]) => key),
         blockers: Object.fromEntries(withOutbox(m.world.items(), loadOutbox(m.world.store), m.world.jobs()).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
         owing: m.world.items().filter((item) => owedLines(loadOutbox(m.world.store), item, m.world.jobs()).length > 0).map((item) => refKey(item.ref)),
         owesJobLines: m.world.items().filter((item) => owedJobLine(m.world.store, item.ref) !== undefined).map((item) => refKey(item.ref)),
@@ -575,6 +581,12 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     const elsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests.filter((r) => r.step > since && r.step <= world.step))
       .map((r) => (r.path === "/api/item/edit" && r.body.state === "todo" ? { ...r, body: { ...r.body, lane: "todo" } } : r));
     if (o.github) {
+      if (action.kind === "sync" && m.link.down === 0 && !o.github.recordsOffline) m.sharedAt = world.step;
+      for (const i of o.items) {
+        const holder = (lines: readonly LogRecord[]): string | undefined => foldRecord(i.item.ref, lines).claim?.machine;
+        if (holder(world.site!.fake.records.of(i.item.ref)) !== m.name || holder(o.github.mine(i.item.ref)) === m.name) m.releasing.delete(i.key);
+        else if (!m.releasing.has(i.key)) m.releasing.set(i.key, world.step);
+      }
       // What people did on GitHub itself since this machine was last checked is no machine's own: each reads it at its next poll.
       o.requests = [...o.requests, ...world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests.filter((r) => r.onGithub && r.step > m.checkedAt))];
       // Parked on it, or still posting it with its questions (tried again at each of that machine's ticks).

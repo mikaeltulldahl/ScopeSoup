@@ -3,12 +3,20 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type { CardView } from "../core/views.ts";
+import type { LogRecord, OpenQuestion, ScopeSoupEvent, WorkItem } from "../model/types.ts";
+import type { Job, JobAt } from "../orchestrator/jobs.ts";
+import { atStep } from "../orchestrator/jobs.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
+import { GithubSite, SimGithub } from "./github.ts";
 import { GITHUB_RULES } from "./githubRules.ts";
 import type { MultiAction, MultiOptions } from "./multi.ts";
 import { playMulti } from "./multi.ts";
+import type { GithubObs, ItemObs, Observation, StartObs } from "./observe.ts";
 import type { RunOptions } from "./play.ts";
 import { play } from "./play.ts";
-import type { Action } from "./world.ts";
+import type { W } from "./waits.ts";
+import type { Action, Ledger } from "./world.ts";
 
 type Shrunk = Omit<RunOptions, "items" | "level" | "slots"> & { items: number; level: number; slots: number };
 
@@ -719,4 +727,73 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 0 } },
     ]);
   });
+});
+
+// Built by hand: what a corrected rule reads as right, and beside it the real violation it still fails on.
+
+const AT = "2026-11-18T10:00:00.000Z";
+const at = (seconds: number): string => new Date(Date.parse(AT) + seconds * 1000).toISOString();
+const ref = (id: string) => ({ host: "github", kind: "work" as const, id });
+const key = (id: string): string => `github:work:${id}`;
+const tick: Action = { kind: "tick" };
+const poll: Action = { kind: "sync" };
+const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: `Item ${id}`, state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT, ...over });
+const jobAt = (id: string, where: JobAt = atStep("triage"), over: Partial<Job> = {}): Job => ({ item: ref(id), workspace: "w", branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: AT, at: where, ...over });
+const cardOf = (id: string, over: Partial<CardView> = {}): CardView => ({ ref: ref(id), label: id, title: `Item ${id}`, key: key(id), lane: "todo", actor: "agent", reason: "", tone: "neutral", unblocks: 0, needsDecision: false, ...over }) as CardView;
+/** An Item as the store has it (`mine`), and as GitHub has it (`there`; the same, when not given). */
+const seen = (id: string, w: W, mine: Partial<WorkItem> = {}, over: Partial<ItemObs> = {}, there: Partial<WorkItem> = mine): ItemObs => ({ key: key(id), id, item: work(id, mine), host: work(id, there), w, paths: [], used: [], live: [], ...over });
+const ledger = (over: Partial<Ledger> = {}): Ledger => ({ requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over });
+const github = (over: Partial<GithubObs> = {}): GithubObs => ({
+  posted: [], asked: new Map(), labels: new Map(), soupClosed: new Map(), bodies: new Map(), touched: [], login: "scopesoup", skews: new Map(), polled: false, full: false, rightsUnread: false, linksUnread: false, limited: false, recordsDown: false,
+  recordsOffline: false, troubles: 0, closed: new Set(), mine: () => [], ...over,
+});
+const watch = (action: Action, items: ItemObs[], over: Partial<Observation> = {}, there: Partial<GithubObs> = {}): Observation => ({
+  host: "github", machine: "laptop-a", seed: 1, step: 1, action, at: AT, level: 4, slots: 2, switches: { triage: "started", implement: "started", review: "started", mergeQueue: "started" }, usageReserve: false, overPace: false, kickBlocked: false,
+  waiting: 0, caps: { triage: 2, work: 5 }, retriageShare: 0.05, fair: false, items, sessions: [], started: [], liveCount: 0, events: [], lastSeq: 0, answers: [], tick: null, tickError: null, git: {} as Observation["git"], ledger: ledger(), requests: [],
+  remote: { refusedRewrites: 0, down: false, items: 0, retries: 0 }, queued: [], draining: false, fairTicks: 0, github: github(there), ...over,
+});
+/** Runs the rule over the observations in order with one memo, and returns the first thing it says is wrong. */
+function fires(id: string, ...steps: Observation[]): string | null {
+  const rule = GITHUB_RULES.find((each) => each.id === id)!;
+  const memo = {};
+  let prev: Observation | undefined;
+  for (const o of steps) {
+    const found = rule.check(o, prev, memo);
+    if (found) return found;
+    prev = o;
+  }
+  return null;
+}
+const event = (kind: string, id: string, data: Record<string, unknown> = {}): ScopeSoupEvent => ({ seq: 1, at: AT, kind, subject: key(id), actor: "orchestrator", data });
+const question = (id: string, text = "Which one?"): OpenQuestion => ({ id, at: AT, question: text, by: { who: "scopesoup", agent: true, machine: "laptop-a" } }) as OpenQuestion;
+const parkedAt = (over: Record<string, unknown> = {}): JobAt => ({ kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Which one?", at: AT }, ...over }) as JobAt;
+const questionsAt = (...questions: string[]): JobAt => ({ kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Which one?", at: AT, questions } }) as JobAt;
+const holds: W = { kind: "person", why: "holds" };
+const notStarted: W = { kind: "not-started" };
+const asksOne: W = { kind: "person", why: "answer", n: 1 };
+const session: W = { kind: "session", role: "triage" };
+/** Another machine's Scope Soup's claim. */
+const theirs = (until: string): WorkItem["holder"] => ({ actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until });
+
+describe("a corrected rule on GitHub still fails on the real violation beside it (#543)", { concurrency: 1 }, () => {
+  test("K3 and K4: a link the records keep is on the machine that wrote it while their remote cannot be reached", () => {
+    const line: LogRecord = { at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "links", fields: { add: { related: ["1002"] }, remove: {} } };
+    const mine = (item: { id: string }): LogRecord[] => (item.id === "1001" ? [line] : []);
+    const edited = { step: 1, path: "/api/item/link", item: "1001", body: { ref: key("1001"), add: { type: "related", item: key("1002") } }, status: 200, response: {} };
+    // GitHub cannot be read either: `host` is null.
+    const added = (there: Partial<GithubObs>, host: null | WorkItem = null): Observation => watch({ kind: "sync" }, [seen("1001", notStarted, {}, { host }), seen("1002", notStarted, {}, { host })], { requests: [edited] }, there);
+    assert.equal(fires("K3", added({ recordsOffline: true, mine })), null);
+    assert.match(fires("K3", added({ recordsOffline: true })) ?? "", /was answered as added, but the host does not have it/, "written nowhere");
+    assert.match(fires("K3", added({ mine }, work("1001"))) ?? "", /was answered as added, but the host does not have it/, "the remote can be reached, and does not have it");
+
+    const rewrite = { original: "Old.", text: "New.", round: 1, questions: [{ question: "Triage proposes a link: 1001 is related to 1002.", options: [{ label: "Accept" }, { label: "Reject" }], link: { type: "related", item: ref("1002") } }] };
+    const before = watch(poll, [seen("1001", asksOne, {}, { job: jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite } })) }), seen("1002", notStarted)]);
+    const accepted = (there: Partial<GithubObs>): Observation => watch(poll, [seen("1001", notStarted, {}, { job: jobAt("1001") }), seen("1002", notStarted)], {
+      requests: [{ step: 2, path: "/api/rewrite", item: "1001", body: { ref: key("1001"), action: "accept", answers: ["Accept"] }, status: 200, response: {} }],
+    }, there);
+    assert.equal(fires("K4", before, accepted({ recordsOffline: true, mine })), null);
+    assert.match(fires("K4", before, accepted({ recordsOffline: true })) ?? "", /accepted link "1001 related 1002" is not on the host/, "written nowhere");
+    assert.match(fires("K4", before, accepted({ mine })) ?? "", /accepted link "1001 related 1002" is not on the host/, "the remote can be reached, and does not have it");
+  });
+
 });

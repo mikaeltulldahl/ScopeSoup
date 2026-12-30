@@ -2,6 +2,7 @@
 // its reason, and the P rules, which are about GitHub alone.
 
 import { readMarker } from "../hosts/github/conventions.ts";
+import { foldRecord } from "../hosts/records.ts";
 import { refKey } from "../model/types.ts";
 import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
 import { askOf, parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
@@ -51,6 +52,10 @@ const shownRing = (why: string): Reading => ({
 
 /** A tick while GitHub cannot be reached or refuses every request after a rate limit does not count as one that could have done it. */
 const unreachedTicks = (why: string): Reading => ({ why, as: (o) => (isTick(o) && (o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o) });
+/** While the records' remote cannot be reached, the links it keeps as this machine wrote them: its own copy has the lines that wait. */
+const keptHere = (o: Observation): Observation => (o.github?.recordsOffline
+  ? { ...o, items: o.items.map((i) => ({ ...i, host: { ...(i.host ?? i.item), links: [...foldRecord(i.item.ref, o.github!.mine(i.item.ref)).links].flatMap(([type, ids]) => ids.map((id) => ({ type, item: { ...i.item.ref, id } }))) } })) } : o);
+
 
 /**
  * Each write to GitHub takes 300 ms of the clock, also inside a tick, which reads the time once at its start: an Item whose timer ran out
@@ -205,9 +210,10 @@ const READINGS: Record<string, Reading> = {
     as: (o, memo) => ({ ...o, requests: [...o.requests.map((r) => (r.landed ? { ...r, status: 200 } : r)), ...unread(o, memo)] }),
   },
   K3: {
-    why: "a link made on GitHub is there by itself; GitHub reports it at the next read of the relationships; and a link the records keep waits on this machine while their remote cannot be reached",
-    as: (o) => ({ ...o, requests: o.requests.filter((r) => !r.onGithub), items: o.github?.recordsOffline ? o.items.map((i) => ({ ...i, host: i.host && { ...i.host, links: i.item.links ?? [] } })) : o.items }),
+    why: "a link made on GitHub is there by itself; GitHub reports it at the next read of the relationships; and a link the records keep waits on this machine while their remote cannot be reached, also while GitHub cannot be either",
+    as: (o) => keptHere({ ...o, requests: o.requests.filter((r) => !r.onGithub) }),
   },
+  K4: { why: "as K3: an accepted link the records keep waits on this machine while their remote cannot be reached", as: (o) => keptHere(o) },
   E4: {
     why: "the escalation of a merge is a comment there, not a question line of the log: the machine that goes on after a person's answer reads no more of it, and no more is asked of it",
     as: (o) => ({ ...o, git: { ...o.git, mainMoves: o.git.mainMoves.filter((move) => !(o.github?.posted ?? []).some((each) => `${o.host}:work:${each.issue}` === move.item && !!each.machine && each.machine !== o.machine && MERGED_UNTOLD.test(each.comment.body ?? ""))) } }),

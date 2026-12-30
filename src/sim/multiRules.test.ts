@@ -370,4 +370,14 @@ describe("on GitHub, the rules across machines read what a person did there, and
     assert.match(then(line(1, "laptop-b", "scope", { size: "small", paths: [], person: "Ada" }), line(1, "laptop-b", "revision", { sha: "b1" })) ?? "", /laptop-b wrote a revision line on it too/, "and it went on itself");
   });
 
+  it("M9: a claim let go while the records' remote was down stands there until this machine's next sync, and no longer", () => {
+    const held = [claimed(0, "laptop-b")];
+    const b = (ticks: number, over: Partial<MachineObs> = {}) => gh({ name: "laptop-b", jobs: { [GH]: asking }, onlineTicks: ticks, ...over });
+    const kept = /A-1 only waits for a person's answers on laptop-b/;
+    assert.equal(fires(on([b(3, { releasing: [GH] })], held), on([b(4, { releasing: [GH] })], held), on([b(9, { releasing: [GH] })], held)), null);
+    assert.match(fires(on([b(3)], held), on([b(4)], held)) ?? "", kept, "no release written");
+    assert.match(fires(on([b(3, { releasing: [GH] })], held), on([b(4)], held), on([b(5)], held)) ?? "", kept, "it synced, and the release did not go out");
+    assert.match(fires(on([b(3, { releasing: ["github:work:A-2"] })], held), on([b(4, { releasing: ["github:work:A-2"] })], held)) ?? "", kept, "another Item's release");
+  });
+
 });

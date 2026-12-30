@@ -45,6 +45,8 @@ export interface MachineObs {
   main: string;
   /** The step of this machine's last sync with the meta remote up. */
   syncedAt: number;
+  /** On GitHub: the Items whose claim it let go, in a line that waits here since its last sync with the records' remote up. */
+  releasing?: string[];
   /** The blockers this machine's tick and board read (an owed line too), by Item key: blocker ids, sorted. */
   blockers: Record<string, string[]>;
   /** The Items whose log this machine still owes lines, its outbox (written again by its ticks, #337 step 3). */
@@ -352,7 +354,9 @@ export const MULTI_RULES: MultiRule[] = [
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
           const holder = agentOn(o, idOf(key));
           const holds = holder?.machine === m.name && holder.until > m.now;
-          if (!waits || !holds || m.down || m.live.includes(key)) {
+          // Let go while the records' remote was down: the line waits here, and the first sync after the outage takes it along. No tick does.
+          const releasing = m.releasing?.includes(key) === true;
+          if (!waits || !holds || m.down || m.live.includes(key) || releasing) {
             delete seen[id];
             delete seen[`${id}|answered`];
             continue;
