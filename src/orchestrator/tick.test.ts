@@ -47,6 +47,7 @@ import { readOnlyActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
 import { sessionResultKey } from "./runner.ts";
+import { readOwedLabels } from "./owedLabels.ts";
 import { tick, WRAP_UP } from "./tick.ts";
 import { overturnIntoWork, overturnsFor, takesOverturn } from "./overturns.ts";
 import { syncHost } from "../sync/syncHost.ts";
@@ -119,6 +120,8 @@ interface FakeRunner extends AgentRunner {
   attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
+  /** The remote's branch cannot be read (`pushedHead`). */
+  remoteUnread?: boolean;
   deleted: string[];
   stops: string[];
   paths: string[];
@@ -223,6 +226,10 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     },
     async unpushed() {
       return runner.aheadOfRemote ?? true;
+    },
+    async pushedHead() {
+      if (runner.remoteUnread) throw new Error("the remote did not answer");
+      return runner.aheadOfRemote === false ? (runner.headSha ?? HEAD) : null;
     },
     async start(request) {
       const session: Session = {
@@ -640,6 +647,23 @@ test("a commit made while a person's review waits, and the setting no longer ask
   await w.run();
   assert.deepEqual(queue.enqueued, [], "the new commit is not handed over");
   assert.equal(stepAt(w.job("1")!), "review");
+});
+
+test("a commit made while the approved change is handed to the merge queue sends it back to review (#591)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+  w.queue = queue;
+  const given: string[] = [];
+  queue.enqueue = async (_item, _branch, _repo, _paths, approved) => {
+    given.push(approved);
+    w.runner.headSha = "6".repeat(40);
+    return { ok: false, reason: "The branch moved.", moved: "6".repeat(40) };
+  };
+  await toHandOver(w);
+  assert.deepEqual(given, [HEAD]);
+  assert.equal(w.job("1")?.queued, undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.equal(parkedOf(w.job("1")), undefined, "nobody is asked");
 });
 
 test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (#482)", async () => {
@@ -1543,10 +1567,59 @@ test("a session that said done but did not merge and named no pull request: a pe
   const said = w.reasons("orchestrator.escalated")[0] ?? "";
   assert.match(said, /does not contain scopesoup\/1/);
   assert.match(said, /no pull request/);
-  assert.match(said, /in the clone [^ ]*clone\./);
-  assert.match(said, /git -C "[^"]*clone" push origin scopesoup\/1/);
+  // Nothing pushes it here (claims are not shared), and the remote does not have it.
+  assert.match(said, /origin did not have the work, which was only on laptop-a, in the clone [^ ]*clone\. To get it merged, first, on laptop-a, run: git -C "[^"]*clone" push origin scopesoup\/1 Then open a pull request/);
   assert.equal(w.reasons("orchestrator.merged").length, 0);
   assert.equal(w.reasons("orchestrator.handed_over").length, 0);
+});
+
+test("the escalation of a branch not merged says where the branch is: on the remote, only on this machine, or not known (#598)", async () => {
+  const told = async (set: (w: World) => void) => {
+    const w = world(config({ rules: STAGE1 }), [item("1")]);
+    w.runner.merges = false;
+    set(w);
+    await toHandOver(w);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    const said = w.reasons("orchestrator.escalated")[0] ?? "";
+    // The host is told the same words, which every machine's board shows.
+    assert.ok(w.hostWrites.some((text) => text.includes(said)), said);
+    return { w, said: said.slice(said.indexOf("The change is not lost: ")) };
+  };
+
+  // Scope Soup pushes it before a person is told, so no path of this machine is named.
+  const shared = await told((w) => { w.claims = true; });
+  assert.ok(shared.w.runner.saved.includes("push scopesoup/1"));
+  assert.match(shared.said, /^The change is not lost: scopesoup\/1 is on origin\. To get it merged, open a pull request from it, or merge it by hand\. Answer here/);
+  assert.equal(shared.w.job("1")?.unpushed, undefined);
+  assert.ok(shared.w.runner.released.length > 0, "its worktree is free");
+
+  // A hook refuses the commit: the push is owed, the words name the machine, and that a push alone would leave something behind.
+  const failing = await told((w) => { w.claims = true; w.runner.saveFails = true; });
+  assert.match(failing.said, /origin did not have the work, which was only on laptop-a, in the clone \S+\. Some of it is not committed, as the commit was refused: commit it there first\. Scope Soup there tries again to push it\. To get it merged, first, on laptop-a, run: git -C/);
+  assert.ok(failing.w.job("1")?.unpushed);
+  assert.equal(failing.w.runner.attempts, 2, "once in the tick that parks it, and once in the one after");
+
+  // The remote stopped answering at the push: what it has is not known.
+  const gone = await told((w) => { w.claims = true; w.runner.pushBranch = async () => { throw new Error("no route to host"); }; w.runner.remoteUnread = true; });
+  assert.match(gone.said, /Whether it is on origin too could not be read when this was written\. Scope Soup there tries again/);
+  assert.doesNotMatch(gone.said, /did not have|commit was refused/);
+
+  // Another machine pushed commits that conflict: the remote has the branch, and a plain push of this one is refused.
+  const apart = await told((w) => {
+    w.claims = true;
+    w.runner.pushBranch = async () => { throw new MergeConflict("origin's scopesoup/1 has commits this one lacks"); };
+    w.runner.pushedHead = async () => "9".repeat(40);
+  });
+  assert.match(apart.said, /origin had commits on scopesoup\/1 that the work on laptop-a, in the clone \S+, does not have, so a plain push of it is refused\. To get it merged, bring the two together there/);
+  assert.doesNotMatch(apart.said, /git -C|tries again/);
+
+  // Nothing pushes it (singleplayer), but the session did.
+  const byHand = await told((w) => { w.runner.aheadOfRemote = false; });
+  assert.match(byHand.said, /scopesoup\/1 is on origin\./);
+  assert.deepEqual(byHand.w.runner.saved, []);
+
+  const unread = await told((w) => { w.runner.remoteUnread = true; });
+  assert.match(unread.said, /The branch is on laptop-a, in the clone \S+\. Whether it is on origin too could not be read/);
 });
 
 test("a failed setup parks the Item for a person with the setup's reason, not counted as a failed attempt; its output never reaches the host", async () => {
@@ -4710,6 +4783,83 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
   }
 });
 
+// On an issue host a person can be assigned at any moment, over this machine's claim too; in singleplayer no machine holds a claim.
+for (const claims of [true, false]) {
+  test(`no session starts by itself on an Item a person took since its last session${claims ? "" : ", without shared claims"}: a hold's end, a restart, a retry, the end of a usage wait, a stage timeout`, async () => {
+    const ada = { actor: { id: "ada", name: "Ada", bot: false } };
+    for (const how of ["hold over", "restart", "failed", "limit", "timeout", "stalled", "while it is prepared"] as const) {
+      const w = world(config(), [item("1")]);
+      if (claims) {
+        w.claimant = "scopesoup@laptop-a";
+        w.claims = true;
+      }
+      const take = (): void => void w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: ada }, "sync", new Date(w.clock.ms).toISOString());
+      await w.run();
+      await step(w, "1", "succeeded", TRIAGE_OK);
+      assert.deepEqual(roles(w), ["triage", "implement"], how);
+      if (how === "hold over" || how === "restart") {
+        await step(w, "1", "succeeded", BLOCKED);
+        assert.equal(keepsOf(w.job("1"))?.is, "holding", how);
+        take();
+        if (how === "restart") w.runner.instance = "run-2";
+        else w.clock.ms += 3 * 3600_000;
+      } else if (how === "while it is prepared") {
+        w.runner.end("1", "failed");
+        await w.run();
+        w.runner.takeWorkspace = async () => {
+          take();
+          return null;
+        };
+        w.clock.ms += 3 * 3600_000;
+      } else {
+        w.runner.end("1", how === "timeout" ? "failed" : how, undefined, how === "limit" ? { resumeAt: new Date(w.clock.ms + 3600_000).toISOString() } : how === "timeout" ? { endReason: "Timed out: still running after 120 minutes. Killed." } : {});
+        await w.run();
+        take();
+        w.clock.ms += 3 * 3600_000;
+      }
+      const before = w.runner.requests.length;
+      await w.run();
+      w.clock.ms += 3 * 3600_000;
+      await w.run();
+      assert.equal(w.runner.requests.length, before, `${how}: nothing starts while Ada holds it`);
+      assert.ok(w.job("1"), `${how}: the job stays`);
+      if (how === "hold over" || how === "restart") {
+        assert.equal(keepsOf(w.job("1")), undefined, `${how}: the hold is over, and its slot is free`);
+        assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /Ada holds it now, so its implementor was not resumed to wrap up/, how);
+        assert.ok(parkedOf(w.job("1")), `${how}: its question still waits`);
+        assert.ok(w.job("1")?.resumeWith?.startsWith(WRAPPED_UP), how);
+      }
+      // Let go again, it goes on: at its next step, or from the answer.
+      w.runner.takeWorkspace = async () => null;
+      const { holder: _, ...free } = w.store.get<WorkItem>(ref("1"))!;
+      w.store.put(free as WorkItem, "sync", new Date(w.clock.ms).toISOString());
+      if (parkedOf(w.job("1"))) assert.ok(releaseJob(w.store, ref("1"), "Bo", new Date(w.clock.ms).toISOString(), "answered"), how);
+      w.clock.ms += 1000;
+      await w.run();
+      assert.equal(w.runner.requests.length, before + 1, `${how}: it goes on once Ada lets go`);
+    }
+  });
+}
+
+test("a new Item a person takes while its first session is prepared gives back what was taken for it", async () => {
+  for (const claims of [true, false]) {
+    const w = world(config(), [item("1")]);
+    if (claims) {
+      w.claimant = "scopesoup@laptop-a";
+      w.claims = true;
+    }
+    w.runner.takeWorkspace = async () => {
+      w.store.put(item("1", { holder: { actor: { id: "ada", name: "Ada", bot: false } } }), "sync", new Date(w.clock.ms).toISOString());
+      return null;
+    };
+    await w.run();
+    assert.equal(w.runner.requests.length, 0);
+    assert.equal(w.job("1"), undefined);
+    assert.ok(w.runner.released.includes(workspaceKey(ref("1"))), "its workspace goes back");
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), claims, "and its claim, where claims are shared");
+  }
+});
+
 // A person answered while a held implementor wrapped up, and a restart lost the wrap-up. The first tick ends the hold and goes on here with
 // the answer, also while the work's push fails: this machine keeps the claim and the worktree, and the push is still owed (#337 step 4,
 // multiplayer seeds 52 and 644). So it does while the push conflicts with another machine's: the implementor's session is told to merge
@@ -6311,12 +6461,13 @@ test("a rewrite that keeps the description and asks nothing goes on at once; an 
 const TWO_QUESTIONS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }, { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] };
 
 /** Item 1 gets a triage session on a fake GitHub; asking, settling and the re-reads are the real ones. `clocked`: the host reads the world's clock. */
-async function questionWorld(clocked = false, numbers: number[] = [1]) {
+async function questionWorld(clocked = false, numbers: number[] = [1], body = "Show the tides.") {
   // As the fake issue has it: the description the triage reads.
-  const w = world(config(), [ghItem("1", { body: "Show the tides." })]);
+  const w = world(config(), [ghItem("1", { body })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", numbers);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  fake.issues.get("1")!.body = body;
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(clocked ? { now: () => w.clock.ms } : {}) });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
@@ -6550,6 +6701,44 @@ test("questions GitHub does not take (the label is dropped) post nothing, write 
   assert.match(parked?.reason ?? "", /^github could not be written: .* The questions were: Round up or down\? Which unit\?/);
 });
 
+test("a needs-decision label that stayed when an answer landed is taken off by a later tick, again until it goes, and not while a question waits (#588)", async () => {
+  for (const how of ["once", "for a while", "for good", "asked again"] as const) {
+    const { w, fake, host, deps } = await questionWorld();
+    const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+    w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [QUESTION] });
+    await tick(deps);
+    const [id] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
+    assert.deepEqual(labelsOn(fake), ["scopesoup:needs-decision"], how);
+    fake.dropsLabels = true;
+    assert.deepEqual(await real.answerQuestion!(ghRef("1"), id!, { answer: "down", by: "Ada" }), { open: 0 }, how);
+    // The board released the job with the answer, so no tick settles its questions.
+    assert.ok(releaseJob(w.store, ghRef("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"), how);
+    assert.deepEqual(labelsOn(fake), ["scopesoup:needs-decision"], how);
+    if (how === "for a while" || how === "for good") {
+      await tick(deps);
+      assert.equal(readOwedLabels(w.store).length, 1, how);
+      assert.equal(w.reasons("orchestrator.label_wait").length, 1, how);
+      const calls = fake.calls.filter((call) => call.startsWith("DELETE")).length;
+      w.clock.ms += 60_000;
+      await tick(deps);
+      assert.equal(fake.calls.filter((call) => call.startsWith("DELETE")).length, calls, `${how}: not at every tick`);
+    }
+    if (how === "for good") {
+      w.clock.ms += 25 * 3600_000;
+      await tick(deps);
+      assert.deepEqual(readOwedLabels(w.store), [], how);
+      assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /could not be removed for a day, and is left to a person/);
+      continue;
+    }
+    fake.dropsLabels = false;
+    if (how === "asked again") await real.askQuestions!(ghRef("1"), [{ question: "Split it?", options: ["Yes", "No"], parked: "needs-decision", step: "triage" }]);
+    w.clock.ms += 5 * 60_000;
+    await tick(deps);
+    assert.deepEqual(readOwedLabels(w.store), [], how);
+    assert.deepEqual(labelsOn(fake), how === "asked again" ? ["scopesoup:needs-decision"] : [], how);
+  }
+});
+
 // --- on GitHub each triage round's rewrite is a comment, and so is a proposed restructuring ---
 
 test("a triage round posts its rewrite as a comment with the hash of the body it read, and its questions as question comments naming it", async () => {
@@ -6583,6 +6772,22 @@ test("a description a person changes on GitHub while the triage runs: the rewrit
   assert.deepEqual(readMarker(rewrite!.body)?.data, { v: 1, round: 1, bodySha: createHash("sha256").update("Show the tides.").digest("hex") });
   assert.equal(rewriteOf(loadJobs(w.store)[ghKey("1")])?.original, "Show the tides.");
   await assert.rejects(deps.actions.checkRewrite!(ghRef("1"), String(rewrite!.id)), { name: "BodyChanged" });
+});
+
+test("a change past what is kept of a long description refuses Accept too, and a changed title does not (#543)", async () => {
+  const long = `Show the tides. ${"Every harbour has its own table. ".repeat(300)}`.trim();
+  for (const when of ["the end of the description", "the title"]) {
+    const { w, fake, deps, sync } = await questionWorld(false, [1], long);
+    const issue = fake.issues.get("1")!;
+    if (when === "the title") issue.title = "Tides by day";
+    else issue.body = `${long} Also by day.`;
+    await sync();
+    w.runner.end("1", "succeeded", TRIAGE);
+    await tick(deps);
+    const accept = deps.actions.checkRewrite!(ghRef("1"), String(fake.comments.get("1")![0]!.id));
+    if (when === "the title") await accept;
+    else await assert.rejects(accept, { name: "BodyChanged" });
+  }
 });
 
 test("a rewrite over 60,000 characters stays on the board, and the parked Item says so", async () => {
