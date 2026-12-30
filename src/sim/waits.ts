@@ -47,7 +47,7 @@ export interface WaitInput {
   workCapped?: boolean;
   /** The same for the cap on new triage. */
   triageCapped?: boolean;
-  /** A change that is not its own work is open or merged for it: no tick starts it as new. */
+  /** A change is open or merged for it: its card is not a To do card's (another's change holds it back; its own is work from before). */
   covered?: boolean;
   now: string;
   /** Live sessions in all, and the limit. */
@@ -232,7 +232,7 @@ export function waitsFor(input: WaitInput): W {
 /**
  * Where W is `not-started` for an Item with no job that a tick takes as new: the step its job would start with, and the first cause in
  * #211's order that keeps it from starting (#542). Undefined for any other W, and when no tick takes the Item as new (a draft, a question
- * of its own, a change that covers it, a state that is not To do or a person's bare In progress mark). Every new Item starts with its
+ * of its own, a change open or merged for it, a state that is not To do or a person's bare In progress mark). Every new Item starts with its
  * triage, but for one that states its size (a `size:small` or `size:medium` label) from level 2. Rule A1 reads it for the card's words;
  * W itself, which the other rules read, is as before. The checker's own reading, apart from the product's (`readyItems`, the tick's
  * dispatch).

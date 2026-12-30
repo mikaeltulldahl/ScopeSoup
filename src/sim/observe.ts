@@ -309,8 +309,9 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const holds = (sha: string | undefined): boolean => sha !== undefined && world.git.contains(job.head!, sha) === true;
     return !holds(world.git.branches.get(job.branch)) && !holds(world.git.remoteBranches.get(job.branch)) && !holds(world.git.main);
   };
-  // The Items a change that is not their own work is open or merged for.
-  const covered = new Set(store.list<Change>("change").filter((change) => change.state === "open" || change.state === "merged").flatMap((change) => change.works.filter((work) => !(work.host === change.ref.host && work.id === change.ref.id)).map(refKey)));
+  // The Items a change is open or merged for: another's holds the Item back, and with its own (work from before, its job gone) the card
+  // is at the change's stage, whose words are not a To do card's.
+  const covered = new Set(store.list<Change>("change").filter((change) => change.state === "open" || change.state === "merged").flatMap((change) => change.works.map(refKey)));
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
