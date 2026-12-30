@@ -175,7 +175,7 @@ for (const [name, make] of [["GitHub", githubWorld], ["Jira Cloud", () => jiraWo
   test(`an answer that reached ${name} counts though a later request failed or its reply was lost (#588)`, async () => {
     const config = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
     if (!config.ok) assert.fail(config.errors.join("\n"));
-    for (const how of ["label stays", "label's reply lost", "post's reply lost", "not posted", "answered on the host first"] as const) {
+    for (const how of ["label stays", "label's reply lost", "post's reply lost", "not posted", "read-back fails too", "answered on the host first"] as const) {
       const w = make();
       const store = openStore(":memory:");
       const actions = createHostActions({ host: w.machine("laptop-a").host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config.config, store });
@@ -185,6 +185,10 @@ for (const [name, make] of [["GitHub", githubWorld], ["Jira Cloud", () => jiraWo
       if (how === "label's reply lost") w.fails("label off", 502, "applied");
       if (how === "post's reply lost") w.fails("post", 502, "applied");
       if (how === "not posted") w.fails("post", 500);
+      if (how === "read-back fails too") {
+        w.fails("label off", 500);
+        w.before("label off", async () => w.fails("read issue", 500));
+      }
       if (how === "answered on the host first") await w.says("robin", "A1: down");
       const send = () => actions.answerQuestion!(w.ref, to, { answer: "up", by: "Ada" });
       const known = () => (store.get<WorkItem>(w.ref)?.answers ?? []).map((each) => each.answer);
@@ -192,6 +196,13 @@ for (const [name, make] of [["GitHub", githubWorld], ["Jira Cloud", () => jiraWo
       if (how === "not posted") {
         await assert.rejects(send, how);
         assert.deepEqual(known(), [], how);
+        assert.deepEqual(await send(), { open: 0 }, `${how}: sent again, it goes through`);
+        assert.deepEqual(known(), ["up"], how);
+      } else if (how === "read-back fails too") {
+        await assert.rejects(send, `${how}: not known to be there, so not said to be`);
+        assert.deepEqual(known(), [], how);
+        await assert.rejects(send, AlreadyAnswered, how);
+        assert.deepEqual(known(), ["up"], `${how}: a second try finds it`);
       } else if (how === "post's reply lost" && name !== "GitHub") {
         // Jira's mark of an answer is a second request, never sent: the comment is a plain one, so the refusal is true. Sent again, it counts.
         await assert.rejects(send, how);
