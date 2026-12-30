@@ -110,13 +110,13 @@ test("switches pressed together are one row; upgrades, rewrites rejected and set
     ["settings", "mira", "Level 3 → 4; Models: triage Sonnet → Haiku"],
     ["settings", "mira", "Changed this machine's own settings: settings"],
     ["triage", "ines", "Rejected the triage's rewrite (round 2)"],
-    ["upgrade", "scopesoup", "Upgraded Scope Soup from 0.7.0 to 0.8.0"],
+    ["upgrade", "Scope Soup", "Upgraded Scope Soup from 0.7.0 to 0.8.0"],
     ["switch", "jonas", "Pressed Stop: every switch stopped and running sessions ended"],
-    ["switch", "main-guard", "Paused the implementors"],
+    ["switch", "Scope Soup", "Paused the implementors"],
     ["switch", "mira", "Resumed triage, the implementors and review"],
   ]);
-  assert.equal(rows.find((row) => row.who === "main-guard")!.agent, true);
-  assert.equal(rows.find((row) => row.who === "main-guard")!.detail, "via main-guard");
+  const guard = rows.find((row) => row.text === "Paused the implementors")!;
+  assert.deepEqual([guard.agent, guard.detail], [true, "via main-guard"]);
   assert.deepEqual(rows[2]!.items.map((each) => each.id), ["9"]);
   for (const each of events) assert.ok(ACTIVITY_EVENTS.includes(each.kind), each.kind);
 });
@@ -233,4 +233,31 @@ test("push rights GitHub would not give are a row with the reason (#482)", () =>
   const rows = buildActivity(input({ events }), T0).rows;
   assert.deepEqual(rows.map((row) => [row.kind, row.text, row.detail, row.tone]), [["settings", "Who has push rights to harbour/tides could not be read on GitHub", reason, "bad"]]);
   assert.ok(ACTIVITY_EVENTS.includes("github.push_rights_refused"));
+});
+
+test("Scope Soup has one name in every row, and an agent's draft the name of its role (#519)", () => {
+  const works = [
+    work(1, { log: [line(-90, SOUP, "question", { question: "Which datum?" }), line(-80, SOUP, "session", { outcome: "succeeded" })] }),
+    work(2, { merged: { at: at(-70), sha: "1111111aaaa", target: "main" } }),
+    work(3, { log: [line(-60, SOUP, "created", { proposedBy: "demo:work:1", role: "triage", draft: "d" })] }),
+  ];
+  const events = [
+    event(-65, "orchestrator.merged", "orchestrator", { sha: "2222222bbbb" }, "demo:work:4"),
+    event(-60, "orchestrator.drafts_filed", "orchestrator", { drafts: ["demo:work:3"] }, "demo:work:1"),
+    event(-59, "orchestrator.drafts_filed", "orchestrator", { role: "reviewer", drafts: ["demo:work:5"] }, "demo:work:1"),
+    event(-58, "orchestrator.drafts_filed", "orchestrator", { drafts: ["demo:work:6"] }, "demo:work:1"),
+    event(-50, "control.implement_paused", "main-guard"),
+    event(-40, "scopesoup.upgraded", "scopesoup", { from: "0.7.0", to: "0.8.0" }),
+    event(-30, "media.expired", "scopesoup", { names: ["a.png"] }, "demo:work:1"),
+  ];
+  const rows = buildActivity(input({ works, events }), T0).rows;
+  assert.equal(rows.length, 11);
+  assert.deepEqual([...new Set(rows.map((row) => row.who))].sort(), ["Scope Soup", "reviewer", "triage"]);
+  // None of them is among the people in the filter.
+  assert.deepEqual(rows.filter((row) => !row.agent), []);
+});
+
+test("an Item started over says so, not the log's own field name (#519)", () => {
+  const item = work(1, { log: [line(-20, MIRA, "edited", { changed: ["work"], restart: "todo", via: "Put back in To do", after: 2 }), line(-10, MIRA, "edited", { changed: ["work"], restart: "triage", via: "Triage", after: 2 })] });
+  assert.deepEqual(buildActivity(input({ works: [item] }), T0).rows.map((row) => row.text), ["Started the Item over at triage: the work so far is dropped", "Started the Item over: the work so far is dropped"]);
 });

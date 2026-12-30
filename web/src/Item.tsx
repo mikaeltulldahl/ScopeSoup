@@ -2,6 +2,7 @@
 
 import type { ConflictVersions, DecisionOption, ParkedRewrite } from "../../src/model/types.ts";
 import type { RestructureOp } from "../../src/model/restructure.ts";
+import { shownWriter } from "../../src/model/logWords.ts";
 import type { LostText as LostTextOf } from "../../src/core/movedText.ts";
 import { lostText } from "../../src/core/movedText.ts";
 import { OP_LINK_TYPES, OP_LINK_WORDS, opName } from "../../src/model/restructure.ts";
@@ -699,7 +700,7 @@ function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
       id: `q:${question.id ?? question.at}`, question: question.question, options: question.options,
       ...(question.recommendation ? { recommendation: question.recommendation } : {}), ...(question.context ? { context: question.context } : {}),
       ...(question.multiSelect ? { multiSelect: true } : {}), ...(question.fixed ? { fixed: true } : {}),
-      asked: `Asked by ${question.by.who}${question.by.agent ? " (agent)" : ""}${question.by.machine ? ` on ${question.by.machine}` : ""} ${ago(question.at, now)}.`,
+      asked: `Asked by ${shownWriter(question.by)}${question.by.agent ? " (agent)" : ""}${question.by.machine ? ` on ${question.by.machine}` : ""} ${ago(question.at, now)}.`,
       entry: { to: question.at },
     });
   }
