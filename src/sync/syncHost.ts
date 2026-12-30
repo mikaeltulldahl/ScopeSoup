@@ -4,8 +4,9 @@ import { childMap } from "../core/links.ts";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Host, Page, Relationships } from "../ports/host.ts";
-import { isOlderRead, NotPermitted, WorkGone } from "../ports/host.ts";
+import { NotPermitted, WorkGone } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
+import { storeRead } from "./storeRead.ts";
 
 export const ACTOR = "sync";
 
@@ -82,9 +83,9 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
   }
   const why = (ref: Ref, movedTo: string | undefined, message?: string): Record<string, unknown> | undefined =>
     movedTo ? { reason: `${ref.id} was moved to ${movedTo} on ${hostId}; it leaves the board.`, movedTo } : message ? { reason: message } : undefined;
-  /** False when what the store has is newer: the read is from a copy of the host's data that is behind. */
+  /** False when what the store has is newer (`storeRead`). */
   const put = (object: { ref: Ref }, at: string): boolean => {
-    if (object.ref.kind === "work" && isOlderRead(store.get<WorkItem>(object.ref), object as WorkItem)) return false;
+    if (object.ref.kind === "work") return storeRead(store, object as WorkItem, at, host.info.machine !== undefined);
     store.put(object, ACTOR, at);
     return true;
   };

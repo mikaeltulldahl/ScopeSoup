@@ -403,7 +403,7 @@ async function onGitHub() {
   const store = openStore(":memory:");
   const one: Ref = { host: "github", kind: "work", id: "1" };
   const asked = await host.write!.askQuestions!(one, [{ question: "Metric?", options: [{ label: "Yes", description: "Metres." }, { label: "No", description: "Feet." }], parked: "needs-decision", step: "triage" }]);
-  const sync = () => syncHost(store, host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => fake.clock);
+  const sync = (full = false) => syncHost(store, host, { full, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => fake.clock);
   for (let n = 0; n < 3; n++) assert.deepEqual((await sync()).filter((failure) => failure.part === "work"), []);
   return { fake, host, store, one, question: asked!.ids[0]!, sync, stored: () => store.get<WorkItem>(one)! };
 }
@@ -445,11 +445,31 @@ test("GitHub: an old read of one issue does not put it over a newer one, in a po
   };
   await sync();
   assert.equal(stored().backlog, undefined, "not back in Backlog");
-  const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => ({}) as ProjectConfig, store });
+  const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => ({}) as ProjectConfig, store, now: () => fake.clock });
   assert.equal(await actions.rewriteThere!(one, "1"), null, "an old read does not say what is there");
   assert.equal(stored().backlog, undefined);
   fake.fetch = real;
   await sync();
   assert.equal(stored().backlog, undefined);
   assert.equal(stored().answers?.[0]?.answer, "Yes");
+});
+
+test("GitHub: an issue whose time went back for good is stored again some seconds later, by a full pass and by a direct read (#543)", async () => {
+  // The project moved to another repository, whose issue of that number is older, or the host's data was put back.
+  for (const by of ["full pass", "direct read"]) {
+    const { fake, host, store, one, sync, stored } = await onGitHub();
+    const later = (ms: number): void => void (fake.clock = new Date(Date.parse(fake.clock) + ms).toISOString());
+    const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => ({}) as ProjectConfig, store, now: () => fake.clock });
+    const read = (): Promise<unknown> => (by === "full pass" ? sync(true) : actions.rewriteThere!(one, "1"));
+    later(60_000);
+    fake.reply(1, "robin", "OWNER", "A1: Yes");
+    await sync();
+    Object.assign(fake.issues.get("1")!, { title: "Another issue", updated_at: new Date(Date.parse(stored().updatedAt) - 86_400_000).toISOString() });
+    later(3000);
+    await read();
+    assert.notEqual(stored().title, "Another issue", "it can be a copy that is behind");
+    later(10_000);
+    await read();
+    assert.equal(stored().title, "Another issue", by);
+  }
 });
