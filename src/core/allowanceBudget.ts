@@ -3,6 +3,7 @@
 // reset day (UTC). Which provider, its unit and its words come in as arguments.
 
 import type { SessionRole } from "../model/types.ts";
+import { clock } from "./forecast.ts";
 import { USAGE_ROLES, usageRole } from "./usage.ts";
 
 export interface AllowancePeriod {
@@ -72,6 +73,7 @@ export interface AllowanceCheckInput extends AllowanceWords {
   /** Share of the allowance kept for people's own use, 0 to 1. */
   reserve: number;
   period: AllowancePeriod;
+  now: string;
 }
 
 export interface AllowanceCheck {
@@ -93,7 +95,7 @@ export function allowanceCheck(input: AllowanceCheckInput): AllowanceCheck {
   const round = (n: number) => Math.round(n * 10) / 10;
   if (input.used >= limit) {
     const resumeAt = new Date(input.period.end).toISOString();
-    return { allow: false, resumeAt, reason: `${input.label} has used ${round(input.used)} of ${input.allowance} ${input.unit} this month; the limit with the reserve is ${round(limit)}. Waiting until the reset at ${resumeAt}.` };
+    return { allow: false, resumeAt, reason: `${input.label} has used ${round(input.used)} of ${input.allowance} ${input.unit} this month; the limit with the reserve is ${round(limit)}. Waiting until the reset at ${clock(new Date(resumeAt), new Date(input.now))}.` };
   }
   return { allow: true, reason: `Within the ${input.label} budget: ${round(input.used)} of ${input.allowance} ${input.unit}, limit ${round(limit)}.` };
 }

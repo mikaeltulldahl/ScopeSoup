@@ -2,6 +2,7 @@
 
 import type { Budget, UsageSample, UsageWindow, UsageWindowKind } from "../model/types.ts";
 import { plural } from "../model/plural.ts";
+import { clock } from "../core/forecast.ts";
 
 export const WINDOW_MS: Record<UsageWindowKind, number> = {
   five_hour: 5 * 3600_000,
@@ -57,7 +58,7 @@ export function decide(input: UsageCheckInput): UsageCheckDecision {
 
   if (sample.status === "rejected") {
     const resumeAt = resetAfterRejection(sample, input.now);
-    if (resumeAt) return { allow: false, resumeAt, reason: `The usage limit is hit. Waiting until the reset at ${resumeAt}.` };
+    if (resumeAt) return { allow: false, resumeAt, reason: `The usage limit is hit. Waiting until the reset at ${clock(new Date(resumeAt), new Date(now))}.` };
     return probe("The limit that was hit has reset");
   }
 
@@ -72,7 +73,7 @@ export function decide(input: UsageCheckInput): UsageCheckDecision {
       return {
         allow: false,
         resumeAt: window.resetsAt,
-        reason: `The ${NAMES[kind]} is at ${pct(window.utilization)}; ${limit < 1 ? `its budget stops new sessions at ${pct(limit)}` : "it is full"}. Waiting until the reset at ${window.resetsAt}.`,
+        reason: `The ${NAMES[kind]} is at ${pct(window.utilization)}; ${limit < 1 ? `its budget stops new sessions at ${pct(limit)}` : "it is full"}. Waiting until the reset at ${clock(new Date(window.resetsAt), new Date(now))}.`,
       };
     }
   }
@@ -81,7 +82,7 @@ export function decide(input: UsageCheckInput): UsageCheckDecision {
   if (unknown.length > 0) {
     if (sample.status === "allowed_warning") {
       const resumeAt = iso(Math.min(...unknown.map((window) => Date.parse(window.resetsAt))));
-      return { allow: false, resumeAt, reason: `The agent warned that a limit is near and gave no figure. Waiting until the reset at ${resumeAt}.` };
+      return { allow: false, resumeAt, reason: `The agent warned that a limit is near and gave no figure. Waiting until the reset at ${clock(new Date(resumeAt), new Date(now))}.` };
     }
     return probe(`The last reading gave no figure for the ${unknown.map((window) => NAMES[window.kind]).join(" and ")}`);
   }

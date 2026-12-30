@@ -20,7 +20,7 @@ import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { providerFor } from "./providers/index.ts";
 import type { SameFilesWait } from "./candidates.ts";
-import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
+import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, heldCounts, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
 import { childMap, childrenOf, conflictsOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
@@ -1342,7 +1342,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const queueWaits = level >= 4 && !mergeQueueOn(store) ? Object.values(jobs).filter((job) => phaseOf(job).at === "hand-over" || (phaseOf(job).at === "queued" && job.queued !== undefined)).length : 0;
       if (queueWaits > 0) paused.push(`${SWITCH_WORDS.mergeQueue} is paused (${plural(queueWaits, "item")} ${queueWaits === 1 ? "waits" : "wait"} for it)`);
       const all = [...paused, ...reasons];
-      report.idle = `Nothing was started because ${all.length > 0 ? all.join("; ") : "no item is ready"}.`;
+      report.idle = `Nothing was started because ${all.length > 0 ? all.map((each) => each.replace(/\.$/, "")).join("; ") : "no item is ready"}.`;
       ctx.say("orchestrator.idle", report.idle, undefined, { running });
       // The board's status line shows the same words; this mirrors the latest event.
       if (store.getValue(KEYS.idle) !== report.idle) store.setValue(KEYS.idle, report.idle);
@@ -1518,8 +1518,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const inBacklog = readiness.held.length;
     reasons.push(`To do is empty${inBacklog > 0 ? ` (${plural(inBacklog, "item")} ${inBacklog === 1 ? "waits" : "wait"} in Backlog for a person to move ${inBacklog === 1 ? "it" : "them"} to To do)` : ""}`);
   } else if (waiting.length + fresh.length === 0 && heldInTodo.length > 0) {
-    const some = heldInTodo.slice(0, 5).map((held) => `${held.item.ref.id} ${held.reason}`).join(", ");
-    reasons.push(`no item is ready (${heldInTodo.length} held: ${some}${heldInTodo.length > 5 ? ", ..." : ""})`);
+    reasons.push(`no item is ready (${heldCounts(heldInTodo)})`);
   }
 
   // 4. The budget. Paid extra usage stops what is running too.

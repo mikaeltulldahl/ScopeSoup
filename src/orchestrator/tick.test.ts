@@ -19,7 +19,8 @@ import { buildBoard } from "../core/board.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
-import { compareItems, readyItems } from "./candidates.ts";
+import { compareItems, heldCounts, readyItems } from "./candidates.ts";
+import { clock as clockWords } from "../core/forecast.ts";
 import { backoffMs, freeingForSplit } from "./cycle.ts";
 import { SET_LARGE, TOO_LARGE } from "./scope.ts";
 import { draftId } from "./drafts.ts";
@@ -1266,7 +1267,9 @@ test("the budget: at it nothing starts, and the event says until when", async ()
   assert.equal(report.wakeAt, "2026-11-18T12:00:00.000Z");
   assert.deepEqual([report.running, report.queued], [0, 1]);
   assert.match(report.idle ?? "", /5-hour window is at 85 %/);
-  assert.match(w.reasons("orchestrator.budget_wait")[0] ?? "", /Waiting until the reset at 2026-11-18T12:00:00.000Z/);
+  // A clock time of the machine, and one full stop (#597).
+  assert.ok(w.reasons("orchestrator.budget_wait")[0]?.endsWith(`Waiting until the reset at ${clockWords(new Date("2026-11-18T12:00:00.000Z"), new Date(w.clock.ms))}.`));
+  assert.match(report.idle ?? "", /Waiting until the reset at [\w :]+[^.]\.$/);
   // The board's cards say it for each role (#542).
   assert.deepEqual(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()).budgetHeld?.triage, { resumeAt: "2026-11-18T12:00:00.000Z" });
   await w.run();
@@ -1368,10 +1371,22 @@ test("start picks from the whole backlog: an old inviteLabel was dropped with a 
   assert.deepEqual([ready.map((each) => each.ref.id), held.map((entry) => `${entry.item.ref.id}: ${entry.reason}`)], [["2"], ["1: already in work (implement)"]]);
 });
 
+test("the status line counts what waits for a person, without the texts of the escalations (#596)", async () => {
+  const w = world(config(), [item("1"), item("2"), item("4", { blockedBy: [ref("1")] })]);
+  const at = new Date(T0).toISOString();
+  const reason = "The implementor said: git -C /srv/clone push origin";
+  const parked = (id: string, as: "escalated" | "queued"): Job => ({ item: ref(id), workspace: workspaceKey(ref(id)), branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), at: { kind: "parked", step: "implement", parked: as === "queued" ? { as, reason, at } : { as, reason, at } } });
+  const jobs = { [refKey(ref("1"))]: parked("1", "escalated"), [refKey(ref("2"))]: parked("2", "escalated"), [refKey(ref("3"))]: parked("3", "queued") };
+  const { held } = readyItems([item("1"), item("2"), item("3"), item("4", { blockedBy: [ref("1")] })], [], jobs, new Date(T0).toISOString());
+  assert.equal(heldCounts(held), "2 wait for a person, 1 is blocked, 1 is in the merge queue");
+  saveJobs(w.store, { [refKey(ref("1"))]: parked("1", "escalated"), [refKey(ref("2"))]: parked("2", "escalated") });
+  assert.equal((await w.run()).idle, "Nothing was started because no item is ready (2 wait for a person, 1 is blocked).");
+});
+
 test("nothing to do says why", async () => {
   const w = world(config(), [item("1", { needsDecision: true }), item("2", { blockedBy: [ref("1")] })]);
   const report = await w.run();
-  assert.equal(report.idle, "Nothing was started because no item is ready (2 held: 1 waits for a decision by a person, 2 blocked by 1).");
+  assert.equal(report.idle, "Nothing was started because no item is ready (1 waits for a person, 1 is blocked).");
   await w.run();
   assert.equal(w.events("orchestrator.idle").length, 1);
   assert.equal((await world(config()).run()).idle, "Nothing was started because To do is empty.");

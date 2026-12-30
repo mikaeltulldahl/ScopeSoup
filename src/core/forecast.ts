@@ -46,12 +46,13 @@ export function resetBetween(before: WindowReading, now: WindowReading): boolean
   return before.resetsAt <= now.at || (!Number.isNaN(now.resetsAt) && now.resetsAt > before.resetsAt);
 }
 
-/** "10:29" today, "Thu 10:29" on another day, in this machine's time zone. */
+/** "10:29" today, "Thu 10:29" within a week, "1 Dec 10:29" further away, in this machine's time zone. */
 export function clock(then: Date, now: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
   const time = `${two(then.getHours())}:${two(then.getMinutes())}`;
   if (then.toDateString() === now.toDateString()) return time;
-  return `${then.toLocaleDateString("en-GB", { weekday: "short" })} ${time}`;
+  const far = Math.abs(then.getTime() - now.getTime()) >= 7 * 24 * 3600_000;
+  return `${then.toLocaleDateString("en-GB", far ? { day: "numeric", month: "short" } : { weekday: "short" })} ${time}`;
 }
 
 /**
