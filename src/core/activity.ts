@@ -5,6 +5,7 @@
 // changed which setting. An event that an Item's log already records is not shown twice. Pure: the caller reads the
 // sources and gives the time. Text from people and agents is data: quoted and cut short, never interpreted.
 
+import { isOwnActor, SCOPE_SOUP, shownWriter } from "../model/logWords.ts";
 import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
 import type { Batch, Change, LogRecord, ScopeSoupEvent, Session, WorkItem } from "../model/types.ts";
 import { asOptions, optionText, refKey } from "../model/types.ts";
@@ -131,7 +132,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
     log.forEach((line, index) => {
       const id = `log:${key}:${index}`;
       const f = line.fields;
-      const who = line.by.agent && line.by.who === "scopesoup" ? "Scope Soup" : line.by.who;
+      const who = shownWriter(line.by);
       const base = { id, at: line.at, who, agent: line.by.agent, items };
       switch (line.kind) {
         case "created":
@@ -141,6 +142,8 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           const via = str(f.via);
           const round = /^triage, round (\d+)/.exec(via);
           if (round) add({ ...base, kind: "triage", text: `Accepted the triage's rewrite (round ${round[1]})`, tone: "good" });
+          // The Item's work itself was dropped (`logRestart`): `changed` has only the log's own word for that.
+          else if (f.restart === "todo" || f.restart === "triage") add({ ...base, kind: "item", text: `Started the Item over${f.restart === "triage" ? " at triage" : ""}: the work so far is dropped` });
           else {
             const changed = Array.isArray(f.changed) ? asOptions(f.changed).map(optionText).join(", ") : str(f.changed).trim().replace(/; /g, ", ");
             add({ ...base, kind: "item", text: `Edited the Item${changed ? `: ${clip(changed, 80)}` : ""}` });
@@ -180,7 +183,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           const usd = num(f.costUsd);
           const use: SessionUse | undefined = usd !== undefined ? { kind: "usd", usd } : sessionId ? input.uses?.get(sessionId) : undefined;
           add({
-            ...base, id, kind: "session", who: ROLE_WHO[role] ?? (role || "agent"), agent: true,
+            ...base, id, kind: "session", who: ROLE_WHO[role] ?? (role || SCOPE_SOUP), agent: true,
             text: sessionText({ model: str(f.model) || undefined, outcome, ms: num(f.durationMs), ...(use ? { use } : {}) }),
             ...(summary ? { detail: clip(summary) } : {}), ...(bad ? { tone: "bad" as const } : {}),
             session: { role: role || "agent", ...(num(f.durationMs) !== undefined ? { ms: num(f.durationMs)! } : {}), ...(use ? { use } : {}) },
@@ -195,7 +198,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
     // A host without a merged line in a log keeps a marker (GitHub).
     if (!mergedLine && work.merged && !work.merged.reopened) {
       const batch = work.merged.batch;
-      add({ id: `merged:${key}`, at: work.merged.at, kind: "merge", who: "Scope Soup", agent: true, items, text: `Merged ${short(work.merged.sha)} to ${work.merged.target}${batch !== undefined ? ` through the merge queue (batch ${batch})` : ""}`, tone: "good" });
+      add({ id: `merged:${key}`, at: work.merged.at, kind: "merge", who: SCOPE_SOUP, agent: true, items, text: `Merged ${short(work.merged.sha)} to ${work.merged.target}${batch !== undefined ? ` through the merge queue (batch ${batch})` : ""}`, tone: "good" });
       logged.add(`merged:${key}`);
     }
     if (mergedLine) logged.add(`merged:${key}`);
@@ -287,7 +290,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
   for (const event of events) {
     const data = obj(event.data);
     const reason = str(data.reason);
-    const base = { id: `event:${event.seq}`, at: event.at, who: event.actor, agent: ["orchestrator", "scopesoup", "queue", "main-guard"].includes(event.actor) };
+    const base = { id: `event:${event.seq}`, at: event.at, who: shownWriter({ who: event.actor, agent: true }), agent: isOwnActor(event.actor) };
     const control = /^control\.(triage|implement|review|merge_queue)_(started|paused)$/.exec(event.kind);
     if (control) {
       const verb = control[2] === "started" ? "Resumed" : "Paused";
@@ -399,7 +402,9 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
       // Draft Items (#339): an agent's proposal (the subject is the source Item), and a person's Approve or Deny.
       case "orchestrator.drafts_filed": {
         const drafts = Array.isArray(data.drafts) ? data.drafts.filter((each): each is string => typeof each === "string") : [];
-        add({ ...base, kind: "draft", items: [...items, ...drafts.flatMap((key) => link(key))], who: "agent", agent: true, text: `Proposed ${drafts.length === 1 ? "a new Item as a draft" : `${drafts.length} new Items as drafts`}`, ...(reason ? { detail: clip(reason) } : {}) });
+        // An event from before it named the role: the draft's own log does, while the draft is known here.
+        const created = drafts.flatMap((key) => works.get(key)?.log ?? []).find((line) => line.kind === "created" && str(line.fields.role));
+        add({ ...base, kind: "draft", items: [...items, ...drafts.flatMap((key) => link(key))], who: str(data.role) || str(created?.fields.role) || SCOPE_SOUP, agent: true, text: `Proposed ${drafts.length === 1 ? "a new Item as a draft" : `${drafts.length} new Items as drafts`}`, ...(reason ? { detail: clip(reason) } : {}) });
         break;
       }
       case "person.draft_decided": {
@@ -412,7 +417,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         break;
       case "media.expired": {
         const names = Array.isArray(data.names) ? data.names.length : 0;
-        add({ ...base, kind: "item", items, who: "Scope Soup", agent: false, text: `Deleted ${names} image${names === 1 ? "" : "s"} after the Item closed (media.keepDaysAfterClose)` });
+        add({ ...base, kind: "item", items, who: SCOPE_SOUP, agent: true, text: `Deleted ${names} image${names === 1 ? "" : "s"} after the Item closed (media.keepDaysAfterClose)` });
         break;
       }
       default:
