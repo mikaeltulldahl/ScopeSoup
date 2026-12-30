@@ -552,7 +552,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B4",
-    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284). A triage's link proposal is off every board at once, and off the host by the next tick (#419).",
+    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284). A triage's link proposal is off every board at once, and off the host by the next tick (#419) that finds no person holding the Item.",
     check(o, _prev, memo) {
       // Per closed Item, how many ticks this machine had run when it first read it closed; a reopen forgets it.
       const ticks = ((memo.ticks as number | undefined) ?? 0) + (isTick(o) ? 1 : 0);
@@ -573,6 +573,9 @@ export const RULES: Rule[] = [
       // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read, or at a fetch since
       // this machine's last tick. The excuse lasts until the next tick; the observations after it judge the question as any other.
       const justRead = (id: string): boolean => !!o.machine && readAt[id] === ticks && (isTick(o) || !!atFetch[id]);
+      // Per Item a person holds, how many ticks had run when they were last seen to: Scope Soup writes nothing on it until they let go.
+      const heldAt = (memo.heldAt ??= {}) as Record<string, number>;
+      for (const i of o.items) if (i.item.holder && !i.item.holder.actor.bot) heldAt[i.id] = ticks;
       const shut = o.items.filter(isClosed).map((i) => i.id);
       const closed = shut.filter((id) => !justRead(id));
       const shown = first(o.items, (i) => {
@@ -588,10 +591,11 @@ export const RULES: Rule[] = [
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
           // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
           // Nor does what Scope Soup adds at the end for the Item whose agent asked it.
-          const words = q.question.replace(/ \(asked by [a-z]+ of \S+\)$/, "").replace(/"[^"]*"/g, '""');
-          // The host has a link proposal until the first tick after the close was read; no board shows it (above).
-          const waits = linksAsked(q.question).filter((id) => readAt[id] === ticks);
-          const named = closed.find((id) => !waits.includes(id) && new RegExp(`\\b${id}\\b`).test(words));
+          // The host has a link proposal until the first tick after the close was read, and after a person let the Item go; no board
+          // shows it (above). What else the question says of the closed Item is judged.
+          const waits = (id: string): boolean => readAt[id] === ticks || heldAt[i.id] === ticks;
+          const words = q.question.replace(/Triage proposes a link: \S+ [a-z ]+ (\S+) (?=")/g, (all, id: string) => (waits(id) ? "" : all)).replace(/ \(asked by [a-z]+ of \S+\)$/, "").replace(/"[^"]*"/g, '""');
+          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(words));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
         }
         return null;

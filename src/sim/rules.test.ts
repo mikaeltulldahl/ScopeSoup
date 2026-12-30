@@ -378,6 +378,24 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const other = "Close A-2 as a duplicate of A-1?";
     assert.match(fires("B4", at(tick, false, other), at(close, true, other)) ?? "", /about A-2, which is closed/);
   });
+  it("B4", "a link proposal about a closed Item stays on the host while a person holds the Item that asks (#543)", () => {
+    const link = 'Triage, round 1: a rewrite of the description and 1 question waits for an answer: 1. Triage proposes a link: A-1 is blocked by A-2 "Tide table".';
+    const [ada, bot] = [{ actor: { id: "Ada@laptop-a", name: "Ada on laptop-a" } }, { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true as const } }];
+    const at = (action: Action, holder: typeof ada | undefined, question = link, asks: string[] = []) => {
+      const asking = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question, options: [] }], ...(holder ? { holder } : {}) });
+      return obs({ action, items: [item("A-1", { kind: "person", why: "rewrite" }, { asks, item: asking, host: asking }), item("A-2", NOTHING, { item: workItem("A-2", { state: "abandoned" }) })] });
+    };
+    const letGo: Action = { kind: "release", item: "A-1" };
+    assert.equal(fires("B4", at(tick, ada), at(tick, ada), at(tick, ada), at(letGo, undefined)), null);
+    // The first tick after they let go takes it off; one that did not, a tick that Scope Soup itself held the Item in, and a board that shows it are wrong.
+    assert.match(fires("B4", at(tick, ada), at(letGo, undefined), at(tick, undefined)) ?? "", /about A-2, which is closed/);
+    assert.match(fires("B4", at(tick, bot), at(tick, bot)) ?? "", /about A-2, which is closed/);
+    assert.match(fires("B4", at(tick, ada), at(tick, ada, link, [link])) ?? "", /the board asks on A-1 about a link to A-2/);
+    // Only the link proposal waits: another question about the closed Item is judged, also beside a proposal in the same words.
+    for (const other of ["Close A-2 as a duplicate of A-1?", `${link} 2. Should it wait for A-2?`]) {
+      assert.match(fires("B4", at(tick, ada, other), at(tick, ada, other)) ?? "", /about A-2, which is closed/);
+    }
+  });
   it("B4", "with several machines: a close first read in the tick that asked waits for the next tick; another machine's question is its own (#284)", () => {
     const asks = (machine: string) => workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
     const at = (action: Action, host: WorkItem, closed: boolean) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host }), item("A-2", NOTHING, { item: workItem("A-2", closed ? { state: "done" } : {}) })] });
@@ -1438,6 +1456,19 @@ test("B4: restructuring seed 53, shrunk: a triage's link proposal about an Item 
     { kind: "end", item: "A-3", v: 805062 },
     { kind: "tick" },
     { kind: "close", item: "A-2", state: "abandoned" },
+  ]);
+});
+
+test("B4: seed 3028 with a raised level, shrunk: a person holds the Item whose triage proposed a link to an Item closed since; the proposal goes at the tick after they let go (#543)", async () => {
+  await holdsOn("B4", { items: 4, level: 2, slots: 3, steps: 150, profile: "rough" }, [
+    { kind: "tick" },
+    { kind: "end", item: "A-2", v: 667607 },
+    { kind: "tick" },
+    { kind: "claim", item: "A-2" },
+    { kind: "close", item: "A-4", state: "done" },
+    { kind: "tick" },
+    { kind: "release", item: "A-2" },
+    { kind: "tick" },
   ]);
 });
 
