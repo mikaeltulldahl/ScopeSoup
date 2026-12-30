@@ -56,7 +56,7 @@ import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
-import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, takeRewrite, leaveRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { MOVE_ANSWERS as MOVE_WORDS } from "../core/personReview.ts";
@@ -1839,6 +1839,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * One path on every host (#444): checked, written (`RewriteSink`: answer comments where the rewrite was posted on GitHub or Jira,
    * `postedRewrite`; else the Item itself, `itemRewrite`), then settled. Each sink keeps its own order of writes (#230, #238).
    * Refusals: 400 BAD_FIELD, 404 ITEM_NOT_FOUND, 409 NO_REWRITE (none, or settled already), 409 PARKED_CHANGED (another park now),
+   * 409 DECIDING (another request writes a decision on it now),
    * 400 ANSWERS_MISSING, 409 BODY_CHANGED (Accept when the host's description is neither the rewrite nor the text it was made from:
    * another board answered the park, or a person edited it, and this board's store has not read it; nothing is written, #285), 502 or
    * 400 WRITE_REFUSED (the log or the host refused the write).
@@ -1906,23 +1907,32 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const sink = posted ? postedRewrite(decision, posted) : itemRewrite(decision);
     // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
     const onHost = sink.on === "host";
-    // 2. Write: what the description would be written over is checked first, and a refused write leaves the rewrite waiting.
-    const wrote = await sink.write();
-    if ("refused" in wrote) return sendError(response, wrote.refused.status, wrote.refused.code, wrote.refused.message);
-    // 3. Settle.
-    const at = now().toISOString();
-    const outcome = store.tx(() => {
-      const refused = rewriteRefusal(loadJobs(store)[ref], parkedAt, answers);
-      if (refused) return { refused };
-      if (!onHost) for (const each of rewriteAnswers(decision, keeps ? wrote.decision : undefined)) addAnswer(store, { subject, by: by().who, at, ...each });
-      if (wrote.labelProblem !== undefined) {
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${wrote.labelProblem}.` } }, at);
-      }
-      if (wrote.replaceProblem !== undefined) {
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not replace the description of ${subject.id} on ${subject.host}: ${wrote.replaceProblem}. The accepted text is kept as the answer.` } }, at);
-      }
-      return settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], wrote.described);
-    });
+    // The tick, and another press, leave the rewrite to this request until it is settled: they would find its writes on the host (#525).
+    if (!takeRewrite(store, subject, by().who, now().toISOString())) return sendError(response, 409, "DECIDING", `The rewrite on ${ref} is being decided now: reload the item.`);
+    let wrote: RewriteWritten;
+    let outcome: ReturnType<typeof settleRewrite>;
+    try {
+      // 2. Write: what the description would be written over is checked first, and a refused write leaves the rewrite waiting.
+      const written = await sink.write();
+      if ("refused" in written) return sendError(response, written.refused.status, written.refused.code, written.refused.message);
+      wrote = written;
+      // 3. Settle.
+      const at = now().toISOString();
+      outcome = store.tx(() => {
+        const refused = rewriteRefusal(loadJobs(store)[ref], parkedAt, answers);
+        if (refused) return { refused };
+        if (!onHost) for (const each of rewriteAnswers(decision, keeps ? wrote.decision : undefined)) addAnswer(store, { subject, by: by().who, at, ...each });
+        if (wrote.labelProblem !== undefined) {
+          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${wrote.labelProblem}.` } }, at);
+        }
+        if (wrote.replaceProblem !== undefined) {
+          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not replace the description of ${subject.id} on ${subject.host}: ${wrote.replaceProblem}. The accepted text is kept as the answer.` } }, at);
+        }
+        return settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], wrote.described);
+      });
+    } finally {
+      leaveRewrite(store, subject, by().who, now().toISOString());
+    }
     if ("refused" in outcome) {
       options.onRefresh?.();
       const [status, code, message] = refusals[outcome.refused];

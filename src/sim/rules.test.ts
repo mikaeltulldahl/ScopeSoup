@@ -324,6 +324,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("B5", inside([moved, step])) ?? "", /still went on from its old job/);
     assert.equal(fires("B5", inside([step, moved])), null);
   });
+  it("B5", "a decision on a rewrite is refused after it was written (#525)", () => {
+    const refused = (response: object, landed?: true) => ({ step: 1, path: "/api/rewrite", body: { ref: key("A-1"), action: "accept" }, status: 409, response, item: "A-1", ...(landed ? { landed } : {}) });
+    const gone = { error: { code: "NO_REWRITE" } };
+    const line = { at: AT, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Accepted the triage's rewrite." } };
+    const on = (log: object[], request: object): Observation => obs({ action: { kind: "inside-tick", inner: { kind: "answer", item: "A-1", v: 1 }, after: 0, request: true }, items: [item("A-1", SLOT, { host: workItem("A-1", { log } as object) })], requests: [request] } as object);
+    assert.match(fires("B5", on([], {}), on([line], refused(gone))) ?? "", /written to the host and then refused \(NO_REWRITE\)/);
+    assert.match(fires("B5", on([], refused(gone, true))) ?? "", /then refused/);
+    // Refused before anything was written, or by the host itself, which says so.
+    assert.equal(fires("B5", on([line], {}), on([line], refused(gone))), null);
+    assert.equal(fires("B5", on([], refused({ error: { code: "WRITE_REFUSED" } }, true))), null);
+  });
   it("B6", "a session starts on an Item a person holds", () => {
     const held = workItem("A-1", { holder: { actor: { id: "Ada@laptop-a", name: "Ada on laptop-a" } } });
     assert.match(fires("B6", obs({ items: [item("A-1", { kind: "person", why: "holds" }, { item: held })] }), obs({ started: [started("A-1", "implement")] })) ?? "", /holds/);
