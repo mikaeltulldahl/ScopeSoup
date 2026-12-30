@@ -8,6 +8,7 @@ import type { BegunRestructuring, DoneOp, RestructureOp } from "../model/restruc
 import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { WritePort } from "../ports/host.ts";
+import { WriteLater } from "../ports/host.ts";
 
 /** How long a line keeps the restructuring for its machine: when that machine dies, another may go on after it. */
 export const HOLD_MS = 5 * 60_000;
@@ -61,8 +62,15 @@ export async function holdRestructuring(options: HoldOptions): Promise<Restructu
   let mine: string | undefined;
   const line = async (take: string, follows: string | undefined, to: number, done: readonly DoneOp[], ops?: readonly RestructureOp[]): Promise<{ shared: string; problem?: string }> => {
     const input = { kind: "restructuring", by: { who, agent: false }, fields: { id, until: new Date(to).toISOString(), take, ...(follows ? { follows } : {}), ...(done.length > 0 ? { done } : {}), ...(ops ? { ops } : {}) } };
-    return write.appendLog ? write.appendLog(subject, input) : write.logLine!(subject, input);
+    if (!write.appendLog) return write.logLine!(subject, input);
+    // Only while it is shared, so one that lost every push to another machine's does not go with a later push (#565).
+    return write.appendLog(subject, input, { onlyShared: true }).catch((error: unknown) => {
+      if (error instanceof WriteLater) return { shared: "pending", problem: error.message };
+      throw error;
+    });
   };
+  /** Lets go of the line `follows`; one that is not in the log is not let go of, and this line then counts for nothing. */
+  const letGoOf = async (follows: string | undefined, done: readonly DoneOp[]): Promise<void> => void (await line(randomUUID(), follows, now(), done).catch(() => undefined));
   const elsewhere = (by: BegunRestructuring): HoldRefusal => ({
     status: 409, code: "RESTRUCTURE_ELSEWHERE",
     message: Date.parse(by.until) > now()
@@ -85,8 +93,14 @@ export async function holdRestructuring(options: HoldOptions): Promise<Restructu
       const to = now() + HOLD_MS;
       const sent = await line(take, mine, to, done, ops);
       if (sent.shared === "pending") {
-        // One the others cannot see holds nothing, and must not once it is pushed later.
-        await line(randomUUID(), take, now(), done).catch(() => undefined);
+        // One the others cannot see holds nothing, and must not once it is pushed later, or when it landed after all.
+        await letGoOf(take, done);
+        // Each push that was refused brought the others' lines: they may say who has it, or that it is over (#565).
+        const got = await read().catch(() => null);
+        const ended = got && over(got, last);
+        if (ended) return ended;
+        const has = got && (mine ? begunOn(got, id) : heldElsewhere(got, id, machine, now()));
+        if (has && has.machine !== machine) return elsewhere(has);
         return unshared(sent.problem ?? "the push did not land");
       }
       // The push brought the other machines' lines: the one taken first stands.
@@ -101,7 +115,7 @@ export async function holdRestructuring(options: HoldOptions): Promise<Restructu
       return unshared(error instanceof Error ? error.message : String(error));
     }
   };
-  const letGo = async (done: readonly DoneOp[]): Promise<void> => void (await line(randomUUID(), mine, now(), done).catch(() => undefined));
+  const letGo = (done: readonly DoneOp[]): Promise<void> => letGoOf(mine, done);
   const refused = await take([]);
   if (refused) {
     if (mine) await letGo([]);
