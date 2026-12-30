@@ -8,9 +8,10 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knownConfigsPath, unregisterConfig } from "../config/locate.ts";
-import { overlaps, within } from "../config/validate.ts";
+import { within } from "../config/validate.ts";
 import { META_REF } from "../hosts/metaBranch/settings.ts";
 import { recordOf } from "../hosts/records.ts";
+import { overlapsReally, realish } from "../orchestrator/paths.ts";
 import type { Git } from "../orchestrator/process.ts";
 import type { OffboardPlan, PlanEntry } from "./plan.ts";
 import { strippedFile } from "./projectFiles.ts";
@@ -115,10 +116,10 @@ export async function projectPatch(git: Git, setup: OffboardSetup, entries: Plan
 
 /** Why a path may not be removed, or null: it must not be or hold the person's checkout, a real path, the installation or the export folder. */
 export function pathRefusal(path: string, setup: OffboardSetup, install: string, out: string): string | null {
-  for (const each of setup.protectedPaths) if (overlaps(each, path)) return `it overlaps your own ${each}`;
-  for (const each of setup.pool) if (overlaps(each.clone, path)) return `it overlaps the pool clone ${each.clone}`;
-  if (overlaps(install, path)) return "it overlaps Scope Soup's installation";
-  if (within(path, out)) return "the export folder is inside it";
+  for (const each of setup.protectedPaths) if (overlapsReally(each, path)) return `it overlaps your own ${each}`;
+  for (const each of setup.pool) if (overlapsReally(each.clone, path)) return `it overlaps the pool clone ${each.clone}`;
+  if (overlapsReally(install, path)) return "it overlaps Scope Soup's installation";
+  if (within(path, out) || within(realish(path), realish(out))) return "the export folder is inside it";
   if (/^([A-Za-z]:)?[\\/]*$/.test(path)) return "it is a drive's root";
   return null;
 }

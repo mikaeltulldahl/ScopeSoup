@@ -21,6 +21,7 @@ export const KNOWN_GITHUB: Known[] = [
   // A park that is not a question is only a comment in words there: no other machine reads from it that the Item waits for a person.
   { rule: "M9", seed: 6, long: false, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
   { rule: "M9", seed: 6, long: true, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
+  { rule: "M9", seed: 14, long: true, what: "as seed 6" },
   { rule: "M9", seed: 22, long: true, what: "as seed 6" },
   { rule: "M9", seed: 33, long: true, what: "as seed 6" },
   { rule: "M9", seed: 42, long: true, what: "as seed 6" },

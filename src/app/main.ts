@@ -5,7 +5,7 @@
 // every project, then the app. Closing the app's window does not: the work goes on.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHome } from "../config/locate.ts";
@@ -20,7 +20,7 @@ import { createAppServer, learnNames } from "./server.ts";
 import type { StartupPort } from "./server.ts";
 import { createSupervisor } from "./supervisor.ts";
 import { readAppSettings, writeAppSettings } from "./settings.ts";
-import { createTrayKeeper, startTray, trayDir, traySourceHash, trayUnavailable } from "./tray.ts";
+import { createTrayKeeper, removeTray, startTray, trayDir, traySourceHash, trayUnavailable } from "./tray.ts";
 import { openWindow } from "./window.ts";
 import type { ChildHandle } from "./supervisor.ts";
 
@@ -165,7 +165,7 @@ const trayKeeper = createTrayKeeper({
   wanted: trayWanted,
   start: () => startTray(appUrl, home, env, process.platform),
   remove: () => {
-    if (home && existsSync(trayDir(home))) rmSync(trayDir(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (home) removeTray(trayDir(home));
   },
   key: traySourceHash,
   log: (line) => console.log(line),
