@@ -42,7 +42,7 @@ export const ACTIVITY_EVENTS: readonly string[] = [
   ...Object.keys(SWITCH_NAMES).flatMap((name) => [`control.${name}_started`, `control.${name}_paused`]),
   "control.stopped", "control.startup_paused", "control.paused", "control.resumed", "control.queue_resume", "orchestrator.queue_paused",
   "scopesoup.upgraded", "scopesoup.went_back", "scopesoup.upgrade_failed", "github.push_rights_refused",
-  "orchestrator.rewrite_accepted", "orchestrator.rewrite_edited", "orchestrator.rewrite_rejected", "orchestrator.rewrite_answered",
+  "orchestrator.rewrite_accepted", "orchestrator.rewrite_edited", "orchestrator.rewrite_rejected", "orchestrator.rewrite_answered", "orchestrator.other_rewrite_dropped",
   "orchestrator.questions_asked", "person.answered", "person.claimed", "person.handed_back", "person.released", "person.moved", "orchestrator.merged", "config.changed", "media.deleted", "media.expired",
   "orchestrator.leftover_kept", "orchestrator.leftover_unjudged", "orchestrator.drafts_filed", "person.draft_decided",
 ];
@@ -353,6 +353,10 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         break;
       case "orchestrator.rewrite_rejected":
         add({ ...base, kind: "triage", items, text: `Rejected the triage's rewrite${num(data.round) ? ` (round ${data.round})` : ""}` });
+        break;
+      // On both Items: the one it was for, and the one whose triage gave it.
+      case "orchestrator.other_rewrite_dropped":
+        add({ ...base, kind: "triage", items: [...items, ...link(str(data.from) || undefined)], text: "Dropped another Item's rewrite of the description, which was changed meanwhile", ...(reason ? { detail: clip(reason) } : {}) });
         break;
       case "orchestrator.rewrite_answered":
         if (subject && logged.has(subject)) break;

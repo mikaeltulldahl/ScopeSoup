@@ -6,7 +6,7 @@
 import type { RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
-import { asksAboutDuplicate, duplicateSettled, itemTextHash, optionTexts, reusableAnswer, sameDecision } from "../core/answerReuse.ts";
+import { asksAboutDuplicate, descriptionHash, duplicateSettled, itemTextHash, optionTexts, reusableAnswer, sameDecision } from "../core/answerReuse.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
@@ -26,7 +26,7 @@ export interface WaitingAbout {
   /** Each question names who asked. */
   questions: Decision[];
   rewrite?: string;
-  /** `itemTextHash` of the other Item as the triage that gave the rewrite read it. */
+  /** `descriptionHash` of the other Item as the triage that gave the rewrite read it. */
   read?: string;
   at: string;
 }
@@ -180,13 +180,13 @@ export function reportedDuplicates(store: Store, subject: Ref, links: readonly {
 }
 
 /**
- * True, and said, when `other`'s text was changed since another Item's triage read it (`read`, a hash; none for one kept by an older
+ * True, and said, when `other`'s description was changed since another Item's triage read it (`read`, a hash; none for one kept by an older
  * version): that triage's rewrite of the description is not used, as Accept would write over what a person wrote.
  */
 function changedSince(ctx: Context, other: WorkItem, askedBy: string, from: string, read: string | undefined): boolean {
-  if (read === undefined || read === itemTextHash(other)) return false;
-  const why = `${other.ref.id} was changed after ${askedBy} read it, so its rewrite of the description is dropped: Accept would write over the change.`;
-  ctx.commit("orchestrator.about_other_dropped", why, refKey(other.ref), { from, changed: true });
+  if (read === undefined || read === descriptionHash(other)) return false;
+  const why = `The description of ${other.ref.id} was changed after ${askedBy} read it, so ${askedBy}'s rewrite of it is dropped: Accept would write over the change.`;
+  ctx.commit("orchestrator.other_rewrite_dropped", why, refKey(other.ref), { from });
   return true;
 }
 
@@ -225,7 +225,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
       rewrite = undefined;
     }
     // An Item that was not there when the triage started is on no text it read.
-    const read = role === "triage" && job.triaging ? (job.triaging.others[other.ref.id] ?? "") : undefined;
+    const read = role === "triage" && job.triaging?.descriptions ? (job.triaging.descriptions[other.ref.id] ?? "") : undefined;
     const changed = rewrite !== undefined && changedSince(ctx, other, askedBy, subject, read);
     if (changed) rewrite = undefined;
     const questions: Decision[] = [];
