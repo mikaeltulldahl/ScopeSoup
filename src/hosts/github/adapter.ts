@@ -15,7 +15,7 @@ import { threadWrites } from "../threadWrites.ts";
 import { pushRights } from "./pushRights.ts";
 import { assumptionBody, batchBody, mergedBody, readMarker, readThread, withConventions } from "./conventions.ts";
 import type { Scope } from "./map.ts";
-import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
+import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, splitBody, TODO_LABEL, workRef } from "./map.ts";
 import { relationshipsReader } from "./relationships.ts";
 import type { RestCheckRun, RestCombinedStatus, RestComment, RestIssue, RestJob, RestLabel, RestPull, RestReview, RestRunner, RestUser, RestWorkflow, RestWorkflowRun } from "./rest.ts";
 import type { SetTimer } from "./watch.ts";
@@ -114,8 +114,6 @@ const NEEDS_WORDS: Record<Needs, string> = {
 };
 /** How long a refused read is left alone before it is asked again. */
 const ASK_AGAIN_MS = 5 * 60_000;
-/** How many issues-list queries keep the cursor their answer gave (`listWork`). */
-export const SERVED_KEPT = 4;
 /** GitHub refuses for lack of a permission: a 403 that is not a rate limit (the runners list also answers 404 without admin rights). */
 const noPermission = (error: unknown, needs: Needs): boolean =>
   error instanceof GitHubError && !error.rateLimited && (error.status === 403 || (needs === "runners" && error.status === 404));
@@ -207,20 +205,17 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return issueToWork(scope, issue, await blockers(issue));
   };
 
-  /**
-   * The cursor each issues list last gave, by its query: the last `SERVED_KEPT` queries only, as a poll that failed after its read asks
-   * with the cursor before. Two answers in the same second give the same cursor, so the second's 304 is unchanged; that stays (a later
-   * update moves the cursor on).
-   */
-  const served = new Map<string, string>();
+  /** The queries whose answer no poll has kept yet (`Page.taken`). */
+  const untaken = new Set<string>();
   const plainWork: WorkPort = {
     async listWork(since) {
       const query = since
         ? `state=all&since=${encodeURIComponent(since)}&sort=updated&direction=asc&per_page=100`
         : "state=open&sort=updated&direction=asc&per_page=100";
       const got = await client.list<RestIssue>(r(`/issues?${query}`));
-      // A 304 is nothing new only when the cursor this answer gave was taken: a poll that failed after the read asks with the old one again.
-      if (since && got.unchanged && (served.get(query) ?? since) === since) return { items: [], cursor: since, unchanged: true };
+      // A 304 is nothing new only when a poll kept the answer: one that failed after the read asks again, and gets the same issues (#543).
+      if (since && got.unchanged && !untaken.has(query)) return { items: [], cursor: since, unchanged: true };
+      untaken.add(query);
       const issues = got.data.filter((issue) => !issue.pull_request);
       const items = await pool(issues, concurrency, toWork);
       // `since` is inclusive, so the newest item comes once more next time and is then a free 304.
@@ -228,10 +223,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       for (const issue of got.data) if (issue.updated_at > cursor) cursor = issue.updated_at;
       // Nothing to take a time from: start a minute back, to allow for a clock that runs ahead of GitHub's.
       if (!cursor) cursor = new Date(now() - 60_000).toISOString();
-      served.delete(query);
-      served.set(query, cursor);
-      for (const oldest of served.keys()) if (served.size > SERVED_KEPT) served.delete(oldest);
-      return { items, cursor };
+      return { items, cursor, taken: () => untaken.clear() };
     },
 
     async getWork(ref) {
@@ -289,6 +281,8 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     }
   }
 
+  /** The pulls whose reviews or checks were read as changed, and no poll has kept that yet (`Page.taken`). */
+  const untakenPulls = new Set<number>();
   const changes: ChangePort = {
     // The pulls list has no `since`, and reviews and checks do not touch a pull's `updated_at`. So every
     // listing asks for each open pull's reviews and checks conditionally (free when nothing changed) and
@@ -296,13 +290,17 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     async listChanges(since) {
       const before = parseChangeCursor(since);
       const got = await client.list<RestPull>(r("/pulls?state=open&sort=created&direction=asc&per_page=100"));
-      const detailed = await pool(got.data, concurrency, toChange);
+      const detailed = await pool(got.data, concurrency, async (pull) => {
+        const read = await toChange(pull);
+        if (!read.unchanged) untakenPulls.add(pull.number);
+        return read;
+      });
       const open: Record<string, string> = {};
       const items: Change[] = [];
       got.data.forEach((pull, index) => {
         open[String(pull.number)] = pull.updated_at;
         const detail = detailed[index];
-        if (detail && (!before || before[String(pull.number)] !== pull.updated_at || !detail.unchanged)) items.push(detail.change);
+        if (detail && (!before || before[String(pull.number)] !== pull.updated_at || untakenPulls.has(pull.number))) items.push(detail.change);
       });
       // Pulls that left the open list were merged or closed: fetch each once for its final state.
       const removed: Ref[] = [];
@@ -313,9 +311,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
         if (change) items.push(change);
         else removed.push(ref);
       }
-      const page: Page<Change> = { items, cursor: JSON.stringify({ open }) };
+      const page: Page<Change> = { items, cursor: JSON.stringify({ open }), taken: () => untakenPulls.clear() };
       if (removed.length) page.removed = removed;
-      if (before && items.length === 0 && removed.length === 0) page.unchanged = true;
+      if (before && items.length === 0 && removed.length === 0) return { items, cursor: page.cursor, unchanged: true };
       return page;
     },
     getChange,
@@ -618,7 +616,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       name: "GitHub",
       nameOf: refLabelOf,
       read: threadOf,
-      descriptionSha: async (subject) => sha256((await reread(subject)).body ?? ""),
+      description: async (subject) => {
+        const body = (await reread(subject)).body ?? "";
+        return { sha: sha256(body), text: splitBody(body).description };
+      },
       checkSize,
       async post(subject, body) {
         const posted = await postComment(subject, body);

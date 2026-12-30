@@ -118,6 +118,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       // not at the tick that posted it, whose read of the issue was from before the post (review of #452).
       ...Array.from({ length: 12 }, (): Action => ({ kind: "sync" })),
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
     ]);
@@ -132,6 +133,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "on-github", item: "1002", act: "delete-comment", v: 474968 },
       { kind: "clock", ms: 120000 },
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
@@ -150,6 +152,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       // The poll that reads every open issue again (the twelfth) is the one that sees the comment gone.
       ...Array.from({ length: 12 }, (): Action => ({ kind: "sync" })),
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
@@ -192,6 +195,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "on-github", item: "1002", act: "delete-comment", v: 583539 },
       { kind: "answer", item: "1002", v: 276564 },
       { kind: "tick" },
+      { kind: "clock", ms: 10_000 },
       { kind: "tick" },
       { kind: "tick" },
     ]);
@@ -727,6 +731,209 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 0 } },
     ]);
   });
+
+  test("P3: seed 52018, two machines, shrunk (#543): a rewrite posted again after its description was edited is the same comment", async () => {
+    await holdsOnMachines("P3", 52018, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "calm", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1004", v: 99962 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "edit", item: "1004", v: 151292 } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1002", act: "close", v: 502596 } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("B7: a rewrite that a person's change made the description already is not posted: seed 61072, two machines, shrunk", async () => {
+    await holdsOnMachines("B7", 61072, { machines: 2, items: 4, level: 4, slots: 2, steps: 150, profile: "calm", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "edit", item: "1002", v: 109465 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1002", v: 302155 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("M13: seed 53, two machines, shrunk (#543): Accept does not write a rewrite over a description a person changed before the rewrite was posted", async () => {
+    await holdsOnMachines("M13", 53, { machines: 2, items: 4, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 787357 } },
+      { m: 1, kind: "offline", steps: 11 },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "describe", v: 375217 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1003", v: 621287 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "inside-tick", inner: { kind: "answer", item: "1003", v: 874390 } } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "answer", item: "1001", v: 0 } },
+    ]);
+  });
+
+  test("J2: seed 39, two machines, shrunk (#543): a machine's claim for a triage a person picked leaves the Item in Backlog", async () => {
+    await holdsOnMachines("J2", 39, { machines: 2, items: 4, level: 4, slots: 2, steps: 120, profile: "rough", personReviews: true, on: "github" }, [
+      { m: 0, kind: "offline", steps: 12 },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1003", v: 226760 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1003", act: "label", v: 179254 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "restart" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "move", item: "1003", v: 253127 } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "reopen", v: 914865 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("P1: seed 61035, two machines, shrunk (#543): an Item in Backlog is read there while a claim of this machine stands", async () => {
+    await holdsOnMachines("P1", 61035, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "normal", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "pick", item: "1001", v: 885504 },
+      { m: 0, kind: "act", a: { kind: "claim", item: "1001" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "reopen", v: 79462 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1002", state: "abandoned" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 10800000 } },
+    ]);
+  });
+
+  test("G1: seed 39, two machines, shrunk (#543): an Item taken out of To do on GitHub while its session ran is dropped after a restart, as without one", async () => {
+    await holdsOnMachines("G1", 39, { machines: 2, items: 4, level: 4, slots: 2, steps: 120, profile: "rough", personReviews: true, on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "assign", v: 851781 } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1003", act: "label", v: 179254 } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "restart" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("M9: seed 15, two machines, shrunk (#543): a machine's claim goes back behind the person who was assigned while its triage ran", async () => {
+    await holdsOnMachines("M9", 15, { machines: 2, items: 5, level: 4, slots: 1, steps: 120, profile: "calm", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "assign", v: 70921 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 550160 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("A1: seed 61037, two machines, shrunk (#543): once a person took the Item the claim of the machine behind them goes back, and the blocked Item is Blocked", async () => {
+    await holdsOnMachines("A1", 61037, { machines: 2, items: 4, level: 4, slots: 1, steps: 150, profile: "normal", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1001", v: 462934 },
+      { m: 1, kind: "act", a: { kind: "edit", item: "1002", v: 225191 } },
+      { m: 1, kind: "act", a: { kind: "claim", item: "1001" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "assign", v: 447354 } },
+    ]);
+  });
+
+  test("A1: seed 61070, two machines, shrunk (#543): a rewrite whose answer started a new triage does not wait again when a person deletes its question comment", async () => {
+    await holdsOnMachines("A1", 61070, { machines: 2, items: 3, level: 4, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 13438 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1002", v: 24006 } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "delete-comment", v: 517681 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 1033 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("A7: seed 2, two machines, shrunk (#543): a machine goes on from a question comment a person deleted when the other one ended the rewrite and went no further", async () => {
+    await holdsOnMachines("A7", 2, { machines: 2, items: 4, level: 4, slots: 1, steps: 80, profile: "normal", personReviews: true, reviewers: "parallel", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "link", v: 341848 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1001", state: "done" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 244461 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1004", act: "delete-comment", v: 377491 } },
+      { m: 1, kind: "act", a: { kind: "sync" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 1860000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("A7: seed 61060, two machines, shrunk (#543): the same machine, whose end of the rewrite reached GitHub though the request failed", async () => {
+    await holdsOnMachines("A7", 61060, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "rough", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 658165 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1004", state: "abandoned" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "move", item: "1002", v: 557727 } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "delete-comment", v: 714839 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "lost-502", after: 4 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("P1: a poll that fails after it read a new issue reads the issue again at the next poll: seed 52034, two machines, shrunk", async () => {
+    await holdsOnMachines("P1", 52034, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "rough", reviewers: "parallel", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "new-item", v: 966213 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "busy", after: 1 } },
+    ]);
+  });
+
+  test("P7: one read that is some seconds old and lacks the rewrite comment is no deletion: seed 61045, two machines, shrunk", async () => {
+    await holdsOnMachines("P7", 61045, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "normal", reviewers: "parallel", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1004", act: "link", v: 295040 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "network", how: "lost", after: 6 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1002", v: 692447 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "slots", to: 2 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1005", v: 741774 } },
+      { m: 0, kind: "offline", steps: 3 },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "move", item: "1002", v: 844171 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "unsent", after: 8 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "network", how: "behind", after: 8 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("A1: a release that was written and could not be read back shows in the store at once: seed 61017, two machines, shrunk", async () => {
+    await holdsOnMachines("A1", 61017, { machines: 2, items: 4, level: 4, slots: 2, steps: 150, profile: "rough", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "link", v: 133519 } },
+      { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 5 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });
 
 // Built by hand: what a corrected rule reads as right, and beside it the real violation it still fails on.
@@ -814,7 +1021,8 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("P7", ...posting(holds, "laptop-b")) ?? "", orphan, "the job here posts another comment");
     assert.match(fires("P7", ...four(seen("1001", holds, waits))) ?? "", orphan, "held, with no job that posts it");
 
-    const deleted = (...ws: W[]): Observation[] => ws.map((w, n) => watch(n === 0 ? poll : tick, [seen("1001", w, {}, { job: jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite: { original: "a", text: "b", questions: [], round: 1 }, posted: { id: "50000", at: AT } } })) })]));
+    // A tick each 15 seconds: a read can be behind for the first ten.
+    const deleted = (...ws: W[]): Observation[] => ws.map((w, n) => ({ ...watch(n === 0 ? poll : tick, [seen("1001", w, {}, { job: jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite: { original: "a", text: "b", questions: [], round: 1 }, posted: { id: "50000", at: AT } } })) })]), at: new Date(Date.parse(AT) + n * 15_000).toISOString() }));
     assert.equal(fires("P7", ...deleted(holds, holds, holds, holds, holds)), null);
     assert.match(fires("P7", ...deleted(holds, holds, holds, asksOne, asksOne, asksOne)) ?? "", /parked on the rewrite comment 50000, which is gone from GitHub, after 3 ticks/, "let go since");
   });

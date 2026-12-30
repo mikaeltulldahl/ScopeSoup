@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
+import { CLOUD_ROBIN, DC_ROBIN } from "./fixtures.ts";
 import { FAKE_DC_SITE, FAKE_SITE } from "./fakeJira.ts";
 import { CUSTOM_ISSUE_TYPES, STANDARD_ISSUE_TYPES } from "./fakeJiraWrites.ts";
 import { writable } from "./testHost.ts";
@@ -57,6 +58,31 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       await write.editWork!(backlog.work, { state: "done" });
       await write.editWork!(backlog.work, { state: "todo", lane: "todo" });
       assert.equal(fake.issues.get(backlog.work.id)!.fields.status?.name, "To Do");
+    });
+
+    test("a claim on an issue in the Backlog status leaves it in Backlog; in To do it makes it doing (#543)", async () => {
+      const { host, write } = writable(deployment);
+      const read = async (lane: "backlog" | "todo") => {
+        const { work } = await write.createWork!({ title: "Tide graph", lane });
+        assert.deepEqual(await write.claim!(work, { until: "2100-01-01T00:00:00Z" }), { won: true });
+        const item = await host.work.getWork(work);
+        return [item?.state, item?.backlog, item?.holder?.actor.id];
+      };
+      assert.deepEqual(await read("backlog"), ["todo", true, "scopesoup@laptop-a"]);
+      assert.deepEqual(await read("todo"), ["doing", undefined, "scopesoup@laptop-a"]);
+    });
+
+    test("a claim behind an assignee or a closed issue is read beside the holder, until it is let go (#543)", async () => {
+      const { fake, host, write, ref } = writable(deployment);
+      const issue = fake.issues.get("DEMO-1")!;
+      delete issue.fields.assignee;
+      await write.claim!(ref("DEMO-1"), { until: "2100-01-01T00:00:00Z" });
+      const read = async () => { const item = await host.work.getWork(ref("DEMO-1")); return [item?.holder?.actor.name, item?.claimBehind?.actor.id]; };
+      assert.deepEqual(await read(), ["scopesoup on laptop-a", undefined]);
+      issue.fields.assignee = cloud ? CLOUD_ROBIN : DC_ROBIN;
+      assert.deepEqual(await read(), [(cloud ? CLOUD_ROBIN : DC_ROBIN).displayName, "scopesoup@laptop-a"]);
+      await write.releaseClaim!(ref("DEMO-1"));
+      assert.deepEqual(await read(), [(cloud ? CLOUD_ROBIN : DC_ROBIN).displayName, undefined]);
     });
 
     test("a project without the Backlog status: a new Item is refused before anything is made, To do still works", async () => {

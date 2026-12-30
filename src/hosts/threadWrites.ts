@@ -1,6 +1,7 @@
 // The writes on an issue's thread, the same on GitHub and Jira: what is read again before each, when it is refused, and what must show
 // afterwards. Reading a thread is `readThread` (github/conventions.ts) on both. The host gives its calls (`ThreadHost`).
 
+import { createHash } from "node:crypto";
 import { changeText } from "../model/labels.ts";
 import type { Ref } from "../model/types.ts";
 import type { WritePort } from "../ports/host.ts";
@@ -31,8 +32,8 @@ export interface ThreadHost {
   name: string;
   nameOf(subject: Ref): string;
   read(subject: Ref): Promise<ThreadRead>;
-  /** The hash of the description as it is now. */
-  descriptionSha(subject: Ref): Promise<string>;
+  /** The description as it is now: the hash of what the host keeps, and its text as an Item's `body` has it. */
+  description(subject: Ref): Promise<{ sha: string; text: string }>;
   /** Throws `TooLarge` for a comment over the host's limit; `what` begins its message. */
   checkSize(subject: Ref, what: string, body: string): void;
   post(subject: Ref, body: string): Promise<{ id: string; at: string }>;
@@ -74,6 +75,9 @@ function copies(read: ThreadRead, questions: readonly Asked[]): { found: (RestCo
   const extra = sorted.filter((comment) => !taken.has(comment.id) && questions.some((question) => same(comment, question)));
   return { found, extra };
 }
+
+/** A text with every run of whitespace as one space: a change of whitespace alone loses nobody's words. */
+const words = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 export function threadWrites(source: ThreadHost): ThreadWrites {
   // Every write reads the thread with the answers the record keeps (#472), as the board does.
@@ -204,16 +208,19 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
     },
 
     /**
-     * The rewrite comment, with the hash of the description as read now; over the limit it throws `TooLarge` and posts nothing. The same
-     * rewrite already there and unanswered (a retry after a post the host took before it failed) is not posted again. A rewrite waits for an
+     * The rewrite comment, with the hash of the description it was made from; over the limit it throws `TooLarge` and posts nothing. When a
+     * person changed the description before the post, that is not the one read now: the comment gets the hash of the text the triage read,
+     * so Accept is refused (`checkRewrite`) as after a change that came later. The same rewrite already there and unanswered (a retry after
+     * a post the host took before it failed, also with the description changed between the two) is not posted again. A rewrite waits for an
      * answer even with no question, so the label goes on first, as in `askQuestions`.
      */
     postRewrite: (subject, rewrite) => orLater(async () => {
-      const bodySha = await host.descriptionSha(subject);
+      const now = await host.description(subject);
+      const bodySha = rewrite.original === undefined || words(rewrite.original) === words(now.text) ? now.sha : createHash("sha256").update(rewrite.original).digest("hex");
       const body = rewriteBody(rewrite.round, rewrite.text, bodySha, rewrite.labels);
       host.checkSize(subject, "The rewrite", body);
       await host.addNeedsDecision(subject);
-      const same = (await host.read(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
+      const same = (await host.read(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
       return same ? { id: same.id, at: same.at } : host.post(subject, body);
     }),
 
@@ -223,7 +230,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
       const rewrite = (await host.read(subject)).thread.rewrites.find((each) => each.id === id);
       if (!rewrite) throw new Error(`The rewrite comment ${id} on ${item} is gone (it may have been deleted).`);
       if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on ${item} has an answer already.`);
-      if ((await host.descriptionSha(subject)) !== rewrite.bodySha) throw new BodyChanged(`The description of ${item} changed on ${host.name} since the rewrite of round ${rewrite.round} was written.`);
+      if ((await host.description(subject)).sha !== rewrite.bodySha) throw new BodyChanged(`The description of ${item} changed on ${host.name} since the rewrite of round ${rewrite.round} was written.`);
     },
 
     // A reply not counted now leaves only more questions open, which keeps the label: no need to wait.

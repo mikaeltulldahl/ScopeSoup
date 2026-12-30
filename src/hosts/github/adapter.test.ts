@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SERVED_KEPT, createGitHubHost } from "./adapter.ts";
+import { createGitHubHost } from "./adapter.ts";
 import type { FakeRoute } from "./fakeFetch.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { R, REPO, check, issue, job, pull, review, workflowRun } from "./fixtures.ts";
@@ -65,7 +65,7 @@ test("issues become work items; pull requests in the issues list are left out", 
   assert.equal(page.cursor, "2026-11-10T09:00:00Z");
 });
 
-test("listWork with a cursor asks with since, maps closed issues, and a 304 is free; unchanged once the cursor it gave is the one asked with", async () => {
+test("listWork with a cursor asks with since, maps closed issues, and a 304 is free; unchanged once the page was taken", async () => {
   const cursor = "2026-11-10T09:00:00Z";
   const { fake, host } = setup({
     [since(cursor)]: [
@@ -87,24 +87,14 @@ test("listWork with a cursor asks with since, maps closed issues, and a 304 is f
   assert.equal(fake.remaining, budget);
 });
 
-test("listWork keeps the cursors of its last few queries only: an old query asked again after them is not told apart", async () => {
-  const at = (minute: number): string => `2026-11-10T10:${String(minute).padStart(2, "0")}:00Z`;
-  const routes: Record<string, FakeRoute | unknown[]> = {};
-  for (let n = 0; n <= SERVED_KEPT; n++) routes[since(at(n))] = [issue(20 + n, { updated_at: at(n + 30) })];
-  const { host } = setup(routes);
-  for (let n = 0; n < SERVED_KEPT; n++) await host.work.listWork(at(n));
-  // The first query is still among the last few: its 304 gives the items again, as its cursor was never taken.
-  assert.equal((await host.work.listWork(at(0))).unchanged, undefined);
-  for (let n = 1; n <= SERVED_KEPT; n++) await host.work.listWork(at(n));
-  // Then forgotten: a 304 for it is nothing new.
-  assert.deepEqual(await host.work.listWork(at(0)), { items: [], cursor: at(0), unchanged: true });
-});
-
-test("a 304 for a list whose newest update is the cursor asked with is unchanged", async () => {
+test("a 304 is unchanged once a poll kept the answer; until then it gives the same issues, also one updated in the second of the cursor (#543)", async () => {
   const cursor = "2026-11-10T10:05:00Z";
   const { fake, host } = setup({ [since(cursor)]: [issue(16, { state: "closed", state_reason: "not_planned", updated_at: cursor })] });
   assert.deepEqual((await host.work.listWork(cursor)).items.map((item) => item.ref.id), ["16"]);
   const budget = fake.remaining;
+  // The polls that read it failed after it: nothing was kept.
+  assert.deepEqual((await host.work.listWork(cursor)).items.map((item) => item.ref.id), ["16"]);
+  (await host.work.listWork(cursor)).taken!();
   assert.deepEqual(await host.work.listWork(cursor), { items: [], cursor, unchanged: true });
   assert.equal(fake.remaining, budget);
 });
@@ -165,6 +155,7 @@ test("pull requests become changes with review and CI verdicts and linked work",
 test("listChanges with a cursor costs nothing when nothing changed, and returns only what did", async () => {
   const { fake, host } = setup(pullRoutes());
   const first = await host.changes.listChanges();
+  first.taken!();
   const budget = fake.remaining;
   fake.take();
 
@@ -181,6 +172,20 @@ test("listChanges with a cursor costs nothing when nothing changed, and returns 
   assert.equal(changed.unchanged, undefined);
 });
 
+test("a change of one pull's checks is given again after a poll that failed on another pull (#543)", async () => {
+  const { fake, host } = setup(pullRoutes());
+  const first = await host.changes.listChanges();
+  first.taken!();
+  fake.set(`${R}/commits/sha22a/check-runs?per_page=100`, { body: { total_count: 1, check_runs: [check(4, "test", "completed", "failure")] } });
+  fake.set(`${R}/pulls/21/reviews?per_page=100`, { status: 502, body: { message: "Server Error" } });
+  await assert.rejects(host.changes.listChanges(first.cursor), /502/);
+  fake.set(`${R}/pulls/21/reviews?per_page=100`, []);
+  const next = await host.changes.listChanges(first.cursor);
+  assert.equal(next.items.find((change) => change.ref.id === "22")?.verdicts.at(-1)?.value, "fail");
+  next.taken!();
+  assert.equal((await host.changes.listChanges(next.cursor)).unchanged, true);
+});
+
 test("a pull that left the open list comes back once with its final state, or as removed", async () => {
   const { fake, host } = setup(pullRoutes());
   const first = await host.changes.listChanges();
@@ -190,6 +195,7 @@ test("a pull that left the open list comes back once with its final state, or as
   assert.deepEqual(page.items.map((change) => [change.ref.id, change.state]), [["21", "merged"]]);
   assert.deepEqual(page.removed, [{ host: "github", kind: "change", id: "22" }]);
   assert.equal(page.cursor, JSON.stringify({ open: {} }));
+  page.taken!();
   const after = await host.changes.listChanges(page.cursor);
   assert.equal(after.unchanged, true);
 });
@@ -211,6 +217,7 @@ test("a token that cannot read the check runs: the change is synced with no CI v
   let clock = Date.parse("2026-11-10T12:00:00Z");
   const { fake, host } = setup(routes, { now: () => clock });
   const first = await host.changes.listChanges();
+  first.taken!();
   assert.equal(first.items.length, 2);
   for (const change of first.items) {
     assert.ok(!change.verdicts.some((verdict) => verdict.dimension === "ci"), "no ci verdict at all: not pass, not none, not pending");

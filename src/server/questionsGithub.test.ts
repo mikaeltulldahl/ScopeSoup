@@ -200,14 +200,17 @@ describe("questions and answers as comments", () => {
     let clock = Date.parse(at);
     const host = hostOf(() => clock);
     const first = await host.work.listWork();
+    first.taken?.();
     fake.permissions.set("fixer", "write");
     fake.reply(7, "fixer", "NONE", "A1: up");
     fake.fail((call) => call.includes("/collaborators/fixer/"), 502);
     const second = await host.work.listWork(first.cursor);
+    second.taken?.();
     assert.equal(second.items.find((each) => each.ref.id === "7")?.answers, undefined);
     fake.deleteIssue(7);
     clock += 60_000;
     const third = await host.work.listWork(second.cursor);
+    third.taken?.();
     assert.deepEqual(third.removed?.filter((each) => each.id === "7").map((each) => each.id), ["7"]);
     // It is not looked for again.
     fake.clear();
@@ -274,12 +277,15 @@ describe("questions and answers as comments", () => {
     let clock = Date.parse(at);
     const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => clock, onRightsRefused: () => undefined });
     const first = await host.work.listWork();
+    first.taken?.();
     fake.reply(11, "lookout", "NONE", "A1: up");
     fake.fail((call) => call.includes("/collaborators/lookout/"), 403, { times: 100 });
     const second = await host.work.listWork(first.cursor);
+    second.taken?.();
     // Another issue changes later, so the next poll's listing does not bring issue 11 again by itself.
     fake.reply(5, "passer-by", "NONE", "More plain talk.");
     const third = await host.work.listWork(second.cursor);
+    third.taken?.();
     fake.clear();
     clock += 10 * 60_000;
     await host.work.listWork(third.cursor);

@@ -209,12 +209,16 @@ export const recordIn = (view: RecordsView | null, item: Ref): ItemRecord => fol
  */
 export function applyRecord(item: WorkItem, record: ItemRecord, open: boolean, now: number): WorkItem {
   const claim = liveClaim(record, now);
-  if (claim && open) {
+  if (claim) {
     // The same actor as a claim on the meta branch gives.
-    if (!item.holder) item.holder = { actor: { id: `scopesoup@${claim.machine}`, name: `scopesoup on ${claim.machine}`, bot: true }, until: claim.until };
-    if (item.state === "todo") item.state = "doing";
-    // Backlog is only for an Item in state todo (#221).
-    delete item.backlog;
+    const held = { actor: { id: `scopesoup@${claim.machine}`, name: `scopesoup on ${claim.machine}`, bot: true }, until: claim.until };
+    if (open && !item.holder) item.holder = held;
+    else item.claimBehind = held;
+  }
+  if (claim && open) {
+    // One in Backlog stays there while a machine works on it (a person's Triage pick), as on the meta branch: Backlog is only for an Item
+    // in state todo (#221), and only a person takes it out.
+    if (item.state === "todo" && !item.backlog) Object.assign(item, { state: "doing", doingByClaim: true });
   }
   if (record.vote !== undefined) item.vote = record.vote;
   if (record.restructurings.length > 0) item.restructurings = record.restructurings;

@@ -40,6 +40,12 @@ const OWN = "scopesoup@laptop-a";
 const isClosed = (i: ItemObs): boolean => i.item.state === "done" || i.item.state === "abandoned";
 /** The Items a triage proposes a link to in a question's text. */
 const linksAsked = (text: string): string[] => [...text.matchAll(/Triage proposes a link: \S+ [a-z ]+ (\S+) "/g)].map((match) => match[1]!);
+/**
+ * The next tick drops the Item's job once its session is over: a person's To do pick, or the Item was seen in To do and a person moved it
+ * to Backlog elsewhere (on another machine's board, #243; the label on GitHub, #543), and no Triage pick is on it.
+ */
+const dropsAtTick = (i: ItemObs): boolean => pickedFor(i.job, "todo") !== undefined || (i.item.backlog === true && i.job?.seenInTodo === true && pickedFor(i.job, "triage") === undefined);
+
 const prevOf = (prev: Observation | undefined, key: string): ItemObs | undefined => prev?.items.find((each) => each.key === key);
 /** The kinds `ctx.say` writes: standing conditions, written again only when their words change. */
 const SAID_KINDS = new Set(["orchestrator.idle", "orchestrator.claim_lost", "orchestrator.about_other_wait", "orchestrator.budget_wait", "orchestrator.resource_wait", "orchestrator.workspace_wait", "orchestrator.merge_queue_wait", "orchestrator.overturn_wait", "orchestrator.handback_waits"]);
@@ -410,8 +416,8 @@ export const RULES: Rule[] = [
         // that applies it sends it back to review, which may start in the same tick (#486).
         if (w.kind === "queue" && s.role === "review" && before.job !== undefined && before.job.queued === undefined) return null;
         // Multiplayer: closed as this store read it, and reopened on another machine; a write of this tick (a claim let go) read the
-        // reopen from the remote, and the Item, open again, is triaged in the same tick (#290).
-        if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && o.items.find((each) => each.key === s.item)?.item.state === "todo") return null;
+        // reopen from the remote, and the Item, open again, is triaged in the same tick (#290). On GitHub the triage's claim shows it as doing.
+        if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && ["todo", "doing"].includes(o.items.find((each) => each.key === s.item)?.item.state ?? "")) return null;
         // The pace line rises with the clock: another machine's clock step since this one's last step may have let it start (#223).
         if (w.kind === "start" && w.cause === "pace") return null;
         // Another machine's claim as this store last read it: the start's claim reads the host, and won when that claim was let go
@@ -1226,7 +1232,7 @@ export const RULES: Rule[] = [
         // A wait that ends by itself at a tick (questions that could not be posted are posted again, #230) is not the restart's.
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
-        memo.dropped = prev.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key);
+        memo.dropped = prev.items.filter(dropsAtTick).map((i) => i.key);
         // A person's Triage pick runs on a blocked Item too (#156): its wait is never the blocker's, before a restart or after it.
         memo.triagePicked = prev.items.filter((i) => pickedFor(i.job, "triage") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
@@ -1250,7 +1256,7 @@ export const RULES: Rule[] = [
             const was = prevOf(prev, i.key)?.item;
             if (was && (was.state !== i.item.state || (was.holder?.actor.id ?? "") !== (i.item.holder?.actor.id ?? ""))) delete before[i.key];
           }
-          (memo.dropped as string[]).push(...o.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key));
+          (memo.dropped as string[]).push(...o.items.filter(dropsAtTick).map((i) => i.key));
           Object.assign(memo.picked as Record<string, string>, Object.fromEntries(o.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)])));
         }
         return null;

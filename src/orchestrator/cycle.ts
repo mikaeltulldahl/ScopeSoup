@@ -26,7 +26,7 @@ import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
-import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
+import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, RewritePosted, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
 import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
@@ -47,7 +47,7 @@ import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts, shouldDraft } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf, reviewRoles, reviewSettings } from "../config/types.ts";
-import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
+import { currentRewrites, busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
@@ -628,7 +628,7 @@ async function rewriteOnHost(ctx: Context, job: Job, rewrite: Rewrite): Promise<
   const { actions } = ctx.deps;
   let posted: { id: string; at: string } | null;
   try {
-    posted = await actions.postRewrite!(job.item, { round: rewrite.round, text: rewrite.text, ...(rewrite.labels ? { labels: rewrite.labels } : {}) });
+    posted = await actions.postRewrite!(job.item, { round: rewrite.round, text: rewrite.text, original: rewrite.original, ...(rewrite.labels ? { labels: rewrite.labels } : {}) });
   } catch (error) {
     if (error instanceof TooLarge) return keptLocal(ctx, job, "rewrite", error.limit);
     await hostFailed(ctx, job, `the rewrite of round ${rewrite.round}`, error, `The triage's rewrite (round ${rewrite.round}) waits on Scope Soup's board.`);
@@ -655,10 +655,8 @@ async function rewriteOnHost(ctx: Context, job: Job, rewrite: Rewrite): Promise<
   }
   // With no questions, the rewrite comment's own time: reads of the issue from before then are not looked at (`followRewrite`).
   if (ids.length === 0) askedAt = posted.at;
-  // The read-back after the post has the comment, or a later read shows it (`followRewrite`): only a read after that can miss it.
-  const shown = ctx.deps.store.get<WorkItem>(job.item)?.hostRecord?.rewrite?.id === id;
   editParked(job, postedParked(parkedOf(job)!));
-  notePosted(job, { id, questions: ids, ...(ids.length > 0 ? { texts: textsOf(rewrite.questions, numbers) } : {}), ...(askedAt ? { askedAt } : {}), ...(shown ? { shown: true as const } : {}) });
+  notePosted(job, { id, since: ctx.deps.now(), questions: ids, ...(ids.length > 0 ? { texts: textsOf(rewrite.questions, numbers) } : {}), ...(askedAt ? { askedAt } : {}) });
   ctx.commit("orchestrator.rewrite_posted", `Posted the triage's rewrite of round ${rewrite.round} on ${job.item.host} (comment ${id})${ids.length > 0 ? ` with ${ids.length} question${ids.length > 1 ? "s" : ""}` : ""}.`, key, { rewrite: id, questions: ids });
   return true;
 }
@@ -735,36 +733,25 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   // The rewrite itself was decided on the host, by this board's request or another machine's. Whoever decided goes on with the settle
   // (links, a stop); this one only sees to it once that has not happened for a while (#432). A rewrite with no questions is decided alone.
   const decided = (item.answers ?? []).find((answer) => answer.to === posted.id);
-  if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
+  if (decided) return followDecided(ctx, job, item, rewrite, posted, decided);
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
   // As the store has it now: the tick's own read of the Item can be from before this tick posted the rewrite.
-  let onHost = (ctx.deps.store.get<WorkItem>(job.item) ?? item).hostRecord?.rewrite?.id === posted.id;
-  let readNow = false;
-  // The post's read-back failed, so no read has shown the comment yet, and one without it may be from before the post (`updated_at` has
-  // whole seconds): the issue is read now, surely after the post. One that has the comment marks it shown; one without it is a deletion.
-  if (!posted.shown) {
-    if (!onHost) {
-      const there = ctx.deps.actions.rewriteThere;
-      let read: boolean | null = null;
-      try {
-        read = there ? await there(job.item, posted.id) : null;
-      } catch (error) {
-        ctx.say("orchestrator.host_read_failed", `Could not read ${job.item.id} on ${job.item.host} to see whether the triage's rewrite comment (round ${rewrite.round}) is there: ${errorText(error)}`, key, thrownData(error));
-      }
-      if (read === null) return false;
-      onHost = read;
-      readNow = true;
+  if ((ctx.deps.store.get<WorkItem>(job.item) ?? item).hostRecord?.rewrite?.id !== posted.id) {
+    // A copy of the host's data can still be from before the post, however often it is read: only a later read decides.
+    if (posted.since && Date.parse(ctx.at) < Date.parse(posted.since) + READ_BEHIND_MS) return false;
+    // The store's read can be from before the post (its read-back failed; `updated_at` has whole seconds): the issue is read now.
+    const there = ctx.deps.actions.rewriteThere;
+    let read: boolean | null = null;
+    try {
+      read = there ? await there(job.item, posted.id) : null;
+    } catch (error) {
+      ctx.say("orchestrator.host_read_failed", `Could not read ${job.item.id} on ${job.item.host} to see whether the triage's rewrite comment (round ${rewrite.round}) is there: ${errorText(error)}`, key, thrownData(error));
     }
-    if (onHost) {
-      notePosted(job, { ...posted, shown: true });
-      ctx.commit("orchestrator.rewrite_read", `Read the triage's rewrite comment (round ${rewrite.round}) on ${job.item.host} after its post (comment ${posted.id}).`, key, { rewrite: posted.id });
-      return followRewrite(ctx, job, item);
-    }
-  }
-  // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage, and the rewrite's
-  // questions still open there are answered, so the next triage does not ask them beside these.
-  if ((posted.shown || readNow) && !onHost) {
+    // Not told, or there: the next tick follows it, from what was read now.
+    if (read !== false) return false;
+    // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage, and the rewrite's
+    // questions still open there are answered, so the next triage does not ask them beside these.
     if (!(await holdFor(ctx, job))) return false;
     if ((await endOpenQuestions(ctx, job, item, `The triage's rewrite comment (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
@@ -775,20 +762,9 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     return true;
   }
   if (posted.questions.length === 0 || posted.answered) return false;
-  const open = new Set((item.openQuestions ?? []).map((question) => question.id));
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
-  const gone = posted.questions.flatMap((id, index) => (!open.has(id) && !given[index] ? [posted.texts?.[index] ?? { question: rewrite.questions[index]?.question ?? "" }] : []));
-  if (gone.length > 0) {
-    // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
-    if (!(await holdFor(ctx, job))) return false;
-    // The rewrite comment and its other questions are answered, so the rewrite no longer waits there for a job to be rebuilt on it.
-    if ((await endOpenQuestions(ctx, job, item, `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
-    const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
-    if (!was) return false;
-    ctx.commit("orchestrator.job_released", `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
-    await questionsDeleted(ctx, job.item, gone.filter((each) => each.question.trim()));
-    return true;
-  }
+  const gone = goneQuestions(posted, rewrite, item);
+  if (gone.length > 0) return rewriteQuestionsGone(ctx, job, item, rewrite, gone);
   if (given.some((answer) => !answer)) return false;
   const answers = given.map((answer) => plainText(answer!.answer));
   const settle = ctx.deps.actions.settleQuestions;
@@ -807,6 +783,29 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   return true;
 }
 
+/** How old what a read of the host shows can be: its copies follow each other within seconds. */
+export const READ_BEHIND_MS = 10_000;
+
+/** The rewrite's questions whose comments were deleted on the host before an answer to them was kept: neither open nor answered there. */
+function goneQuestions(posted: RewritePosted, rewrite: Rewrite, item: WorkItem): AskedText[] {
+  const there = new Set([...(item.openQuestions ?? []).map((question) => question.id), ...(item.answers ?? []).map((answer) => answer.to)]);
+  return posted.questions.flatMap((id, index) => (there.has(id) ? [] : [posted.texts?.[index] ?? { question: rewrite.questions[index]?.question ?? "" }]));
+}
+
+/** A question comment of the rewrite parked here was deleted on the host: the Item starts again at its triage. True when the job left its parked state. */
+async function rewriteQuestionsGone(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, gone: readonly AskedText[]): Promise<boolean> {
+  const key = refKey(job.item);
+  // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
+  if (!(await holdFor(ctx, job))) return false;
+  // The rewrite comment and its other questions are answered, so the rewrite no longer waits there for a job to be rebuilt on it.
+  if ((await endOpenQuestions(ctx, job, item, `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
+  const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
+  if (!was) return false;
+  ctx.commit("orchestrator.job_released", `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
+  await questionsDeleted(ctx, job.item, gone.filter((each) => each.question.trim()));
+  return true;
+}
+
 /** How long a decision on the host is left to the board that took it, between its decision comment and its settle (seconds), or its tick's go-on. */
 export const DECIDED_WAIT_MS = 5 * 60_000;
 
@@ -815,9 +814,10 @@ export const DECIDED_WAIT_MS = 5 * 60_000;
  * settles its job right after the comment, and a machine that has it parked sees the other go on. After it: when a Scope Soup line
  * newer than the decision is in the Item's record, someone went on, and this job is dropped; else the settle is made from what the host
  * has (the answers and the decision, as `settleRewrite` would), so a stop or links are not lost with a board that stopped, and the
- * claim in the tick decides which machine acts. True when the job left its parked state.
+ * claim in the tick decides which machine acts. With a question comment deleted, what it was answered is not known: the
+ * Item starts again at its triage, as before a decision. True when the job left its parked state.
  */
-async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, ids: readonly string[], decided: RecordedAnswer): Promise<boolean> {
+async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, posted: RewritePosted, decided: RecordedAnswer): Promise<boolean> {
   if (Date.parse(decided.at) + DECIDED_WAIT_MS > Date.parse(ctx.at)) return false;
   const key = refKey(job.item);
   const went = (item.hostRecord?.log ?? []).some((line) => line.by.agent && line.by.who === SCOPESOUP_WHO && Date.parse(line.at) > Date.parse(decided.at));
@@ -827,7 +827,11 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
     ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
     return true;
   }
-  const answers = ids.map((id) => { const given = (item.answers ?? []).find((answer) => answer.to === id)?.answer; return given === undefined ? undefined : plainText(given); });
+  // The decision can be Scope Soup's own, of the machine that saw the deletion first (`rewriteQuestionsGone`): its triage runs again, here
+  // when that machine did not go on with it.
+  const gone = goneQuestions(posted, rewrite, item);
+  if (gone.length > 0) return rewriteQuestionsGone(ctx, job, item, rewrite, gone);
+  const answers = posted.questions.map((id) => { const given = (item.answers ?? []).find((answer) => answer.to === id)?.answer; return given === undefined ? undefined : plainText(given); });
   if (answers.some((answer) => answer === undefined)) return false;
   const action = decided.proposal === "rejected" ? "reject" : decided.proposal === "edited" ? "edit" : "accept";
   const settle = rewriteSettle(rewrite, answers as string[], action, ctx.at);
@@ -2203,9 +2207,13 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   // A proposal is asked again after a person rejected or removed it: a recorded answer is never taken for it.
   const own = ownQuestions(ctx, job, answer, answers).filter((question) => question.question.trim() && !(item && reusableAnswer(answers, item, question)));
   const questions = [...own, ...linkProposals(ctx, job, answer.links ?? [], item)];
-  const original = item?.body?.trim() ?? "";
+  // The description this triage was given: a person may have changed it since, and Accept must not write over that. `Triaged` keeps it clipped.
+  const now = item?.body?.trim() ?? "";
+  const read = !item || !job.triaged || triagedText(item).body === job.triaged.body ? now : job.triaged.body;
   // A rewrite that changes only whitespace, or only appends the Verification field again, changes nothing.
-  const rewrite = changedRewrite(answer.rewrite, original, item?.verification);
+  // Nor does one that a person's change since made the description already.
+  const rewrite = changedRewrite(changedRewrite(answer.rewrite, read, item?.verification), now, item?.verification);
+  const original = rewrite === "" ? now : read;
   const { change: labels, dropped } = await proposedLabels(ctx, job, answer, item);
   const droppedNote = dropped.length > 0 ? ` The triage named label${dropped.length > 1 ? "s" : ""} the repository does not have, dropped: ${dropped.join(", ")}.` : "";
   if (questions.length === 0 && rewrite === "" && isEmptyChange(labels)) return afterTriage(ctx, job, answer, ` The rewrite keeps the description as it is.${droppedNote}`);
@@ -2722,7 +2730,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     }
     // Since kept: the asker's Item was closed (its questions went with it), or a person answered which of the two duplicates closes.
     const entries = store.tx(() => {
-      const kept = askersOpen(ctx, item, waitingFor);
+      const kept = askersOpen(ctx, item, currentRewrites(ctx, item, waitingFor));
       if (kept.length === waitingFor.length && kept.every((each, index) => each === waitingFor[index])) return kept;
       const waiting = readWaitingAbouts(store);
       waiting[key] = kept;
@@ -2768,10 +2776,13 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     ctx.forget("orchestrator.about_other_wait", key);
     const askedBy = [...new Set(entries.map((each) => each.askedBy))];
     const questions = entries.flatMap((each) => each.questions);
-    const original = item.body?.trim() ?? "";
+    // As the claim read it: a person can have changed the description since the tick's read.
+    const now = store.get<WorkItem>(item.ref) ?? item;
+    const rewrites = store.tx(() => currentRewrites(ctx, now, entries));
+    const original = now.body?.trim() ?? "";
     // Compared with the description as it is now: whitespace alone, or the Verification field appended again, is no change. Entries
     // here have questions: a rewrite alone is a proposed rewrite (`keepAboutOthers`), which leaves the job alone.
-    const rewrite = changedRewrite([...entries].reverse().find((each) => each.rewrite)?.rewrite, item.body, item.verification) || original;
+    const rewrite = changedRewrite(rewrites.reverse().find((each) => each.rewrite)?.rewrite, now.body, now.verification) || original;
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
     const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };

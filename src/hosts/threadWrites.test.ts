@@ -414,6 +414,7 @@ export const SITUATIONS: Situation[] = [
       w.describes("Show the tides by day.");
       await w.did("check", () => w.a.checkRewrite(w.ref, posted!.id));
       await w.did("the same again", () => w.a.postRewrite(w.ref, REWRITE));
+      await w.did("check it still", () => w.a.checkRewrite(w.ref, posted!.id));
       w.deletes(posted!.id);
       await w.did("check the deleted one", () => w.a.checkRewrite(w.ref, posted!.id));
       await w.shows();
@@ -423,11 +424,72 @@ export const SITUATIONS: Situation[] = [
       "  label on, read comments, post",
       "check: BodyChanged: The description of <item> changed on <host> since the rewrite of round 1 was written.",
       "  read comments",
-      "the same again: {\"id\":\"c2\"}",
-      "  read comments, post",
+      "the same again: {\"id\":\"c1\"}",
+      "  read comments",
+      "check it still: BodyChanged: The description of <item> changed on <host> since the rewrite of round 1 was written.",
+      "  read comments",
       "check the deleted one: Error: The rewrite comment c1 on <item> is gone (it may have been deleted).",
       "  read comments",
-      "shows 1 comments, labelled, waits; rewrite c2, round 1",
+      "shows 0 comments, labelled",
+    ],
+  },
+  {
+    name: "the description changes before the rewrite is posted: the comment is of the text the triage read (#543)",
+    async play(w) {
+      w.describes("Show the tides.\n\nPer harbour.");
+      const same = await w.did("rewrite, nothing changed", () => w.a.postRewrite(w.ref, { ...REWRITE, original: "Show the tides.\nPer harbour." }));
+      await w.did("check", () => w.a.checkRewrite(w.ref, same!.id));
+      const posted = await w.did("round 2, made from another text", () => w.a.postRewrite(w.ref, { ...REWRITE, round: 2, original: "Show the tides." }));
+      await w.did("check round 2", () => w.a.checkRewrite(w.ref, posted!.id));
+      await w.did("round 2 again", () => w.a.postRewrite(w.ref, { ...REWRITE, round: 2, original: "Show the tides." }));
+    },
+    gives: [
+      "rewrite, nothing changed: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "check: done",
+      "  read comments",
+      "round 2, made from another text: {\"id\":\"c2\"}",
+      "  read comments, post",
+      "check round 2: BodyChanged: The description of <item> changed on <host> since the rewrite of round 2 was written.",
+      "  read comments",
+      "round 2 again: {\"id\":\"c2\"}",
+      "  read comments",
+    ],
+  },
+  {
+    name: "a rewrite the work went on past does not wait again when its question comment is deleted (#543)",
+    async play(w) {
+      const posted = await w.did("rewrite", () => w.a.postRewrite(w.ref, REWRITE));
+      const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [{ ...QUESTION, rewrite: posted!.id }]));
+      await w.did("answer otherwise", () => w.a.answerQuestion(w.ref, asked!.ids[0]!, { answer: "up" }));
+      await w.did("keep", () => w.a.keepAnswers(w.ref));
+      w.deletes(asked!.ids[0]!);
+      await w.shows();
+      const next = await w.did("round 2", () => w.a.postRewrite(w.ref, { ...REWRITE, round: 2 }));
+      await w.shows();
+      const again = await w.did("ask in round 2", () => w.a.askQuestions(w.ref, [{ ...UNIT, rewrite: next!.id }]));
+      await w.did("answer as recommended", () => w.a.answerQuestion(w.ref, again!.ids[0]!, { answer: "metres" }));
+      w.deletes(again!.ids[0]!);
+      await w.shows();
+    },
+    gives: [
+      "rewrite: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "ask: {\"ids\":[\"c2\"],\"numbers\":[1]}",
+      "  read comments, post, read comments",
+      "answer otherwise: {\"open\":0}",
+      "  read comments, post, read comments, label off",
+      "keep: done",
+      "  read comments",
+      "shows 2 comments, no label",
+      "round 2: {\"id\":\"c4\"}",
+      "  label on, read comments, post",
+      "shows 3 comments, labelled, waits; rewrite c4, round 2",
+      "ask in round 2: {\"ids\":[\"c5\"],\"numbers\":[2]}",
+      "  read comments, post, read comments",
+      "answer as recommended: {\"open\":0}",
+      "  read comments, post, read comments",
+      "shows 4 comments, labelled, waits; rewrite c4, round 2",
     ],
   },
   {

@@ -7,7 +7,8 @@ import { validateConfig } from "../config/validate.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { FakeIssues } from "../hosts/github/fakeIssues.ts";
-import type { Ref } from "../model/types.ts";
+import { writable } from "../hosts/jira/testHost.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
 import { WriteLater } from "../ports/host.ts";
 import { openStore } from "../store/store.ts";
 import { laneOf } from "../core/lanes.ts";
@@ -31,13 +32,19 @@ function instance(fake: FakeIssues, machine: string) {
   return { host, store, actions, records };
 }
 
+/** The repository, with issue 1 in To do. */
+function inTodo(): FakeIssues {
+  const fake = fakeIssues("harbour/tides", [1]);
+  fake.issues.get("1")!.labels.push({ name: "scopesoup:todo" });
+  return fake;
+}
 const at = (fake: FakeIssues): string => fake.clock;
 const inMinutes = (fake: FakeIssues, minutes: number): string => new Date(Date.parse(fake.clock) + minutes * 60_000).toISOString().replace(".000Z", "Z");
 const writes = (fake: FakeIssues): string[] => fake.calls.filter((call) => !call.startsWith("GET"));
 const claimedBy = (fake: FakeIssues): (string | undefined)[] => fake.records.of(ONE).filter((line) => line.kind === "claimed").map((line) => line.by.machine);
 
 test("two machines claim at once: exactly one has the Item, both read the same, and nothing is written on GitHub", async () => {
-  const fake = fakeIssues("harbour/tides", [1]);
+  const fake = inTodo();
   const a = instance(fake, "laptop-a");
   const b = instance(fake, "laptop-b");
   assert.equal(a.actions.claimant, "scopesoup@laptop-a");
@@ -50,13 +57,13 @@ test("two machines claim at once: exactly one has the Item, both read the same, 
   assert.deepEqual(writes(fake), []);
   for (const each of [a, b]) {
     const item = (await each.host.work.listWork()).items[0]!;
-    assert.deepEqual([item.state, item.labels], ["doing", []]);
+    assert.deepEqual([item.state, item.labels], ["doing", ["scopesoup:todo"]]);
     assert.deepEqual(item.holder, { actor: { id: `scopesoup@${winner}`, name: `scopesoup on ${winner}`, bot: true }, until });
   }
 });
 
 test("an expired claim counts as no claim: the other machine can claim the Item then, and not before", async () => {
-  const fake = fakeIssues("harbour/tides", [1]);
+  const fake = inTodo();
   const a = instance(fake, "laptop-a");
   const b = instance(fake, "laptop-b");
   const until = inMinutes(fake, 30);
@@ -87,6 +94,52 @@ test("a renewal lasts longer, also after a store loss; a release gives the Item 
   const item = (await a.host.work.listWork()).items[0]!;
   assert.deepEqual([item.state, item.holder], ["todo", undefined]);
   assert.deepEqual(writes(fake), []);
+});
+
+test("a release that was written and could not be read back shows in the store at once (#543)", async () => {
+  const fake = inTodo();
+  const a = instance(fake, "laptop-a");
+  assert.deepEqual(await a.actions.claim(ONE, inMinutes(fake, 120), at(fake)), { won: true });
+  const stored = () => a.store.get<WorkItem>(ONE)!;
+  assert.deepEqual([stored().state, stored().holder?.actor.id], ["doing", a.actions.claimant]);
+  fake.fail((call) => call.startsWith("GET"), 502);
+  await a.actions.release(ONE, "blocked by #2");
+  assert.deepEqual([stored().state, stored().holder, stored().doingByClaim], ["todo", undefined, undefined]);
+  assert.deepEqual(stored(), (await a.host.work.listWork()).items[0], "as the next read has it");
+});
+
+test("a release behind a person's assignment that could not be read back leaves the person's hold (#543)", async () => {
+  const fake = inTodo();
+  const a = instance(fake, "laptop-a");
+  assert.deepEqual(await a.actions.claim(ONE, inMinutes(fake, 120), at(fake)), { won: true });
+  fake.issues.get("1")!.assignees!.push({ login: "robin" });
+  a.store.put((await a.host.work.listWork()).items[0]!, "sync", at(fake));
+  fake.fail((call) => call.startsWith("GET"), 502);
+  await a.actions.release(ONE, "Robin has it");
+  const stored = a.store.get<WorkItem>(ONE)!;
+  assert.deepEqual([stored.state, stored.holder?.actor.id, stored.claimBehind], ["todo", "robin", undefined]);
+});
+
+test("Jira: a release that was written and could not be read back shows in the store at once, unless the issue is in progress there (#543)", async () => {
+  const jira = writable("cloud");
+  const store = openStore(":memory:");
+  const actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
+  const { work } = await jira.write.createWork!({ title: "Tide table in metres", body: "", verification: "", lane: "todo" });
+  const until = new Date(jira.clock.ms + 7_200_000).toISOString();
+  const releaseUnread = async (): Promise<WorkItem> => {
+    assert.deepEqual(await actions.claim(work, until, new Date(jira.clock.ms).toISOString()), { won: true });
+    assert.deepEqual([store.get<WorkItem>(work)!.state, store.get<WorkItem>(work)!.holder?.actor.id], ["doing", actions.claimant]);
+    jira.fake.fail(/./, 502, 20, "GET");
+    await actions.release(work, "blocked");
+    return store.get<WorkItem>(work)!;
+  };
+  const released = await releaseUnread();
+  assert.deepEqual([released.state, released.holder], ["todo", undefined]);
+  // In progress on Jira itself: whose work it is without the claim, only the next read says.
+  for (let read = null; read === null; ) read = await jira.host.work.getWork(work).catch(() => null);
+  await jira.write.editWork!(work, { state: "doing" });
+  const kept = await releaseUnread();
+  assert.deepEqual([kept.state, kept.holder?.actor.id], ["doing", actions.claimant]);
 });
 
 test("offline: a claim writes nothing and throws, and a renewal that cannot be shared throws too, so the session goes on", async () => {

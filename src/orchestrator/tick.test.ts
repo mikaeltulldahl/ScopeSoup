@@ -4045,6 +4045,25 @@ test("a store lost after the queue pushed an Item's change: the job rebuilt from
   assert.deepEqual([v.job("1")?.at.kind === "merged", v.reasons("orchestrator.merged"), v.closes], [false, [], []]);
 });
 
+test("a claim behind a person's assignment or on a closed Item goes back once this machine has nothing under way there; another machine's stays (#543)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const until = new Date(T0 + 50 * 60_000).toISOString();
+  const person = { holder: { actor: { id: "kim", name: "Kim" } } };
+  const at = new Date(T0).toISOString();
+  const w = world(config(), [
+    item("1", { ...person, claimBehind: { actor: mine, until } }),
+    item("2", { state: "done", claimBehind: { actor: mine, until } }),
+    item("3", { ...person, claimBehind: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until } }),
+    // Work under way here keeps its claim behind the person: it goes on after they let go of the Item.
+    item("4", { ...person, claimBehind: { actor: mine, until } }),
+  ]);
+  w.claimant = mine.id;
+  w.claims = true;
+  saveJobs(w.store, { [refKey(ref("4"))]: { ...pickedReview("4", { pick: undefined }), startedAt: at } });
+  await w.run();
+  assert.deepEqual(w.calls.filter((call) => call.startsWith("claim") || call.startsWith("release ")), ["release 1", "release 2"]);
+});
+
 test("claims across machines: a wait for a person's answers holds no claim; the step after the answer claims, and a job another machine won is dropped here without acting (#271)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const other = { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true };
@@ -6293,7 +6312,8 @@ const TWO_QUESTIONS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?
 
 /** Item 1 gets a triage session on a fake GitHub; asking, settling and the re-reads are the real ones. `clocked`: the host reads the world's clock. */
 async function questionWorld(clocked = false, numbers: number[] = [1]) {
-  const w = world(config(), [ghItem("1")]);
+  // As the fake issue has it: the description the triage reads.
+  const w = world(config(), [ghItem("1", { body: "Show the tides." })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", numbers);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
@@ -6498,6 +6518,7 @@ test("a deleted question comment un-parks the Item, and it starts again at its t
   put(first.items);
   // While the Item parked on the question its comments are listed again each poll: a free 304 when nothing changed.
   const settled = await host.work.listWork(first.cursor);
+  settled.taken!();
   fake.clear();
   const before = fake.notModified;
   const quiet = await host.work.listWork(settled.cursor);
@@ -6532,6 +6553,37 @@ test("questions GitHub does not take (the label is dropped) post nothing, write 
 
 // --- on GitHub each triage round's rewrite is a comment, and so is a proposed restructuring ---
 
+test("reads soon after the post that lack the rewrite comment do not say it was deleted, however many there are (#543)", async () => {
+  const { w, fake, host, deps, sync } = await questionWorld();
+  deps.actions.rewriteThere = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store }).rewriteThere;
+  const posted = () => rewritePosted(loadJobs(w.store)[ghKey("1")]);
+  w.runner.end("1", "succeeded", { ...TRIAGE, questions: [] });
+  await tick(deps);
+  const { id } = posted()!;
+  // Reads answered by a copy that does not have the comment yet: the issue is there, its comments are not.
+  const comments = fake.comments.get("1")!;
+  fake.comments.set("1", []);
+  await sync();
+  for (const ms of [0, 200, 4000, 5000]) {
+    w.clock.ms += ms;
+    await tick(deps);
+    assert.equal(posted()?.id, id, `still parked on it after ${ms} more ms`);
+  }
+  // The copy has it by the time a read decides: the job goes on waiting.
+  fake.comments.set("1", comments);
+  w.clock.ms += 10_000;
+  await tick(deps);
+  await tick(deps);
+  assert.equal(posted()?.id, id);
+  assert.deepEqual(roles(w), ["triage"]);
+
+  fake.deleteComment(Number(id));
+  await sync();
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /rewrite comment \(round 1\) was deleted on github/);
+  assert.deepEqual(roles(w), ["triage", "triage"]);
+});
+
 test("a triage round posts its rewrite as a comment with the hash of the body it read, and its questions as question comments naming it", async () => {
   const { w, fake, deps } = await questionWorld();
   w.runner.end("1", "succeeded", TRIAGE);
@@ -6539,7 +6591,7 @@ test("a triage round posts its rewrite as a comment with the hash of the body it
   const job = loadJobs(w.store)[ghKey("1")]!;
   assert.equal(parkedOf(job)?.as, "needs-decision");
   const [rewrite, question] = fake.comments.get("1")!;
-  assert.deepEqual(rewritePosted(job), { id: String(rewrite!.id), questions: [String(question!.id)], texts: [{ question: "Metric or imperial?", n: 1 }], askedAt: question!.created_at, shown: true });
+  assert.deepEqual(rewritePosted(job), { id: String(rewrite!.id), since: "2026-11-18T10:00:00.000Z", questions: [String(question!.id)], texts: [{ question: "Metric or imperial?", n: 1 }], askedAt: question!.created_at });
   // The rewrite's questions are followed apart from the issue questions': their answers settle the rewrite only with Accept on the board, or start a new round.
   assert.equal(parkedOf(job)?.questions, undefined);
   assert.match(rewrite!.body!, /^<details><summary>Triage, round 1: proposed description<\/summary>\n\nShow the tide table in metres\. Done when the table shows metres only\.\n\n<\/details>\n\n<!-- scopesoup:rewrite /);
@@ -6551,6 +6603,18 @@ test("a triage round posts its rewrite as a comment with the hash of the body it
   assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), []);
   assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question ")), []);
   assert.equal(w.reasons("orchestrator.rewrite_posted").length, 1);
+});
+
+test("a description a person changes on GitHub while the triage runs: the rewrite is the one made from the old text, and Accept is refused (#543)", async () => {
+  const { w, fake, deps, sync } = await questionWorld();
+  fake.issues.get("1")!.body = "Show the tides by day.";
+  await sync();
+  w.runner.end("1", "succeeded", TRIAGE);
+  await tick(deps);
+  const [rewrite] = fake.comments.get("1")!;
+  assert.deepEqual(readMarker(rewrite!.body)?.data, { v: 1, round: 1, bodySha: createHash("sha256").update("Show the tides.").digest("hex") });
+  assert.equal(rewriteOf(loadJobs(w.store)[ghKey("1")])?.original, "Show the tides.");
+  await assert.rejects(deps.actions.checkRewrite!(ghRef("1"), String(rewrite!.id)), { name: "BodyChanged" });
 });
 
 test("a rewrite over 60,000 characters stays on the board, and the parked Item says so", async () => {
@@ -7310,6 +7374,52 @@ test("a cross-Item rewrite that changes only whitespace is dropped, not written 
   assert.deepEqual(w.reasons("orchestrator.about_other_written"), []);
   assert.deepEqual(w.reasons("orchestrator.about_other_dropped"), ["Triage of 1 rewrote 2's description as it already is (whitespace aside), with no question: nothing to write."]);
   assert.notEqual(parkedOf(w.job("2"))?.as, "needs-decision");
+});
+
+test("a rewrite of another Item made from a text a person changed since is dropped, and its question is still asked (#543)", async () => {
+  // Changed while the triage ran, while the question waited for the Item, or read only by the claim that writes it there.
+  for (const when of ["triage", "waiting", "claim", "never"]) {
+    const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." })]);
+    w.claims = true;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    const deps = w.depsFor();
+    let now = "";
+    const edit = (at: string): void => {
+      now = at;
+      if (at === when) w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, body: "Wind units, by hand." }, "sync", new Date(w.clock.ms).toISOString());
+    };
+    await tick(deps);
+    edit("triage");
+    let busy = true;
+    deps.runner.busy = (each: Ref) => busy && each.id === "2";
+    w.runner.end("1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [ABOUT_Q], rewrite: ABOUT_REWRITE }] });
+    await tick(deps);
+    edit("waiting");
+    busy = false;
+    const claim = deps.actions.claim;
+    deps.actions.claim = async (each, ...rest) => {
+      const claimed = await claim(each, ...rest);
+      if (each.id === "2" && now === "waiting") edit("claim");
+      return claimed;
+    };
+    w.clock.ms += 1000;
+    await tick(deps);
+    const rewrite = rewriteOf(w.job("2"))!;
+    assert.equal(rewrite.questions.length, 1, when);
+    assert.equal(rewrite.text, when === "never" ? ABOUT_REWRITE : "Wind units, by hand.", when);
+    assert.equal(rewrite.original, when === "never" ? "Wind units." : "Wind units, by hand.", when);
+    assert.equal(w.reasons("orchestrator.about_other_dropped").filter((each) => /was changed after triage of 1 read it/.test(each)).length, when === "never" ? 0 : 1, when);
+  }
+});
+
+test("a rewrite of another Item with no question is not proposed when a person changed that Item since the triage read it (#543)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, body: "Wind units, by hand." }, "sync", new Date(w.clock.ms).toISOString());
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [], rewrite: ABOUT_REWRITE }] });
+  assert.deepEqual(readProposedRewrites(w.store), {});
+  assert.deepEqual(w.reasons("orchestrator.about_other_dropped"), ["2 was changed after triage of 1 read it, so its rewrite of the description is dropped: Accept would write over the change."]);
 });
 
 test("a cross-Item rewrite with no question is proposed on that Item and leaves its job exactly as it is (#171)", async () => {
@@ -9250,7 +9360,8 @@ describe("answers with a keyword, made inert by the host (#432)", () => {
   });
 });
 
-test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {
+/** A Jira issue whose triage on machine A posted a rewrite with one question, and machine B, which reads the issue before each tick. */
+async function twoOnJira() {
   const a = world(config({ level: 2, ...MERGES }));
   const jira = writable("cloud", { clock: a.clock });
   const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
@@ -9281,6 +9392,11 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
     await tick(depsB);
   };
   await tickB();
+  return { jira, made, key, posted, b, tickB };
+}
+
+test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {
+  const { jira, made, key, posted, b, tickB } = await twoOnJira();
   assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
   assert.match(cardJira(b, key).reason, /^Accept, edit or reject the rewrite of the description \(triage, round 1\); another answer to its questions? runs the triage again$/);
 
@@ -9297,6 +9413,20 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
   await tickB();
   assert.equal(parkedOf(loadJobs(b.store)[key]), undefined);
   assert.match(b.reasons("orchestrator.rewrite_accepted").at(-1) ?? "", /accepted the triage's rewrite \(round 1\) on jira, and nothing went on from it/);
+});
+
+test("Jira: a question comment is deleted, and the machine that saw it ended the rewrite and went no further: another one starts the Item again at its triage (#543)", async () => {
+  const { jira, made, key, posted, b, tickB } = await twoOnJira();
+  jira.fake.comments[made.work.id] = jira.fake.comments[made.work.id]!.filter((each) => each.id !== posted.questions[0]);
+  await jira.write.answerQuestion!(made.work, posted.id, { answer: "A question comment of the triage's rewrite (round 1) was deleted on jira", proposal: "rejected" });
+  await tickB();
+  assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision", "within the wait B leaves it to the machine that ended it");
+  b.clock.ms += 6 * 60_000;
+  jira.clock.ms = b.clock.ms;
+  await tickB();
+  assert.match(b.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on jira: the Item is no longer parked, and it starts again at its triage/);
+  assert.deepEqual((await jira.host.work.getWork(made.work))?.hostRecord?.deletedQuestions, ["Metric or imperial?"]);
+  assert.deepEqual(roles(b), ["triage"]);
 });
 
 function cardJira(w: World, key: string): { reason: string } {

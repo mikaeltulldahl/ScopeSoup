@@ -357,10 +357,10 @@ export interface RewritePosted {
   /** The host's time of the last question comment. */
   askedAt?: string;
   /**
-   * A read of the issue since the post has shown the rewrite comment: only then does a read without it say a person deleted it. A read
-   * from before the post can carry the same second as the post (`updated_at` has whole seconds), and it lacks the comment too.
+   * This machine's time when the comment was surely on the host: after its post, or when the job was rebuilt from it. A read until
+   * `READ_BEHIND_MS` later can be older than the comment, so one without it does not say that a person deleted it.
    */
-  shown?: true;
+  since?: string;
   /** Each question has its answer from a reply on the host, all the recommendations: the rewrite waits for Accept on the board. */
   answered?: true;
 }
