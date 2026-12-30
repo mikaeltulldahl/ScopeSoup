@@ -17,4 +17,5 @@ export function isKnown(list: readonly Known[], rule: string, seed: number, long
 }
 
 export const KNOWN: Known[] = [
+  { rule: "Q1", seed: 3, long: true, what: "an implementor's question is asked again after its recorded answer was reused three times, the limit (#620)" },
 ];
