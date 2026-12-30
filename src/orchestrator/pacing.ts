@@ -6,7 +6,7 @@
 import type { ProjectConfig } from "../config/types.ts";
 import { estimateSession, paceCheck, sessionsThatFit } from "../core/forecast.ts";
 import type { PaceDecision, PaceHold, PastSession, SessionEstimate } from "../core/forecast.ts";
-import { sessionUse, usageRole } from "../core/usage.ts";
+import { ranBetween, sessionUse, usageRole } from "../core/usage.ts";
 import type { UsageSession } from "../core/usage.ts";
 import { withoutRuns } from "../core/localTokens.ts";
 import type { LocalTokens } from "../core/localTokens.ts";
@@ -192,15 +192,14 @@ export interface WindowSplit {
  */
 export function windowSplit(store: Store, sessions: readonly Session[], histories: Histories, range: { from: number; to: number }, tokens?: (session: Session) => number | undefined, local: LocalTokens | undefined = localTokensNow()): WindowSplit {
   const { from, to } = range;
-  const ran = (startedAt: string, finishedAt: string | undefined) => Date.parse(startedAt) < to && (finishedAt === undefined || Date.parse(finishedAt) > from);
   const own = store.usageSamplesSince(new Date(from).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
   const inTime = (sample: UsageSample) => Date.parse(sample.at) >= from && Date.parse(sample.at) <= to;
   const samples = histories.length === 0 ? own : [...own, ...histories.flatMap((history) => history.readings.filter(inTime))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const mine = sessions.filter((session) => drawsOnWindows(session) && ran(session.startedAt, session.finishedAt)).map((session): UsageSession => {
+  const mine = sessions.filter((session) => drawsOnWindows(session) && ranBetween(session, from, to)).map((session): UsageSession => {
     const count = session.finishedAt === undefined ? undefined : tokens?.(session);
     return { ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}), ...(count ? { tokens: count } : {}), ...(session.agentSessionId ? { agentSession: session.agentSessionId } : {}) };
   });
-  const elsewhere = sessionsElsewhere(histories, to).filter((session) => ran(session.startedAt, session.finishedAt));
+  const elsewhere = sessionsElsewhere(histories, to).filter((session) => ranBetween(session, from, to));
   // This project's sessions on an API key ran on the machine too, but their tokens are no one's share of a window.
   const free = local ? sessions.filter((session) => !drawsOnWindows(session) && session.agentSessionId).map((session) => ({ session: session.agentSessionId!, from: Date.parse(session.startedAt), to: session.finishedAt ? Date.parse(session.finishedAt) : to })) : [];
   return { own, samples, sessions: [...mine, ...elsewhere], ...(local ? { local: withoutRuns(local, free) } : {}) };

@@ -172,3 +172,28 @@ test("with the machine's transcripts, the Usage tab and each session's share spl
     store.close();
   }
 });
+
+test("every window and the page's total count the same sessions of this project: all that ran in the span, whether or not a window rose then (#518)", () => {
+  const store = openStore(":memory:");
+  try {
+    const now = new Date("2026-11-25T12:00:00.000Z");
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+    const reading = (minutes: number, five: number, week: number) => ({
+      at: at(minutes), windows: [{ kind: "five_hour" as const, utilization: five, resetsAt: at(120) }, { kind: "seven_day" as const, utilization: week, resetsAt: at(5000) }],
+    });
+    // The 5-hour window rises while the first two sessions run, the week only while the first does; the third sees no rise.
+    for (const [minutes, five, week] of [[-180, 0, 0], [-120, 0.1, 0.01], [-60, 0.2, 0.01], [0, 0.2, 0.01]] as const) store.addUsageSample(reading(minutes, five, week));
+    const ran = (id: string, role: "triage" | "implement", from: number, more = {}) => store.put(session(id, ref("work", 1), { role, status: "succeeded", startedAt: at(from), finishedAt: at(from + 30), ...more }), "test", at(from + 30));
+    ran("s-1", "triage", -170);
+    ran("s-2", "triage", -110);
+    ran("s-3", "implement", -40);
+    // Not in the span, and one that draws on no window.
+    ran("s-4", "triage", -400);
+    ran("s-5", "implement", -100, { costUsd: 1 });
+    const view = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now);
+    assert.deepEqual(view.windows.map((window) => window.sessions), [{ triage: 2, implement: 1, review: 0 }, { triage: 2, implement: 1, review: 0 }]);
+    assert.equal(view.sessions, 3);
+  } finally {
+    store.close();
+  }
+});

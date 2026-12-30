@@ -184,4 +184,21 @@ describe("meta settings", { concurrency: 3 }, () => {
       await settings.stop();
     }
   });
+
+  test("settings:init commits as the person: the config's email, else git's, else a placeholder (#535)", async () => {
+    const author = async (own: Record<string, unknown>, gitEmail?: string): Promise<string> => {
+      const { origin, a, fileA } = project();
+      if (gitEmail) git(a, "config", "user.email", gitEmail);
+      writeFileSync(fileA, JSON.stringify({ version: 4, machineName: "laptop-a", repoPath: "repo", ...own }, null, 2) + "\n");
+      const shared = join(a, "..", "settings.json");
+      writeFileSync(shared, JSON.stringify({ project: "tides", level: 0 }) + "\n");
+      const done = await settingsInitFor(shared, fileA, "Robin Example");
+      assert.equal(done.ok, true, done.lines.join("\n"));
+      return git(origin, "log", "-1", "--format=%an <%ae>", "refs/scopesoup/meta");
+    };
+    const meta = { authorName: "Robin Example", authorEmail: "robin@example.invalid", prefix: "A" };
+    assert.equal(await author({ meta }, "other@example.invalid"), "Robin Example <robin@example.invalid>");
+    assert.equal(await author({}, "robin.git@example.invalid"), "Robin Example <robin.git@example.invalid>");
+    assert.equal(await author({}), "Robin Example <scopesoup@localhost.invalid>");
+  });
 });

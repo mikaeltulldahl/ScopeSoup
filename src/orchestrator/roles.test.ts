@@ -3,11 +3,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { expandScopesoup, ITEM_READING } from "../config/defaults.ts";
 import { ROLES } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { WorkItem } from "../model/types.ts";
 import type { Job } from "./jobs.ts";
 import { buildCommand, disallowedTools } from "./providers/claude/command.ts";
+import { copilotRules } from "./providers/copilot/command.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import type { Store } from "../store/store.ts";
 import { implementorMessage, promptVars } from "./tick.ts";
@@ -189,6 +191,18 @@ test("every role may run the item commands that read, with Scope Soup's folder f
   assert.match(prompt, /`item list --search`, `item show`/);
   // A folder with a space is quoted, so the command stays one argument.
   assert.equal(scopesoupFolder("C:\\Program Files\\Scope Soup\\"), '"C:/Program Files/Scope Soup"');
+});
+
+test("with a launcher the item commands go through it, also in a role's own list; no other entry changes", () => {
+  const launcher = "C:\\Users\\A Person\\ScopeSoup\\bin\\scopesoup";
+  const folder = "C:\\Users\\A Person\\ScopeSoup\\scopesoup-0.1.0";
+  const quoted = '"C:/Users/A Person/ScopeSoup/bin/scopesoup"';
+  assert.deepEqual(expandScopesoup(ITEM_READING, folder, launcher), [`Bash(${quoted} item list*)`, `Bash(${quoted} item show*)`]);
+  const own = ["Read", "Bash(git *)", "Bash(pnpm check*)", "Bash(pnpm --dir {{scopesoup}} items*)", "Bash(pnpm --dir {{scopesoup}} config:check*)", "Bash(pnpm --dir /srv/other item list*)"];
+  assert.deepEqual(expandScopesoup(own, folder, launcher), expandScopesoup(own, folder));
+  assert.deepEqual(expandScopesoup(["Bash(pnpm --dir {{scopesoup}} item show A-1)"], folder, "/opt/soup/bin/scopesoup"), ["Bash(/opt/soup/bin/scopesoup item show A-1)"]);
+  // Copilot cannot hold a rule of three words: they are left out there, as the pnpm ones are.
+  assert.deepEqual(copilotRules(expandScopesoup(ITEM_READING, folder, "/opt/soup/bin/scopesoup")).allow, []);
 });
 
 test("each prompt explains every field of its answer, and names no field the schema lacks", () => {
