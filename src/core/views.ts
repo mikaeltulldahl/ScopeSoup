@@ -849,7 +849,7 @@ export interface UsageView {
   to: string;
   /** One per usage window: how full it is now, how full it got over the span, and how much went to each role. */
   windows: UsagePageWindow[];
-  /** Sessions that ran in the span, and how many had token counts in their stream. */
+  /** This project's sessions that draw on the windows and ran in the span (the windows' `sessions` by role add up to it), and how many had token counts in their stream. */
   sessions: number;
   withTokens: number;
   /** One per provider some role runs on that counts a monthly allowance instead of reporting windows; absent when none does. */

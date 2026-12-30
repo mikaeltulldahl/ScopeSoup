@@ -546,8 +546,9 @@ function Plot({ window, parts, from, to }: { window: UsagePageWindow; parts: Par
 function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; view: UsageView; parts: Part[] }) {
   const shares = byProject(window.shares);
   const counts = byProject(window.sessions);
-  // Every part with any use: a haiku session beside a person's own opus sessions can get well under 0.1 %.
-  const rows = all.filter((part) => part.key !== "earlier" && (shares[part.key] ?? 0) > 0);
+  // Every part with any use (a haiku session beside a person's own opus sessions can get well under 0.1 %), and every project whose
+  // sessions ran, so both windows count the same sessions. None when the window did not rise.
+  const rows = window.total > 0 ? all.filter((part) => part.key !== "earlier" && ((shares[part.key] ?? 0) > 0 || (counts[part.key] ?? 0) > 0)) : [];
   const methods = (Object.keys(METHOD) as (keyof typeof METHOD)[]).filter((method) => window.methods[method] > 0);
   const parts = usageParts({ ...window, shares }, rows.map((part) => part.key));
   const sessions = rows.reduce((sum, part) => sum + (part.key === "outside" ? 0 : counts[part.key] ?? 0), 0);
@@ -605,7 +606,8 @@ function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; vi
           </p>
         )}
         <p>
-          {view.sessions} session{view.sessions === 1 ? "" : "s"} of this project ran in this span, {view.withTokens} with token counts.
+          The sessions counted are all that ran in this span and draw on the windows, also while this window did not rise: {view.sessions} of this
+          project, {view.withTokens} of them with token counts.
         </p>
       </details>
     </section>
@@ -615,14 +617,17 @@ function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; vi
 /** This project's part (#384): what runs now and "N of M at once", and its use in the span by role, of each window. */
 function OwnPart({ view, saver }: { view: UsageView; saver: Saver }) {
   const several = view.windows.some((window) => usageParts(window, OWN_ROLES).several);
-  const used = OWN_ROLES.filter((role) => view.windows.some((window) => window.shares[role] > 0));
+  // The sessions that ran are the same for every window. With no use in any window there is no table, only the count.
+  const counts = view.windows[0]?.sessions;
+  const rose = view.windows.some((window) => OWN_ROLES.some((role) => window.shares[role] > 0));
+  const used = rose ? OWN_ROLES.filter((role) => (counts?.[role] ?? 0) > 0 || view.windows.some((window) => window.shares[role] > 0)) : [];
   return (
     <section class="panel usage-own">
       <h3>{view.project ? `${view.project}: this project` : "This project"}</h3>
       <Pacing saver={saver} pacing={view.pacing} />
       <h4>By role, in this span</h4>
       {used.length === 0 ? (
-        <p class="empty">{view.sessions === 0 ? "No session of this project ran in this span." : `${view.sessions} session${view.sessions === 1 ? "" : "s"} of this project ran in this span; no window rose between the readings while they ran.`}</p>
+        <p class="empty">{view.sessions === 0 ? "No session of this project that draws on these windows ran in this span." : `${view.sessions} session${view.sessions === 1 ? "" : "s"} of this project ran in this span; no window rose between the readings while they ran.`}</p>
       ) : (
         <table class="usage-table">
           <thead>
@@ -640,7 +645,7 @@ function OwnPart({ view, saver }: { view: UsageView; saver: Saver }) {
                   const parts = usageParts(window, [role]);
                   return <td key={window.kind} class="num">{pct(parts.several ? window.shares[role] / window.total : window.shares[role])}</td>;
                 })}
-                <td class="num">{Math.max(...view.windows.map((window) => window.sessions[role]))}</td>
+                <td class="num">{counts?.[role] ?? 0}</td>
               </tr>
             ))}
           </tbody>
