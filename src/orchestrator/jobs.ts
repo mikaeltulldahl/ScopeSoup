@@ -16,7 +16,7 @@ import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { approves, personFindings } from "../core/personReview.ts";
+import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asDrafts } from "./drafts.ts";
 
 export type JobStep = "triage" | "implement" | "review";
@@ -1343,6 +1343,14 @@ function othersQuestions(job: Job): boolean {
   return job.othersAsked === true && stepAt(job) === "triage" && (ask?.is === "question" || ask?.is === "questions");
 }
 
+/** The failed hand-over's question was answered with an In review pick on another machine's board: the review step starts, as there (#591). */
+export function pickReview(job: Job, by: string): void {
+  toReview(job, false);
+  delete job.resumeWith;
+  job.failures = 0;
+  pick(job, by, "in-review");
+}
+
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on", answer?: string): JobParked | null {
   const job = jobs[key];
@@ -1351,8 +1359,9 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
   const keeps = keepsOf(job);
   const resumes = then === "go-on" && resumesStep(job);
   if (was.as === "needs-review" && then === "go-on" && job.at.kind === "parked") personReviewed(job, answer);
+  else if (was.retry === "hand-over" && !job.pick && reviewMove(answer) === "in-review") pickReview(job, actor);
   else if (was.retry === "hand-over") {
-    // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
+    // The work is done: keep it, and let the next tick repeat only the hand-over (which looks at whether it was reviewed).
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
     if (!job.pick) pick(job, actor, "hand-over");

@@ -14,6 +14,7 @@ export type { BoardView, DiffView, DropView, ItemPage };
 export type * from "../../src/core/views.ts";
 import type { SwitchPath } from "./switches.ts";
 import { at, boardBuild, newerBuild } from "./base.ts";
+import { isLive, setLive, watchLive } from "./live.ts";
 
 /** Every request names the board's picked person, so the server shows that person's "Your turn" and records who acted. */
 function call(path: string, init: RequestInit = {}): Promise<Response> {
@@ -297,7 +298,6 @@ export function serverNow(): number {
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
-const connection = { live: false, watchers: new Set<(live: boolean) => void>() };
 let source: EventSource | null = null;
 let timer: number | undefined;
 
@@ -305,12 +305,6 @@ function notify(): void {
   // Events come in bursts (a sync writes many). One refetch per burst is enough.
   window.clearTimeout(timer);
   timer = window.setTimeout(() => listeners.forEach((listener) => listener()), 250);
-}
-
-function setLive(live: boolean): void {
-  if (connection.live === live) return;
-  connection.live = live;
-  connection.watchers.forEach((watcher) => watcher(live));
 }
 
 /** The stream was open before: a later open is the server back, maybe restarted on another build. */
@@ -355,11 +349,8 @@ function onChange(listener: Listener): () => void {
 
 /** True while the event stream is connected. */
 export function useLive(): boolean {
-  const [live, set] = useState(connection.live);
-  useEffect(() => {
-    connection.watchers.add(set);
-    return () => void connection.watchers.delete(set);
-  }, []);
+  const [live, set] = useState(isLive());
+  useEffect(() => watchLive(set), []);
   return live;
 }
 

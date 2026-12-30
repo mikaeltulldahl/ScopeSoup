@@ -22,7 +22,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import { metaHost } from "./metaHost.ts";
-import { SimWorld } from "./world.ts";
+import { SIM_REVIEWERS, SimWorld } from "./world.ts";
 import { refKey } from "../model/types.ts";
 import { atStep, saveJobs } from "../orchestrator/jobs.ts";
 import { TOO_LARGE } from "../orchestrator/scope.ts";
@@ -1228,6 +1228,31 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const onHost = (text: string) => obs({ personReviews: true, items: [item("A-1", { kind: "person", why: "review" }, { item: workItem("A-1", { hostRecord: { log: [reviewLine], rewriteRounds: 0, rewriteQuestions: [] }, answers: [{ subject: workItem("A-1").ref, to: "50", question: "Review it.", askedAt: asked.at, review: true, answer: text, by: "kim", at: AT }] }), job: waiting.items[0]!.job! })] });
     assert.equal(fires("R2", waiting, onHost("Approve"), queued(true)), null);
     assert.match(fires("R2", waiting, onHost("Not yet."), queued(true)) ?? "", /which no person approved/);
+  });
+  it("R6", "the merge queue takes a revision no reviewer approved (#591)", () => {
+    const head = "1".repeat(40);
+    const ended = (over: Partial<Ledger["ended"][number]> = {}): Ledger["ended"] => [{ step: 1, item: key("A-1"), role: "review", session: "s1", status: "succeeded", settled: true, approved: true, head, ...over }];
+    const with_ = (queued: string | undefined, own: Ledger["ended"], elsewhere?: Ledger["ended"]) => obs({ ledger: ledger({ ended: own }), ...(elsewhere ? { endedElsewhere: [elsewhere] } : {}), items: [item("A-1", { kind: "queue" }, { job: job("A-1", queued ? { queued } : {}) })] });
+    const before = with_(undefined, []);
+    assert.match(fires("R6", before, with_(head, [])) ?? "", /1111111, a revision no reviewer approved/);
+    assert.match(fires("R6", before, with_(head, ended({ approved: false }))) ?? "", /no reviewer approved/, "it asked for changes");
+    assert.match(fires("R6", before, with_("2".repeat(40), ended())) ?? "", /2222222, a revision/, "a commit since the approval");
+    assert.match(fires("R6", before, with_(head, ended({ item: key("A-2") }))) ?? "", /no reviewer approved/, "another Item's");
+    assert.equal(fires("R6", before, with_(head, ended())), null);
+    // The newest verdict on the revision counts, on any machine.
+    const later = ended({ step: 2, session: "s2", approved: false });
+    assert.match(fires("R6", before, with_(head, [...ended(), ...later])) ?? "", /no reviewer approved/, "asked for changes after an approval");
+    assert.match(fires("R6", before, with_(head, ended(), later)) ?? "", /no reviewer approved/, "asked for changes on another machine");
+    assert.equal(fires("R6", before, with_(head, [...ended({ approved: false }), ...ended({ step: 2, session: "s2" })])), null, "approved after it asked for changes");
+    // With review roles, every role's.
+    const roles = (own: Ledger["ended"]) => ({ ...with_(head, own), reviewers: "serial" as const });
+    const [security, style] = SIM_REVIEWERS.map((role) => role.name) as [string, string];
+    const both = (second: boolean) => roles([...ended({ reviewer: security, approved: !second }), ...ended({ step: 2, session: "s2", reviewer: style, approved: second })]);
+    assert.match(fires("R6", before, roles(ended({ reviewer: security }))) ?? "", /no reviewer approved/, "one role alone");
+    assert.match(fires("R6", before, both(true)) ?? "", /no reviewer approved/, "security asked for changes, style approved");
+    assert.match(fires("R6", before, both(false)) ?? "", /no reviewer approved/, "style asked for changes, security approved");
+    assert.equal(fires("R6", before, roles([...ended({ reviewer: security }), ...ended({ step: 2, session: "s2", reviewer: style })])), null);
+    assert.equal(fires("R6", before, with_(head, [], ended())), null, "approved on another machine");
   });
   it("R3", "a round of review roles passes though a role failed, or without every role's verdict (#463)", () => {
     const sha = "1".repeat(40);
