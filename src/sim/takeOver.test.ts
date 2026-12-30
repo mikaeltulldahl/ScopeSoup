@@ -297,6 +297,30 @@ it("a failed hand-over answered after a person's Triage move: a machine without 
   assert.deepEqual(p.roles(b), ["triage"]);
 });
 
+for (const [there, level] of [["no branch", 4], ["a branch still at main", 4], ["no branch", 2]] as const) {
+  it(`In review picked at level ${level} on a machine with ${there} for finished work another machine pushed: that revision is reviewed, with no implementor before it (#593)`, async () => {
+    const p = await play(false, 2);
+    const { a, b } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    const branch = `scopesoup/${ID}`;
+    const { git } = a.world;
+    const built = git.commit([git.branches.get(branch)!], ["src/a.ts"], "all of it", "agent");
+    git.branches.set(branch, built);
+    await p.end(a, { done: true, summary: "Did it." });
+    await p.look(a);
+    assert.match((await p.item()).openQuestions?.[0]?.question ?? "", /^The implementor said the work is done, but /);
+    if (there === "a branch still at main") b.world.git.branches.set(branch, git.main);
+    for (const m of [a, b]) await m.world.apply({ kind: "level", to: level });
+    await p.look(b);
+    assert.equal((await b.world.request("POST", "/api/item/move", { ref: b.world.key(ID), to: "in-review" }, ID)).status, 200);
+    await p.look(b);
+    await p.look(b);
+    assert.deepEqual(p.roles(b), ["review"]);
+    assert.equal(b.world.git.branches.get(branch), built);
+  });
+}
+
 describe("approved or finished work goes on as on the machine that did it (#437)", () => {
   const branch = `scopesoup/${ID}`;
   const commit = (m: Machine, subject: string): string => {
