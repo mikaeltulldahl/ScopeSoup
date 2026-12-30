@@ -233,7 +233,7 @@ Four switches, each on the overview lane it feeds, and the stop switch in the bo
 
 A paused lane has a muted header and says "paused" ("stopped" after Stop). Below the level that uses a role its switch is not shown, and with no configuration file none are. `GET /api/status` carries the four switches, `agents` and `level`.
 
-**Items with no triage.** At level 0 the overview says once there are ready Items that have none. Level 1 with triage started triages every one. From level 1 the Backlog has a divider: above it the Items that passed a triage, in planned order; below it, "Not triaged yet · N", in the order their triages run (oldest first, `priority:blocker` or `priority:critical` ahead, `priority:minor` behind), `maxParallelSessions` at a time.
+**Items with no triage.** At level 0 the overview says once there are ready Items that have none. Level 1 with triage started triages every one in To do, and none in Backlog. From level 1 To do has a divider: above it the Items that passed a triage, in planned order; below it, "Not triaged yet · N", in the order their triages run (oldest first, `priority:blocker` or `priority:critical` ahead, `priority:minor` behind), `maxParallelSessions` at a time.
 
 **The merge queue switch and the queue's own pause are two things.** The queue pauses itself when it cannot go on safely (a refused push, an unusable check): `orchestrator.queue_paused`, and only **Resume the queue** on the Merge queue page lets it go on. The switch is a person's switch over all merging. The queue merges only while both are clear.
 
@@ -308,11 +308,11 @@ git config --global difftool.vscode.cmd "code --wait --diff \"$LOCAL\" \"$REMOTE
 
 ### The Settings page and the sliders
 
-**Saves at once.** There is no Save button. A pick saves when it is made; a slider after half a second at rest; a text field when it is left or Enter is pressed, if valid. Each control shows a short "Saved", or the reason the save was refused. A switch of Players answers with one line saying what stays on this machine or what was shared.
+**Saves at once.** There is no Save button, except for level 4 when it asks for something (below). A pick saves when it is made; a slider after half a second at rest; a text field when it is left or Enter is pressed, if valid. Each control shows a short "Saved", or the reason the save was refused. A switch of Players answers with one line saying what stays on this machine or what was shared.
 
 **Where a save goes.** A save of this machine's own settings (parallel sessions, the remote's URL) writes its `scopesoup.config.json`. A save of a project setting is one commit on the meta ref, written the way Items are ([`META_BRANCH.md`](META_BRANCH.md), "Writing to the meta branch"), with a line in `settings/log.jsonl` saying who changed what (shown as "History of settings"). The author is the person picked at the top of the board; with nobody picked the save is refused. It is in effect at once here and on other machines at their next fetch; saves from two machines merge.
 
-**The level.** The page opens with the five levels. A level whose needs are missing is shown but cannot be picked, with what is missing: level 1 and up need the `claude` program, level 4 needs `checkCommand` and `remoteUrl` (with `mergeQueue.ci: "github"`: a GitHub host with writes on, and `remoteUrl`). Picking level 4 while either is missing opens its fields right there.
+**The level.** The page opens with the five levels. A level whose needs are missing is shown but cannot be picked, with what is missing: level 1 and up need the `claude` program, level 4 needs `checkCommand` and `remoteUrl` (with `mergeQueue.ci: "github"`: a GitHub host with writes on, and `remoteUrl`). Picking level 4 while either is missing opens its fields right there, filled in where Scope Soup found a value; "Turn on level 4" under them saves the level with the values shown, and until then the old level stays.
 
 - **The check command**, asked as "What command decides a change is OK — the one you would want green before anything merges?", with candidates found in the repository (`package.json` scripts, `run:` steps of GitHub Actions workflows, `Makefile` targets). It is proposed from `package.json` (its `check` script, else `test`). On Windows a package manager that is only a `.cmd` shim is proposed as `["cmd.exe", "/d", "/c", "pnpm", "run", "check"]`. A command that cannot be started (on Windows it must be an `.exe`) is refused with the reason; nothing is run to test it.
 - **The remote's URL** is read with `git remote get-url <remote>` in the project's clone (nothing is contacted).
@@ -590,7 +590,7 @@ scopesoup item list [--mine | --free] [--all] [--open] [--children-of A-12] [--r
 scopesoup item show A-12 [--json]
 ```
 
-In a clone of Scope Soup, `pnpm --dir <Scope Soup> item <verb>` does the same (pnpm keeps the caller's folder in `INIT_CWD`). Exit code 0 is done, 1 is refused or failed (the reason is printed), 2 is a misuse of the command.
+In a clone of Scope Soup, `pnpm --dir <Scope Soup> item <verb>` does the same (pnpm keeps the caller's folder in `INIT_CWD`). Of these, agent sessions may run only `item list` and `item show`: through the launcher in an install (`<home>/bin/scopesoup`, which needs no pnpm), through pnpm in a clone. Exit code 0 is done, 1 is refused or failed (the reason is printed), 2 is a misuse of the command.
 
 - **new** files an item (on GitHub an issue; GitHub has no priority field). **`--claim`** files it already held by the person, in one write. Use it for new work you mean to build: filing and then `claim` is a race, because Scope Soup starts a free item within seconds.
 - **claim** makes the person the holder. Scope Soup does not start the item. It is **refused** when an agent holds the item or a session is running on it. A person's hold never expires; the board calls it quiet after a day without a line. The Item is in that person's "Your turn".

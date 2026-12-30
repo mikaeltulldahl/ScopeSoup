@@ -244,7 +244,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
           backup = join(home, "backups", `before-${to}`);
           const backups = join(home, "backups");
           mkdirSync(backups, { recursive: true });
-          for (const old of readdirSync(backups)) rmSync(join(backups, old), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+          for (const old of readdirSync(backups)) if (old.startsWith("before-") && versionOfFolder(old.slice("before-".length))) rmSync(join(backups, old), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
           mkdirSync(backup, { recursive: true });
           const copies = deps.backup(backup);
           writeFileSync(join(backup, "from.txt"), `${folder}\n${copies.join("\n")}\n`);

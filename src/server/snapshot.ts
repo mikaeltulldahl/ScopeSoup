@@ -3,12 +3,15 @@
 import { logOf } from "../orchestrator/scope.ts";
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
+import { buildIndex, emptySnapshot } from "../core/snapshot.ts";
+import { laneOf } from "../core/lanes.ts";
 import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
 import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
+import { jobFromLog } from "../orchestrator/recover.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { waitsOn } from "../core/sameFiles.ts";
@@ -52,6 +55,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(paced ? { paced } : {}),
+    ...(pacing?.budgetHeld ? { budgetHeld: pacing.budgetHeld } : {}),
     // Counted as the tick counts it before a new start, from the store as it is now.
     ...(pacing?.caps ? { waiting: { count: waitingForPerson(store.list<WorkItem>("work"), loadJobs(store)), caps: pacing.caps } } : {}),
     ...(() => {
@@ -103,6 +107,26 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     sync: parse<SyncState>(store.getValue(KEYS.sync), {}, (value) => typeof value === "object" && value !== null && !Array.isArray(value)),
   };
 }
+
+/**
+ * The snapshot of a moment of the past, for Rewind (#454): the Items and changes alone, with no jobs, as none are kept. A reviewer's
+ * approval looks like the merge queue then, but the change may wait for a person's review or be back with its implementor (#520): the
+ * Item's log says which, read as a machine without the store reads it (`jobFromLog`). One whose log says only its hand-over is next is
+ * in the queue: the log has no line for that.
+ */
+export function pastSnapshot(works: WorkItem[], changes: Change[], at: string): Snapshot {
+  const read: Snapshot = { ...emptySnapshot(), works, changes };
+  const index = buildIndex(read);
+  const found = works.flatMap((item) => {
+    const job = laneOf(item, index) === "queued" ? jobFromLog(item) : null;
+    return job && phaseOf(job).at !== "hand-over" ? [{ job, item }] : [];
+  });
+  if (found.length === 0) return read;
+  return { ...read, jobs: found.map(({ job }) => jobStage(job, at)), parked: found.flatMap(({ job, item }) => parkedView(job, item, undefined) ?? []) };
+}
+
+/** Everything the parked job asked is answered (here, or on another machine's board): it goes on by itself. */
+export const allAnswered = (job: Job, item: WorkItem, self: string | undefined): boolean => parkedView(job, item, self)?.ask?.is === "answered-elsewhere";
 
 /** The job's parked state for the board, if it is parked. */
 function parkedView(job: Job, item: WorkItem | null, self: string | undefined): Parked | undefined {
@@ -183,5 +207,5 @@ export function jobStage(job: Job, now: string): JobStage {
   const phase = phaseOf(job);
   const stage: JobStage["stage"] = phase.at === "queued" ? "queue" : stepAt(job) === "review" || job.reviewedHead ? "review" : job.head || (stepAt(job) === "implement" && job.implement) ? "implement" : "start";
   const push = pushNotice(job, now);
-  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}) };
+  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.remoteUnread ? { remoteUnread: job.remoteUnread } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}) };
 }

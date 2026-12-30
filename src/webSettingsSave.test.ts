@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandChange, levelFourFilled, pendingFourText, resourcesReady, serialQueue, wholeNumber } from "../web/src/settingsSave.ts";
+import { commandChange, levelFourChange, levelFourFilled, pendingFourText, resourcesReady, SAVE_FOUR, serialQueue, wholeNumber } from "../web/src/settingsSave.ts";
 
 test("saves run one after another, in order, even when one fails or is slow", async () => {
   const run = serialQueue();
@@ -36,6 +36,20 @@ test("level 4 is saved only once every field it asks for is filled in, and says 
   assert.equal(levelFourFilled(["checkCommand", "remoteUrl"], { checkCommand: "npm test", remoteUrl: "x" }), true);
   assert.equal(pendingFourText(2, ["checkCommand"], false), "Still level 2 until this is filled in.");
   assert.equal(pendingFourText(2, ["checkCommand", "remoteUrl"], false), "Still level 2 until these are filled in.");
+});
+
+test("level 4 with fields the page filled in says which button saves it, and never that it is saving (#533)", () => {
+  const text = pendingFourText(3, ["checkCommand", "remoteUrl"], true);
+  assert.doesNotMatch(text, /Saving/);
+  assert.equal(text, `Still level 3 until you press "${SAVE_FOUR}" below.`);
+});
+
+test("level 4 is saved with the values its fields show, and with none that is not shown (#533)", () => {
+  const fields = { checkCommand: "npm run test", remoteUrl: " git@forge.example:a/b.git " };
+  assert.deepEqual(levelFourChange(["checkCommand", "remoteUrl"], fields, "", true), { level: 4, checkCommand: ["npm", "run", "test"], remoteUrl: "git@forge.example:a/b.git" });
+  assert.equal(levelFourChange(["checkCommand", "remoteUrl"], { ...fields, remoteUrl: "" }, "", true), null);
+  assert.deepEqual(levelFourChange(["remoteUrl"], fields, "npm run test", true), { level: 4, remoteUrl: "git@forge.example:a/b.git" }, "an unchanged check command stays as it is");
+  assert.deepEqual(levelFourChange(["remoteUrl"], fields, "", false), { level: 4, remoteUrl: "git@forge.example:a/b.git" }, "mergeQueue.ci github: the page shows no check command");
 });
 
 test("resources are saved when each has a name and units from 1 to 64", () => {

@@ -32,6 +32,8 @@ interface Site {
   machine: (name: string) => { host: Host; online: (on: boolean) => void; fetch?: () => Promise<unknown> };
   /** The meta branch only: from the push on that closes the subject, the machines get no answer from the remote while `on`. */
   cut?: { on: boolean };
+  /** The meta branch only: called before a machine's push, and after it; what it waits for is what gets in first. */
+  pushes?: { before?: (machine: string) => Promise<void>; after?: (machine: string) => void };
   stop: () => void;
 }
 
@@ -43,12 +45,16 @@ const SITES: Record<string, () => Promise<Site>> = {
     origin.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
     const clones: { cleanup: () => void }[] = [origin];
     const cut = { on: false };
+    const pushes: Site["pushes"] = {};
     const closed = (): boolean => /^state: abandoned$/m.test(origin.git(["cat-file", "-p", `${DEFAULT_META_REF}:items/A-1/item.md`]));
     const machine: Site["machine"] = (name) => {
       const clone = cloneTestRepo(origin);
       clones.unshift(clone);
       const network: RunGit = async (args, input, env) => {
+        const push = args.includes("push");
+        if (push) await pushes.before?.(name);
         const ran = await gitIn(clone.dir)(args, input, env);
+        if (push) pushes.after?.(name);
         return cut.on && closed() ? { code: 128, stdout: Buffer.alloc(0), stderr: "fatal: the connection was lost (test)" } : ran;
       };
       const host = createMetaBranchHost({
@@ -59,7 +65,7 @@ const SITES: Record<string, () => Promise<Site>> = {
     const first = machine("laptop-c").host;
     const { work: subject } = await first.write!.createWork!({ title: "Show the tides", body: "Heights and times." });
     await first.write!.createWork!({ title: "Show the moon", body: "Its phases." });
-    return { clock, subject, machine, cut, stop: () => clones.forEach((each) => each.cleanup()) };
+    return { clock, subject, machine, cut, pushes, stop: () => clones.forEach((each) => each.cleanup()) };
   },
   GitHub: async () => {
     const clock = { ms: Date.parse("2026-11-22T09:00:00Z") };
@@ -340,6 +346,72 @@ test("on the meta branch, a machine that loses the remote halfway stops at the w
   // One Accept is one line of the Item's history, however often its machine told the others of it.
   const item = (await b.page()).history.filter((line) => line.kind === "restructuring");
   assert.deepEqual(item.map((line) => line.text), ["Began to decide on the proposed restructuring.", "Began to decide on the proposed restructuring."]);
+}));
+
+test("on the meta branch, one accepted while each of its pushes loses to the machine that has it is told who, and leaves no line to go later (#565)", () => on("the meta branch", async (board, site) => {
+  const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+  // Laptop-b read the Item with nobody on it. Each of the five pushes of its line waits until one of laptop-a's has landed;
+  // then laptop-a, halfway, writes nothing more until laptop-b has its answer.
+  let accepted: ReturnType<Board["post"]> | undefined;
+  let open = false;
+  let allowed = 0;
+  let turn: (() => void) | undefined;
+  let landed: (() => void) | undefined;
+  let refused = 0;
+  site.pushes!.before = async (machine) => {
+    if (open) return;
+    if (machine === "laptop-a") {
+      if (allowed === 0) await new Promise<void>((go) => void (turn = go));
+      allowed--;
+      return;
+    }
+    if (refused === 5) return;
+    refused++;
+    const pushed = new Promise<void>((done) => void (landed = done));
+    allowed++;
+    turn?.();
+    turn = undefined;
+    accepted ??= a.post("accept");
+    await Promise.race([pushed, accepted]);
+  };
+  site.pushes!.after = (machine) => void (machine === "laptop-a" && landed?.());
+  const lost = await b.post("accept");
+  open = true;
+  turn?.();
+  assert.equal(refused, 5);
+  assert.deepEqual([lost.status, lost.code], [409, "RESTRUCTURE_ELSEWHERE"], lost.message);
+  assert.match(lost.message, /^Ada .* on laptop-a, which carries it out now/);
+  const won = await accepted!;
+  assert.equal(won.status, 200, won.message);
+  await b.fetch!();
+  await a.fetch!();
+  assert.deepEqual(b.wrote, []);
+  assert.deepEqual(tides(await a.items()), BOTH);
+  assert.deepEqual((await a.page()).history.filter((line) => line.kind === "restructuring").map((line) => line.text), ["Began to decide on the proposed restructuring."]);
+}));
+
+test("on the meta branch, a new Item whose every push lost to the others is not made later, beside the one of the machine that went on (#565)", () => on("the meta branch", async (board, site) => {
+  const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+  const other = site.machine("laptop-d").host;
+  const moon = (await other.work!.listWork()).items.find((item) => item.title === "Show the moon")!.ref;
+  // Laptop-a's take lands. Before each of the five pushes of its first new Item someone else's write does; then its connection is gone.
+  let pushed = 0;
+  site.pushes!.before = async (machine) => {
+    if (machine !== "laptop-a" || pushed++ === 0) return;
+    if (pushed > 6) a.online(false);
+    else await other.write!.appendLog!(moon, { kind: "comment", by: { who: "Mira", agent: false }, fields: { text: `Note ${pushed}` } });
+  };
+  const stopped = await a.post("accept");
+  assert.deepEqual([stopped.status, stopped.code], [502, "RESTRUCTURE_INCOMPLETE"], stopped.message);
+  assert.match(stopped.message, /kept moving/);
+  delete site.pushes!.before;
+  site.clock.ms += HOLD_MS;
+  await b.items();
+  const went = await b.post("accept");
+  assert.equal(went.status, 200, went.message);
+  a.online(true);
+  await a.fetch!();
+  for (const each of [await a.items(), await (await board("laptop-e")).items()]) assert.deepEqual(tides(each), BOTH);
 }));
 
 test("on the meta branch, a close of the Item itself that landed while its answer was lost: the person is told that it may be done (#390)", () => on("the meta branch", async (board, site) => {

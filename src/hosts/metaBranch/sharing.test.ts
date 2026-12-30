@@ -239,6 +239,38 @@ test("a write that only counts when shared is taken back when its push fails, an
   assert.deepEqual((await a.host.work.listWork()).items.map((item) => item.title), ["Shared", "Landed"]);
 });
 
+test("a write that only counts when shared is taken back also when every push lost to another machine's; what waited before it stays (#565)", async () => {
+  const origin = remote();
+  const a = laptop(origin, "laptop-a", "W");
+  const clone = cloneTestRepo(origin);
+  const down = { code: 128, stdout: Buffer.alloc(0), stderr: "fatal: the network is down (test)" };
+  let how: "through" | "down" | "loses" = "through";
+  let count = 0;
+  const network: RunGit = async (args, input, env) => {
+    if (how === "down") return down;
+    // Laptop-a makes an item before each push: the first takes the id this machine gave its own.
+    if (how === "loses" && args.includes("push")) await port(a).createWork({ title: `From a ${++count}` });
+    return gitIn(clone.dir)(args, input, env);
+  };
+  const c = laptop(origin, "laptop-c", "W", { network }, clone);
+  await port(a).createWork({ title: "Shared" });
+  await writer(c).share();
+  how = "down";
+  assert.equal((await port(c).appendLog(work("W-1"), claim)).shared, "pending");
+  how = "loses";
+  await assert.rejects(port(c).createWork({ title: "Not kept" }, { onlyShared: true }), (error: Error) => /not kept here either: The remote refused 5 pushes because it kept moving; gave up after 5\.$/.test(error.message));
+  await assert.rejects(port(c).editWork(work("W-1"), { title: "Not kept" }, { onlyShared: true }), /not kept here either/);
+  await assert.rejects(port(c).appendLog(work("W-1"), { ...claim, by: { who: "sam", agent: false } }, { onlyShared: true }), /not kept here either/);
+  assert.equal(count, 15);
+  assert.equal(writer(c).lastSharing()?.waiting, 1);
+  how = "through";
+  assert.equal((await writer(c).share()).state, "shared");
+  // W-2 is laptop-a's, and can be written here.
+  assert.equal((await port(c).editWork(work("W-2"), { verification: "It is there." })).shared, "shared");
+  assert.deepEqual((await c.host.work.listWork()).items.map((item) => item.title).sort(), ["Shared", ...Array.from({ length: 15 }, (_, i) => `From a ${i + 1}`)].sort());
+  assert.deepEqual(parseLog(show(origin, "items/W-1/log.jsonl")).entries.map((entry) => entry.by.who), ["robin"]);
+});
+
 test("two laptops with one id prefix: the item created second moves to the next free id with its own lines, and is never merged into the other", async () => {
   const origin = remote();
   const a = laptop(origin, "laptop-a", "X");

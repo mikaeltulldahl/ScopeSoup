@@ -5,6 +5,10 @@ import { refKey } from "../model/types.ts";
 import type { Index, JobStage } from "./snapshot.ts";
 import { parkedForPerson as isParkedForPerson } from "./phase.ts";
 import { openChildrenOf } from "./links.ts";
+import { itemTextHash } from "./answerReuse.ts";
+import { clearWithoutTriage } from "./statedSize.ts";
+import type { Wait, WaitFacts, WaitInput, WaitWorld } from "./waits.ts";
+import { waitsFor } from "./waits.ts";
 
 // Backlog: what a person has not chosen yet, which no agent starts; To do: what agents may start (#221).
 export const LANES = ["backlog", "todo", "blocked", "in-progress", "in-review", "queued", "checking", "done"] as const;
@@ -59,9 +63,31 @@ export function openChildren(item: WorkItem, index: Index): { known: WorkItem[];
   return openChildrenOf(item, index.children);
 }
 
-/** Something holds the Item back the way a blocker does: an open blocker, or an open child (#386). */
-export function waitsOnOthers(item: WorkItem, index: Index): boolean {
-  return openBlockers(item, index).length > 0 || openChildren(item, index).count > 0;
+/**
+ * W of an Item as the board has it: `waitsFor` over the snapshot. The lane is read from it with no `world`, as it does not depend on why a
+ * step has not started; the card's words are read from it with all the board knows (`turns.ts`).
+ */
+export function boardWait(item: WorkItem, index: Index, world: WaitWorld = {}, over: Pick<WaitInput, "next"> & Pick<WaitFacts, "skipsTriage"> = {}): Wait {
+  const key = refKey(item.ref);
+  const job = index.jobByWork.get(key);
+  const { level } = index.snapshot;
+  const children = openChildren(item, index);
+  return waitsFor({
+    ...(job ? { phase: job.phase, ...(job.picked ? { pick: { by: "a person", to: job.step } } : {}) } : over.next ? { next: over.next } : {}),
+    facts: {
+      closed: !isOpen(item) || index.mergedWork.has(key),
+      heldByPerson: !!item.holder && !item.holder.actor.bot,
+      answered: index.parkedByWork.get(key)?.ask?.is === "answered-elsewhere",
+      backlog: !!item.backlog,
+      blockers: [...openBlockers(item, index).map((each) => refKey(each.ref)), ...children.known.map((each) => refKey(each.ref)), ...(children.count > children.known.length ? [`${key}'s unread children`] : [])],
+      // Read only for a job that waits for its text.
+      get textHash() {
+        return itemTextHash(item);
+      },
+      skipsTriage: over.skipsTriage ?? !!clearWithoutTriage(item),
+    },
+    world: { ...(level !== undefined ? { level } : {}), ...world },
+  });
 }
 
 export function isLive(session: Session): boolean {
@@ -84,7 +110,7 @@ export function isApproved(change: Change, index: Index): boolean {
 }
 
 /** Parked for a person (a question, a hand-over, an escalation, not ready): not waiting in the merge queue, whatever its verdicts. */
-export function parkedForPerson(work: Ref, index: Index): boolean {
+function parkedForPerson(work: Ref, index: Index): boolean {
   const phase = index.jobByWork.get(refKey(work))?.phase;
   return !!phase && isParkedForPerson(phase);
 }
@@ -150,32 +176,37 @@ export function owesQueue(job: JobStage, index: Index): boolean {
 }
 
 /**
- * With a job (Scope Soup's store), the lane follows what the Item waits for, in the order of #211: a session that runs is in its role's
- * lane; a wait for a person is in the lane of the stage its work is at (#211), never Queued or Checking; a blocker is Blocked; anything
- * else waits at its stage (a change from before, with the job back at its start, is not looked at). Null in the merge queue's hands.
+ * With a job (Scope Soup's store), the lane follows W (`boardWait`, #211): a session that runs is in its role's lane; a wait for a person is
+ * in the lane of the stage its work is at, never Queued or Checking; a blocker is Blocked; anything else waits at its stage (a change
+ * from before, with the job back at its start, is not looked at). Null in the merge queue's hands.
  */
-/** A person picked the triage that runs next (#156): blockers do not hold it back. */
-export const pickedTriage = (job: JobStage | undefined): boolean => !!job?.picked && job.step === "triage";
-
 function jobLane(job: JobStage, situation: Situation, index: Index): Lane | null {
   const { item, session } = situation;
-  const atStage = (): Lane | null => {
-    if (job.stage === "implement") return "in-progress";
-    if (job.stage === "review") return "in-review";
-    if (job.stage === "queue") return null;
-    return waitLane(item);
-  };
-  const held = item.holder !== undefined && !item.holder.actor.bot;
-  if (held) return atStage();
+  const stage = job.stage === "implement" ? "in-progress" : job.stage === "review" ? "in-review" : job.stage === "queue" ? null : waitLane(item);
+  const w = boardWait(item, index);
+  if (w.kind === "person" && w.why === "holds") return stage;
   if (session && isLive(session)) return roleLane(session.role, item);
-  // Its hand-over to the merge queue is owed (the merge queue is paused, say): it waits in the queue's lane, not for a reviewer (#507).
-  if (owesQueue(job, index)) return null;
-  if (job.phase.at === "with-person") return "in-review";
-  if (parkedForPerson(item.ref, index)) return atStage() ?? "in-review";
-  if (job.stage === "start" && item.backlog) return "backlog";
-  // A person's Triage pick runs on a blocked Item too (#156), also while it waits for its retry: it is not held in Blocked.
-  if (!item.needsDecision && !pickedTriage(job) && waitsOnOthers(item, index)) return "blocked";
-  return atStage();
+  switch (w.kind) {
+    case "start":
+      // Its hand-over to the merge queue is owed (the merge queue is paused, say): it waits in the queue's lane, not for a reviewer (#507).
+      return owesQueue(job, index) ? null : stage;
+    case "person":
+      return w.why === "merge" ? "in-review" : stage ?? "in-review";
+    case "answered":
+    case "posting":
+      return stage ?? "in-review";
+    case "blocker":
+      // Another machine asks a person about it: that wait comes before the blocker. In Backlog it stays there, blocked or not (#221).
+      return item.needsDecision || stage === "backlog" ? stage : "blocked";
+    default:
+      return stage;
+  }
+}
+
+/** An Item with no job waits for a blocker or an open child; a person's hold does not move its card (#379). */
+function heldBack(item: WorkItem, index: Index): boolean {
+  const { holder: _holder, ...unheld } = item;
+  return !item.needsDecision && boardWait(unheld, index).kind === "blocker";
 }
 
 export function situate(item: WorkItem, index: Index): Situation {
@@ -206,7 +237,7 @@ export function situate(item: WorkItem, index: Index): Situation {
     // Backlog until a person moves it to To do, whatever else holds it back.
     if (item.state === "todo" && item.backlog) return { ...base, lane: "backlog" };
     // An item that itself waits for an answer stays in Your turn, in the To do lane as before.
-    if (item.state === "todo" && !item.needsDecision && waitsOnOthers(item, index)) return { ...base, lane: "blocked" };
+    if (item.state === "todo" && heldBack(item, index)) return { ...base, lane: "blocked" };
     return { ...base, lane: "todo" };
   }
   if (change.state === "merged") return { ...base, lane: "done" };
@@ -221,7 +252,7 @@ export function situate(item: WorkItem, index: Index): Situation {
   if (session?.role === "review" && isLive(session)) return { ...situation, lane: "in-review" };
   // A change from before and no job (its work was dropped, or a store lost): an open blocker holds it in Blocked, as it holds an Item
   // with no change (#211: a blocker comes before the stage).
-  if (!job && index.snapshot.level !== undefined && item.state === "todo" && !item.needsDecision && !parkedForPerson(item.ref, index) && waitsOnOthers(item, index)) return { ...situation, lane: "blocked" };
+  if (!job && index.snapshot.level !== undefined && item.state === "todo" && heldBack(item, index)) return { ...situation, lane: "blocked" };
   // Parked for a person (a question from a fix round after review, say): it waits in review for them, not in the queue. Where Scope Soup
   // runs, an Item with no job is not in its merge queue (its work was dropped, or not taken up yet), whatever the change's verdicts.
   const queueHasIt = situation.approved && !parkedForPerson(item.ref, index) && !(index.snapshot.level !== undefined && !job);

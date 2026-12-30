@@ -9,7 +9,9 @@ import { after, before, test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
 import { ref, T0, work } from "../core/testing.ts";
 import type { DiffView } from "../core/views.ts";
+import type { DiffDeps } from "../orchestrator/diff.ts";
 import { itemDiff, MAX_FILE_LINES } from "../orchestrator/diff.ts";
+import { openInDiffTool } from "../orchestrator/diffTool.ts";
 import { git, isolateGitConfig } from "../orchestrator/fixtures/git-env.ts";
 import { workBranch, workspaceKey } from "../orchestrator/paths.ts";
 import { realGit } from "../orchestrator/process.ts";
@@ -23,6 +25,7 @@ const dir = mkdtempSync(join(tmpdir(), "scopesoup-diff-"));
 let store: Store;
 let server: ScopeSoupServer;
 let base: string;
+let deps: DiffDeps;
 
 before(async () => {
   const item = ref("work", 7);
@@ -51,12 +54,20 @@ before(async () => {
   git(repo, "commit", "-q", "-m", "later");
   git(clone, "fetch", "-q", "origin");
 
+  // Item 9's branch, with main checked out: no worktree holds it.
+  git(repo, "checkout", "-q", "-b", workBranch(ref("work", 9)));
+  writeFileSync(join(repo, "reviewed.txt"), "please review\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "the reviewed change");
+  git(repo, "checkout", "-q", "main");
+
   const checked = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: repo, workspacesDir: spaces }, dir);
   if (!checked.ok) assert.fail(checked.errors.join("\n"));
   store = openStore(":memory:");
   store.put(work(7), "sync", T0);
   store.put(work(8), "sync", T0);
-  const deps = { store, config: () => checked.config, git: realGit, now: () => new Date(T0) };
+  store.put(work(9), "sync", T0);
+  deps = { store, config: () => checked.config, git: realGit, now: () => new Date(T0) };
   server = createServer({ store, port: 0, diff: (each) => itemDiff(deps, each) });
   base = (await server.start()).url;
 });
@@ -88,6 +99,22 @@ test("the diff lists added, changed, deleted, binary and large files against whe
   assert.equal(files["big.txt"]!.diff, undefined);
   assert.match(files["big.txt"]!.note!, /Too large/);
   assert.equal(view.omitted, 0);
+});
+
+test("a branch no worktree has checked out any more is read from the project's repository, and its page opens in the diff tool", async () => {
+  // Item 9 waits for a person's review: its worktree went to another Item, and only the branch is left (#513).
+  const view = await read("demo:work:9");
+  assert.ok(view.available, view.available ? "" : view.reason);
+  if (!view.available) return;
+  assert.equal(view.branch, workBranch(ref("work", 9)));
+  assert.deepEqual(view.files.map((file) => file.path), ["reviewed.txt"]);
+  assert.match(view.files[0]!.diff!, /\+please review/);
+
+  const started: string[] = [];
+  git(dir, "config", "--global", "diff.tool", "vimdiff");
+  const opened = await openInDiffTool({ ...deps, launch: async (_args, cwd) => void started.push(cwd) }, ref("work", 9));
+  assert.ok(opened.ok, opened.ok ? "" : opened.message);
+  assert.deepEqual(started, [join(dir, "repo")]);
 });
 
 test("an item without a branch is unavailable, and an unknown item is 404", async () => {

@@ -16,7 +16,9 @@ import type { Store } from "../store/store.ts";
 import { workBranch, workspaceKey, workspacePath } from "./paths.ts";
 import { heldSlot, slotName } from "./slots.ts";
 import type { SessionRequest } from "./ports.ts";
+import { createCheckRunner } from "./checkRunner.ts";
 import type { RunCheck } from "./checkRunner.ts";
+import { substDrive } from "./fixtures/drive.ts";
 import { realProcesses } from "./process.ts";
 import type { ProcessControl } from "./process.ts";
 import { createRunner, readSessionResult } from "./runner.ts";
@@ -312,6 +314,53 @@ test("worktrees are reused across Items; the setup runs once per worktree, again
   const third = await w.runner.finished((await w.runner.start(request())).ref.id);
   assert.equal(third.cwd, workspacePath(w.config, slotName(2)));
   assert.deepEqual(runs, [slot, slot, workspacePath(w.config, slotName(2))]);
+});
+
+test("a session started when its folder was spelled otherwise resumes, in that spelling; one that ran in another folder starts afresh", async () => {
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"x"}' } });
+  const ran = await w.runner.finished((await w.runner.start(request())).ref.id);
+  const slot = workspacePath(w.config, slotName(1));
+  // The same folder through a link, as an earlier Scope Soup recorded it.
+  const link = join(w.dir, "spelled");
+  symlinkSync(dirname(slot), link, process.platform === "win32" ? "junction" : "dir");
+  const spelled = join(link, slotName(1));
+  w.store.put({ ...ran, cwd: spelled }, "test", new Date(T0).toISOString());
+  const resumed = await w.runner.finished((await w.runner.start(request({ resume: ran.agentSessionId!, message: "Go on." }))).ref.id);
+  const args = (session: Session): string[] => fakeEvents(session).find((event) => event.subtype === "fake")?.args as string[];
+  assert.equal(args(resumed)[args(resumed).indexOf("--resume") + 1], ran.agentSessionId);
+  assert.equal(resumed.cwd, spelled);
+
+  w.store.put({ ...ran, cwd: join(link, slotName(2)) }, "test", new Date(T0).toISOString());
+  const fresh = await w.runner.finished((await w.runner.start(request({ resume: ran.agentSessionId!, message: "Go on." }))).ref.id);
+  assert.equal(args(fresh).includes("--resume"), false);
+  assert.equal(fresh.cwd, slot);
+});
+
+test("with the worktrees on a subst drive, the setup and the session run on that drive, and the session resumes", { skip: process.platform !== "win32" && "Windows only" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "scopesoup-subst-"));
+  dirs.push(root);
+  const drive = substDrive(root);
+  try {
+    const seen: string[] = [];
+    const run = createCheckRunner(realProcesses);
+    const runSetup: RunCheck = async (...args) => {
+      const result = await run(...args);
+      seen.push(result.tail.trim());
+      return result;
+    };
+    const w = world("ok", { raw: { workspacesDir: drive.root, setupCommand: ["cmd.exe", "/d", "/c", "cd"] }, runSetup, env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"x"}' } });
+    const slot = join(drive.root, slotName(1));
+    const first = await w.runner.finished((await w.runner.start(request())).ref.id);
+    assert.equal(first.status, "succeeded", first.endReason);
+    assert.deepEqual(seen, [slot]);
+    const fake = (session: Session) => fakeEvents(session).find((event) => event.subtype === "fake") as { cwd: string; args: string[] };
+    assert.deepEqual([first.cwd, fake(first).cwd], [slot, slot]);
+    const again = await w.runner.finished((await w.runner.start(request({ resume: first.agentSessionId!, message: "Go on." }))).ref.id);
+    assert.ok(fake(again).args.includes("--resume"));
+    assert.equal(fake(again).cwd, slot);
+  } finally {
+    drive.remove();
+  }
 });
 
 test("a session has a record while its folder is prepared, and the failed one keeps that record", async () => {
@@ -801,7 +850,7 @@ test("deleteBranch removes an item branch and its worktree, tolerates a missing 
   const w = world("ok");
   const repo = w.config.repoPath;
   const branches = () => execFileSyncRetrying("git", ["branch", "--format=%(refname:short)"], { cwd: repo, encoding: "utf8" }).split("\n").filter((line) => line !== "");
-  const worktree = join(w.dir, "wt");
+  const worktree = join(w.config.workspacesDir, "wt");
   execFileSyncRetrying("git", ["worktree", "add", "-b", "scopesoup/42", worktree], { cwd: repo, stdio: "pipe" });
   execFileSyncRetrying("git", ["branch", "scopesoup/43"], { cwd: repo, stdio: "pipe" });
   assert.deepEqual(branches().sort(), ["main", "scopesoup/42", "scopesoup/43"]);

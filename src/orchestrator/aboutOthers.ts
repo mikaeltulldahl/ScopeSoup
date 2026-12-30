@@ -14,8 +14,8 @@ import type { AboutOther, Decision, Job } from "./jobs.ts";
 import { pickedFor, askOf, changedRewrite, rewriteOf, sameText, parkedOf } from "./jobs.ts";
 import type { ProposedRewriteView } from "../core/snapshot.ts";
 import { plural } from "../model/plural.ts";
-import { changeHandedOn, sessionOf, stepOf } from "../core/phase.ts";
-import { phaseOf } from "./phase.ts";
+import { changeHandedOn } from "../core/phase.ts";
+import { phaseOf, workWait } from "./phase.ts";
 
 /** Questions (and a rewrite) waiting to be written on another Item. Agent text: data. */
 export interface WaitingAbout {
@@ -281,22 +281,21 @@ export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): str
   const { runner, actions } = ctx.deps;
   const working = workingWhy({ busy: (ref) => runner.busy?.(ref) === true, claimant: actions.claimant, at: ctx.at }, item, job);
   if (working) return working;
-  if (job && phaseOf(job).at === "asked") return "it waits for a person's answer to its own questions";
+  const w = workWait(item, job);
+  if (w.kind === "posting" || (w.kind === "person" && ["answer", "rewrite", "restructuring"].includes(w.why))) return "it waits for a person's answer to its own questions";
   // Its job is about to go (a move the tick read after its own look at the job): a question written now would go with the job and stay open.
-  if (pickedFor(job, "todo") !== undefined) return "a person put it back, and its work is dropped first";
-  return null;
+  return job && pickedFor(job, "todo") !== undefined ? "a person put it back, and its work is dropped first" : null;
 }
 
 /** As `busyWhy`, but an Item waiting for an answer to its own questions is free: why the Item's work cannot be taken from it now. `by` is this machine: whether a chat runs on an Item, and its claims. */
 export function workingWhy(by: { busy?: (ref: Ref) => boolean; claimant?: string | undefined; at: string }, item: WorkItem, job: Job | undefined): string | null {
-  if (by.busy?.(item.ref)) return "a person is talking to one of its sessions";
-  const phase = job ? phaseOf(job) : undefined;
-  if (phase && sessionOf(phase)) return `its ${stepOf(phase)} session runs`;
-  const holder = item.holder;
-  if (holder && holdStands(holder, Date.parse(by.at)) && !(holder.actor.bot && holder.actor.id === by.claimant)) return `it is held by ${holder.actor.name}`;
-  if (!job || !phase) return null;
+  const holder = item.holder && holdStands(item.holder, Date.parse(by.at)) ? item.holder.actor : undefined;
+  // Another machine's agent keeps its work from being taken as a person does; this machine's own claim does not.
+  const w = workWait(item, job, { held: holder !== undefined && !(holder.bot && holder.id === by.claimant), chat: by.busy?.(item.ref) === true });
+  if (w.kind === "person" && w.why === "holds") return `it is held by ${holder!.name}`;
+  if (w.kind === "person" && w.why === "chat") return "a person is talking to one of its sessions";
+  if (w.kind === "session") return `its ${w.role} session runs`;
   // A change in review (its session about to start, or between attempts) is not pulled back to triage by another Item's question.
-  if (phase.at === "review") return "its change is in review";
-  if (changeHandedOn(phase) || job.queued !== undefined) return "its change is merged, in the merge queue or handed over";
-  return null;
+  if (w.kind === "start" && w.role === "review") return "its change is in review";
+  return job && (changeHandedOn(phaseOf(job)) || job.queued !== undefined) ? "its change is merged, in the merge queue or handed over" : null;
 }
