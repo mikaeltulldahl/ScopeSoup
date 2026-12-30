@@ -291,6 +291,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const idle = obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] });
     assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
     assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
+    // It names the slots only for an Item that waits for one (#542).
+    const says = (idle: string, w: W): string | null => fires("A6", obs({ action: tick, tick: report({ idle }), liveCount: 1, items: [item("A-1", w)] }));
+    const used = "Nothing was started because 1 session is running; the 1 session slot is in use.";
+    const kept = "Nothing was started because the free slot is kept for the next step of work under way.";
+    assert.match(says(used, { kind: "start", role: "implement", cause: "cap" }) ?? "", /no Item waits for a slot/);
+    assert.equal(says(used, SLOT), null);
+    assert.match(says(kept, { kind: "start", role: "implement", cause: "same-files" }) ?? "", /no step of work under way starts in a moment/);
+    assert.equal(says(kept, { kind: "start", role: "review", cause: "timer" }), null);
   });
   it("A7", "everything asked is answered, but the card or the page still asks, or the tick does not go on (#447, #450)", () => {
     const parkedAt = (as: string): JobAt => ({ kind: "parked", step: "triage", parked: { as, reason: "Which?", at: AT } }) as JobAt;

@@ -429,8 +429,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "A6",
-    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot.",
+    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot, and it names the slots only when an Item waits for one (#542).",
     check(o, prev) {
+      if (o.tick?.idle && !meanwhile(o)) {
+        const waits = (...causes: string[]): boolean => o.items.some((i) => [i.w.kind === "start" ? i.w : undefined, i.next].some((step) => step && causes.includes(step.cause)));
+        // Another machine's claim, as this store read it, is asked for again when a slot is free.
+        if (/session slots? (is|are) in use/.test(o.tick.idle) && !waits("slot", "claim")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no Item waits for a slot`;
+        if (/the free slot is kept/.test(o.tick.idle) && !waits("timer")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no step of work under way starts in a moment`;
+      }
       if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;

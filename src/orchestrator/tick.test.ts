@@ -8305,6 +8305,29 @@ test("the pace: a role's expected use is the median of its recent sessions as th
   assert.equal((await w.run()).started.length, 2);
 });
 
+test("the gates follow what an Item waits for: a cap is said before the slots, and a paused role's timer keeps no slot (#542)", async () => {
+  const draft = (n: number) => ({ title: `Draft ${n}`, description: `Something ${n}.`, verification: "It works." });
+  const full = world(config({ settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2")]);
+  full.store.addUsageSample(usage(0.1, 0.1));
+  await full.run();
+  putDraftItems(full.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [draft(1), draft(2)], "test", new Date(T0).toISOString());
+  // The slot is in use too, but a free one would not start item 2.
+  assert.equal((await full.run()).idle, "Nothing was started because 1 session is running; new triage waits: 2 things wait for you (it starts below 2).");
+
+  const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(w.clock.ms).toISOString();
+  w.store.tx(() => {
+    const jobs = loadJobs(w.store);
+    jobs[refKey(ref("2"))] = { item: ref("2"), workspace: workspaceKey(ref("2")), branch: "scopesoup/2", failures: 1, fixRounds: 0, startedAt: at, seenInTodo: true, at: atStep("implement", { is: "waiting", notBefore: new Date(w.clock.ms + 1000).toISOString() }) };
+    saveJobs(w.store, jobs);
+  });
+  // With implementors on, the one slot is kept for item 2.
+  assert.match((await w.run()).idle ?? "", /the free slot is kept for the next step of work under way/);
+  applyControl(w.store, "implement.pause", at, "test");
+  assert.deepEqual((await w.run()).started.map((entry) => `${entry.role} ${entry.item}`), ["triage fake:work:1"]);
+});
+
 test("the waiting caps: new triage stops while 2 things wait for a person, new work at 5; work under way goes on", async () => {
   const draft = (n: number) => ({ title: `Draft ${n}`, description: `Something ${n}.`, verification: "It works." });
   const w = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
