@@ -35,7 +35,8 @@ function step(kind: string, fields: object = {}, by: object = { who: "scopesoup"
   return repo.commit(REF, { "items/A-1/item.md": itemMd("A-1", "Tide table", "doing"), "items/A-1/log.jsonl": jsonl(...log) }, at);
 }
 async function shown(commit: string): Promise<{ lane: string | null; actor: string; reason: string; waiting: number; yourTurn: number }> {
-  const response = await fetch(`${base}/api/replay/board?commit=${commit}`);
+  // A connection of its own: `step` blocks this process while git runs, and the server may close an idle one just as it is used again.
+  const response = await fetch(`${base}/api/replay/board?commit=${commit}`, { headers: { connection: "close" } });
   assert.equal(response.status, 200);
   const board = (await response.json()) as BoardView;
   const [card, ...more] = board.lanes.flatMap((lane) => lane.cards);

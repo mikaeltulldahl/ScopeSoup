@@ -21,6 +21,7 @@ import { holdStands } from "../model/people.ts";
 import { providerFor } from "./providers/index.ts";
 import type { SameFilesWait } from "./candidates.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, heldCounts, readyItems, sameFilesWait } from "./candidates.ts";
+import { retryOwedLabels } from "./owedLabels.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
 import { childMap, childrenOf, conflictsOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
@@ -32,7 +33,7 @@ import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
 import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
-import { nextReviewer } from "./reviewers.ts";
+import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -283,8 +284,8 @@ export const WRAP_UP = "Nobody has answered your question yet, and the work stop
 /**
  * An implementor holding its Item for a quick answer (#5). Within the hold nothing changes ("holding"; an answer releases it and its
  * session goes on). Once the hold is over, or at once when another run of Scope Soup holds it (a restart), its session is resumed once
- * more to wrap up ("wrapping" while that runs); when that is over, or no wrap-up can run, the hold ends (`endHold`: "ended"). A person's
- * change while the wrap-up started ends it, and the stored job is taken ("changed").
+ * more to wrap up ("wrapping" while that runs); when that is over, or no wrap-up can run (a person took the Item meanwhile, say), the
+ * hold ends (`endHold`: "ended"). A person's change while the wrap-up started ends it, and the stored job is taken ("changed").
  */
 async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Promise<"holding" | "wrapping" | "ended" | "changed"> {
   const { store, runner, config } = { ...ctx.deps, config: ctx.config };
@@ -298,9 +299,11 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
   }
   const restarted = hold.instance !== undefined && runner.instance !== undefined && hold.instance !== runner.instance;
   if (!restarted && Date.parse(ctx.at) < Date.parse(hold.until)) return "holding";
-  // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop.
+  // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop, nor
+  // on an Item a person took since: no agent works beside them.
+  const person = personHolding(store, job.item, ctx.at);
   let started: string | null = null;
-  if (job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0, ctx.deps.machine).allow) {
+  if (!person && job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0, ctx.deps.machine).allow) {
     try {
       const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
       const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP, held: true });
@@ -323,8 +326,14 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
     ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question while its session's prompt cache stayed warm (until ${hold.until})`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
     return "wrapping";
   }
-  await endHold(ctx, job, job.implement?.summary ?? "", false);
+  await endHold(ctx, job, job.implement?.summary ?? "", false, person);
   return "ended";
+}
+
+/** The person who holds the Item, as the store has it now, by name: no session starts by itself beside them. */
+function personHolding(store: Store, item: Ref, at: string): string | undefined {
+  const holder = store.get<WorkItem>(item)?.holder;
+  return holder && !holder.actor.bot && holdStands(holder, Date.parse(at)) ? holder.actor.name : undefined;
 }
 
 /** The session a held implementor's wrap-up runs as (#5), if one does: the job's own session is none then. */
@@ -546,9 +555,9 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
  * A claim that is lost (the renewal is not won, or another machine's live claim holds the Item while work runs here: two machines
  * both took it) stops this machine's work on the Item, so two machines never build and merge the same Item. Another machine's Scope Soup
  * that holds it goes on with it, so nobody is asked: the session is stopped, and the job goes with its work pushed (`goesOnElsewhere`),
- * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it, the claim could not be shared), the job
- * is parked as escalated, for a person to look at. A parked job, and a reviewed change that owes its hand-over (no session runs
- * on it), are only reported.
+ * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it), the job is parked as escalated,
+ * for a person to look at. A renewal that could not be shared is not lost: it is said, and tried again at the next tick. A parked job,
+ * and a reviewed change that owes its hand-over (no session runs on it), are only reported.
  */
 async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<number> {
   const { actions, runner, store } = ctx.deps;
@@ -1108,6 +1117,11 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     await takePersonsMerge(ctx, key, job, handOverStuck, claimHere);
     if (!still()) return "not-running";
   }
+  // At level 4 one whose change no reviewer approved only sends it to review (#591): it waits for the review's switch, not the merge queue's.
+  if (item && !over && phaseOf(job).at === "hand-over" && config.level >= 4 && !(job.review && passes(job.review)) && switchState(store, "review") === "started") {
+    await handOver(ctx, key, job, item, claimHere);
+    return "not-running";
+  }
   // A merged change whose Item could not be closed on the host (it did not answer): the close is tried again.
   const owed = job.at.kind === "merged" ? job.at.closeOwed : undefined;
   if (item && owed && !over) {
@@ -1302,6 +1316,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   await releaseClaimsHeldForNothing(ctx, items);
   // The pushes this machine owes for jobs that went: one a tick, whether or not claims are shared now.
   await retryOwedPushes(ctx, items);
+  // The needs-decision labels left on the host by an answer whose write failed after it landed (#588): one a tick.
+  await retryOwedLabels(ctx);
   // A closed Item's branch on this machine, with no job here (another machine went on with it and closed it), and its pushed one.
   await clearClosedBranches(ctx, items);
 
@@ -1366,12 +1382,15 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stopped = runner.stopAll("Stopped: a person pressed Stop.", stoppedRoles.length === ROLES.length ? undefined : stoppedRoles);
     if (stopped > 0) ctx.commit("orchestrator.stopped", `Stop was pressed. Ended ${plural(stopped, "running session")}.`);
   }
+  const watching = `the project is at ${levelName(0)}: Scope Soup shows the work and starts nothing (raise the level to let it work)`;
   // Only the roles this level uses are named (at level 0 none runs anyway).
   const used = ROLES.filter((role) => STEP_LEVEL[role] <= Math.max(level, 1));
   if ((level > 0 || stoppedRoles.length === ROLES.length) && ROLES.every((role) => control[role] !== "started") && !personWork) {
     const names = used.map((role) => SWITCH_WORDS[role]);
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
-    if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
+    // At level 0 the board shows no switch and no Resume all: only raising the level lets anything go on.
+    if (level === 0) reasons.push("Stop was pressed", watching);
+    else if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
     else reasons.push(`${list} ${names.length > 1 ? "are" : "is"} paused (press Resume all to go on)${running > 0 ? `; ${plural(running, "running session")} ${running === 1 ? "finishes its" : "finish their"} step` : ""}`);
     report.paused = true;
     return finish();
@@ -1380,7 +1399,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // 3b. The level. Level 0 (Watch) starts no session and merges nothing; the board still syncs, outside the tick.
   if (level === 0) {
-    reasons.push(`the project is at ${levelName(0)}: Scope Soup shows the work and starts nothing (raise the level to let it work)`);
+    reasons.push(watching);
     if (!personWork) return finish();
   }
 
@@ -1388,6 +1407,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const compare = compareItems(config.bugLabels, jobs, items);
   const waiting: { item: WorkItem; job: Job }[] = [];
   const above: string[] = [];
+  // Items triaged in Backlog: why nothing started only while nothing outside Backlog waits (#517).
+  const inBacklog: string[] = [];
   // The jobs whose next step follows within a moment, each with a slot kept for it.
   const keeping: Job[] = [];
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
@@ -1451,7 +1472,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Closed, or put back by a person: a drop that waits for its work to be pushed (#271), and nothing more starts on it.
     if (w.kind !== "start") continue;
     if (w.cause === "backlog") {
-      reasons.push(`${item.ref.id} ${BACKLOG_REASON} before its ${step} step`);
+      inBacklog.push(`${item.ref.id} ${BACKLOG_REASON} before its ${step} step`);
       continue;
     }
     // The review agreed that nothing is left (#386): no session, the Item is closed, whatever holds a session back. A person's In review
@@ -1490,9 +1511,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
       continue;
     }
-    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344). Last, as
-    // it asks git; a paused role's step is asked for too, so that its card knows when the role goes on.
-    const away = await workHere(ctx, job, false);
+    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344). A review
+    // reads the branch here before it starts (`emptyBranch`), so one only on the remote is brought here first, as for a hand-over (#593).
+    // Last, as it asks git; a paused role's step is asked for too, bringing nothing, so that its card knows when the role goes on.
+    const away = await workHere(ctx, job, stepAt(job) === "review" && w.cause !== "switch");
     if (away !== null && w.cause !== "switch") {
       reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
@@ -1515,8 +1537,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // Agents start only from To do (#221): with it empty they are idle, and the status line says so.
   const heldInTodo = readiness.held.filter((held) => !held.item.backlog);
   if (waiting.length + fresh.length === 0 && readiness.ready.length === 0 && heldInTodo.length === 0) {
-    const inBacklog = readiness.held.length;
-    reasons.push(`To do is empty${inBacklog > 0 ? ` (${plural(inBacklog, "item")} ${inBacklog === 1 ? "waits" : "wait"} in Backlog for a person to move ${inBacklog === 1 ? "it" : "them"} to To do)` : ""}`);
+    const waits = readiness.held.length;
+    reasons.push(...inBacklog, `To do is empty${waits > 0 ? ` (${plural(waits, "item")} ${waits === 1 ? "waits" : "wait"} in Backlog for a person to move ${waits === 1 ? "it" : "them"} to To do)` : ""}`);
   } else if (waiting.length + fresh.length === 0 && heldInTodo.length > 0) {
     reasons.push(`no item is ready (${heldCounts(heldInTodo)})`);
   }
@@ -1553,6 +1575,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   }
 
   queuedCount = queue.length;
+  // "1 session is running; the 1 session slot is in use" would say one thing twice (#517): the count is said only when it is another one.
+  let slotsNamed: number | undefined;
+  const slotsFull = (count: number): string => {
+    slotsNamed = count;
+    const words = count === 1 ? "the 1 session slot is in use" : `all ${count} session slots are in use`;
+    reasons.push(words);
+    return words;
+  };
   // The waits for resources are said again by this dispatch, for the Items that still wait.
   deps.resources?.clearSessionWaits();
   for (const entry of queue) {
@@ -1657,7 +1687,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!free) {
       // Triage again on Scope Soup's own choice asks for a slot only when one is free.
       if (entry.retriage) continue;
-      reasons.push(slots === 1 ? "the 1 session slot is in use" : `all ${slots} session slots are in use`);
+      slotsFull(slots);
       break;
     }
     // Looked at again here: a claim lost since gave the Item to another machine, and the same files may hold the step now.
@@ -1694,7 +1724,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // The ceiling as it is now, before anything is taken for the start: a person may have lowered it during this tick.
     const ceilingFirst = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
     if (running >= ceilingFirst) {
-      reasons.push(ceilingFirst === 1 ? "the 1 session slot is in use" : `all ${ceilingFirst} session slots are in use`);
+      slotsFull(ceilingFirst);
       break;
     }
     // A unit of each resource the step needs, before its workspace and claim. Without one the item waits and the next may start.
@@ -1817,11 +1847,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           reasons.push(`${entry.item.ref.id} waits: a person is talking to one of its sessions`);
           continue;
         }
-        // The ceiling as it is now: a person may have lowered it while this start was prepared (the configuration is read again).
+        // As they are now: while this start was prepared a person may have taken the Item, or lowered the ceiling (the configuration is
+        // read again).
+        const person = personHolding(store, job.item, at);
         const ceilingNow = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
-        if (running >= ceilingNow) {
-          const reason = ceilingNow === 1 ? "the 1 session slot is in use" : `all ${ceilingNow} session slots are in use`;
-          reasons.push(reason);
+        if (person || running >= ceilingNow) {
+          const reason = person ? `${entry.item.ref.id} is held by ${person}` : slotsFull(ceilingNow);
+          if (person) reasons.push(reason);
           // A new Item gives back what was taken for it; work under way keeps its claim and clone for its next step.
           if (!entry.job) {
             if (deps.actions.claims) await ctx.act("release the claim", key, () => deps.actions.release(job.item, `${entry.item.ref.id} is not started: ${reason}`));
@@ -1907,7 +1939,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.commit("orchestrator.started", `Started ${label} because ${why}. ${decision.reason}${stepped}`, key, { role: step, session: session.ref.id, model: session.model });
   }
 
-  if (running > 0 && report.started.length === 0) reasons.unshift(`${plural(running, "session")} ${running === 1 ? "is" : "are"} running`);
+  if (running > 0 && running !== slotsNamed && report.started.length === 0) reasons.unshift(`${plural(running, "session")} ${running === 1 ? "is" : "are"} running`);
   return finish();
 }
 
