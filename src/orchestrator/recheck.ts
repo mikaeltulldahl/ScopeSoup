@@ -25,10 +25,17 @@ const TEXT_CHARS = 8000;
 
 const clip = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars - 3)}...` : text);
 
+/** Whether the Item's description is still the one a triage was given. */
+export function sameDescription(item: Pick<WorkItem, "title" | "body" | "verification">, triaged: TriagedText): boolean {
+  const now = triagedText(item);
+  return triaged.bodyHash === undefined ? now.body === triaged.body : now.bodyHash === triaged.bodyHash;
+}
+
 /** The Item's text as a triage is given it. */
 export function triagedText(item: Pick<WorkItem, "title" | "body" | "verification">): TriagedText {
   return {
     textHash: itemTextHash(item),
+    bodyHash: itemTextHash({ title: "", body: item.body ?? "" }),
     title: clip(item.title.trim(), TEXT_CHARS),
     body: clip((item.body ?? "").trim(), TEXT_CHARS),
     verification: clip((item.verification ?? "").trim(), TEXT_CHARS),

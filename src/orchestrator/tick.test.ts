@@ -6292,12 +6292,13 @@ test("a rewrite that keeps the description and asks nothing goes on at once; an 
 const TWO_QUESTIONS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }, { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] };
 
 /** Item 1 gets a triage session on a fake GitHub; asking, settling and the re-reads are the real ones. `clocked`: the host reads the world's clock. */
-async function questionWorld(clocked = false, numbers: number[] = [1]) {
+async function questionWorld(clocked = false, numbers: number[] = [1], body = "Show the tides.") {
   // As the fake issue has it: the description the triage reads.
-  const w = world(config(), [ghItem("1", { body: "Show the tides." })]);
+  const w = world(config(), [ghItem("1", { body })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", numbers);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  fake.issues.get("1")!.body = body;
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(clocked ? { now: () => w.clock.ms } : {}) });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
@@ -6564,6 +6565,22 @@ test("a description a person changes on GitHub while the triage runs: the rewrit
   assert.deepEqual(readMarker(rewrite!.body)?.data, { v: 1, round: 1, bodySha: createHash("sha256").update("Show the tides.").digest("hex") });
   assert.equal(rewriteOf(loadJobs(w.store)[ghKey("1")])?.original, "Show the tides.");
   await assert.rejects(deps.actions.checkRewrite!(ghRef("1"), String(rewrite!.id)), { name: "BodyChanged" });
+});
+
+test("a change past what is kept of a long description refuses Accept too, and a changed title does not (#543)", async () => {
+  const long = `Show the tides. ${"Every harbour has its own table. ".repeat(300)}`.trim();
+  for (const when of ["the end of the description", "the title"]) {
+    const { w, fake, deps, sync } = await questionWorld(false, [1], long);
+    const issue = fake.issues.get("1")!;
+    if (when === "the title") issue.title = "Tides by day";
+    else issue.body = `${long} Also by day.`;
+    await sync();
+    w.runner.end("1", "succeeded", TRIAGE);
+    await tick(deps);
+    const accept = deps.actions.checkRewrite!(ghRef("1"), String(fake.comments.get("1")![0]!.id));
+    if (when === "the title") await accept;
+    else await assert.rejects(accept, { name: "BodyChanged" });
+  }
 });
 
 test("a rewrite over 60,000 characters stays on the board, and the parked Item says so", async () => {

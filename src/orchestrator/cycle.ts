@@ -39,7 +39,7 @@ import { personReviewWhy, reviewQuestion } from "../core/personReview.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { itemRepository } from "./workspaces.ts";
 import { setupFailedText } from "./setup.ts";
-import { triagedNow, triagedText } from "./recheck.ts";
+import { triagedNow, sameDescription, triagedText } from "./recheck.ts";
 import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
 import { restructuringId, restructuringOf } from "./restructure.ts";
@@ -2205,7 +2205,7 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   const questions = [...own, ...linkProposals(ctx, job, answer.links ?? [], item)];
   // The description this triage was given: a person may have changed it since, and Accept must not write over that. `Triaged` keeps it clipped.
   const now = item?.body?.trim() ?? "";
-  const read = !item || !job.triaged || triagedText(item).body === job.triaged.body ? now : job.triaged.body;
+  const read = !item || !job.triaged || sameDescription(item, job.triaged) ? now : job.triaged.body;
   // A rewrite that changes only whitespace, or only appends the Verification field again, changes nothing.
   // Nor does one that a person's change since made the description already.
   const rewrite = changedRewrite(changedRewrite(answer.rewrite, read, item?.verification), now, item?.verification);
