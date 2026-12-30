@@ -944,6 +944,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Accept"], action: "accept" }, "/api/rewrite")] }), null);
     assert.match(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Reject"], action: "accept" }, "/api/rewrite")] }) ?? "", /gained the link/);
   });
+  it("J2", "a child that came along when its parent's own move was asked of another machine (#543)", () => {
+    const child = (lane: "backlog" | "todo") => item("A-2", { kind: "not-started" }, { item: workItem("A-2", { parent: { host: "metaBranch", kind: "work", id: "A-1" } }), card: card("A-2", { lane }) });
+    const pick = (status: number, moved: string[]) => ({ step: 2, path: "/api/item/pick", item: "A-1", body: { ref: key("A-1"), steps: [{ kind: "lane", lane: "todo" }] }, status, response: { children: { moved, stayed: [] } } });
+    const to = (status: number, moved: string[]) => fires("J2", obs({ items: [child("backlog")] }), obs({ items: [child("todo")], requests: [pick(status, moved)] }));
+    assert.equal(to(202, ["A-2"]), null);
+    assert.equal(to(200, ["A-2"]), null);
+    assert.match(to(202, []) ?? "", /A-2 moved from Backlog to To do with no person's move/, "the answer does not name it");
+    assert.match(to(409, ["A-2"]) ?? "", /A-2 moved from Backlog to To do with no person's move/, "the move was refused");
+  });
   it("K3", "a link change answered with OK is not on the host as answered (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
     const asked = (body: Record<string, unknown>) => [{ step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-1"), ...body }, response: {}, item: "A-1" }] as never;

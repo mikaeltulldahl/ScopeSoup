@@ -1623,9 +1623,10 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== "todo" || before !== "backlog") return null;
-        // Or a person moved its parent, and the answer says it came along (#362).
+        // Or a person moved its parent, and the answer says it came along (#362): also when the parent's own move is asked of the machine
+        // that works on it (202), as this board moves the children itself.
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
-        const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
+        const moved = o.requests.some((r) => (r.item === i.id ? r.status === 200 && personIntoTodo(r) : (r.status === 200 || r.status === 202) && movedTo(r) === "todo" && cameAlong(r)));
         return moved ? null : `${i.id} moved from Backlog to To do with no person's move`;
       });
     },
