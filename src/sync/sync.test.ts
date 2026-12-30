@@ -5,8 +5,10 @@ import { type Host, type HostEvent, NotPermitted, type Page } from "../ports/hos
 import { buildBoard } from "../core/board.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
+import { createGitHubHost } from "../hosts/github/adapter.ts";
+import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import { createSync } from "./sync.ts";
-import { cursorKey, lastOkKey, runnersKey } from "./syncHost.ts";
+import { cursorKey, lastOkKey, runnersKey, syncHost } from "./syncHost.ts";
 
 const ref = (kind: Ref["kind"], id: string): Ref => ({ host: "fake", kind, id });
 
@@ -390,4 +392,38 @@ test("a part the host does not permit is no failure: no event, a good sync, Item
   await t.sync.refreshNow();
   assert.deepEqual(t.store.list<Run>("run"), []);
   t.sync.stop();
+});
+
+/** Issue 1 with an open question of Scope Soup's, on the fake GitHub, synced three times. */
+async function onGitHub() {
+  const fake = fakeIssues("harbour/tides", [1]);
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
+  const store = openStore(":memory:");
+  const one: Ref = { host: "github", kind: "work", id: "1" };
+  const asked = await host.write!.askQuestions!(one, [{ question: "Metric?", options: [{ label: "Yes", description: "Metres." }, { label: "No", description: "Feet." }], parked: "needs-decision", step: "triage" }]);
+  const sync = () => syncHost(store, host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => fake.clock);
+  for (let n = 0; n < 3; n++) assert.deepEqual((await sync()).filter((failure) => failure.part === "work"), []);
+  return { fake, host, store, one, question: asked!.ids[0]!, sync, stored: () => store.get<WorkItem>(one)! };
+}
+
+test("GitHub: a poll answered 304 by a copy that is behind does not put the old issue over a newer one (#543)", async () => {
+  const { fake, host, store, one, sync, stored } = await onGitHub();
+  const before = structuredClone(fake.state());
+  await host.write!.editWork!(one, { body: "Show the tides in metres." });
+  store.put((await host.work.getWork(one))!, "sync", fake.clock);
+  fake.behind = before;
+  await sync();
+  assert.equal(stored().body, "Show the tides in metres.");
+  await sync();
+  assert.equal(stored().body, "Show the tides in metres.");
+});
+
+test("GitHub: a deleted question comment is seen after a poll that failed once it had read the deletion (#543)", async () => {
+  const { fake, question, sync, stored } = await onGitHub();
+  assert.equal(stored().openQuestions?.length, 1);
+  fake.deleteComment(Number(question));
+  fake.fail((call) => call.startsWith("GET ") && call.endsWith("/issues/1"), 502);
+  assert.ok((await sync()).some((failure) => failure.part === "work"));
+  await sync();
+  assert.equal(stored().openQuestions, undefined);
 });

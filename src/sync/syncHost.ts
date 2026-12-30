@@ -3,7 +3,7 @@
 import { childMap } from "../core/links.ts";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import type { Host, Relationships } from "../ports/host.ts";
+import type { Host, Page, Relationships } from "../ports/host.ts";
 import { NotPermitted, WorkGone } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 
@@ -91,7 +91,7 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
   async function listed<T extends { ref: Ref; state: string }>(
     kind: "work" | "change",
     key: string,
-    list: (since?: string) => Promise<{ items: T[]; cursor: string; removed?: Ref[]; movedTo?: Record<string, string> }>,
+    list: (since?: string) => Promise<Page<T>>,
     get: (ref: Ref) => Promise<T | null>,
     isOpen: (object: T) => boolean,
     alsoStale: (items: readonly T[]) => Ref[] = () => [],
@@ -123,6 +123,8 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
       for (const each of refetched) keep(each, at);
       store.setValue(key, page.cursor);
     });
+    listing.taken?.();
+    since?.taken?.();
   }
 
   /**

@@ -639,8 +639,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
    * The parkedIssues issues whose comments changed since the last look, with what `kept` holds updated. An issue whose comments
    * cannot be listed any more (moved: 301, deleted: 410, or 404) goes into `gone`, and is parked no more.
    */
-  async function relistParked(gone: Set<string>): Promise<Set<string>> {
-    const changed = new Set<string>();
+  async function relistParked(changed: Set<string>, gone: Set<string>): Promise<void> {
     for (const id of [...parkedIssues]) {
       if (!kept) continue;
       let got: Awaited<ReturnType<typeof commentsOf>>;
@@ -659,21 +658,26 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       else kept.delete(id);
       changed.add(id);
     }
-    return changed;
   }
+
+  /**
+   * Issues whose comments changed, or that are gone, as read by polls whose page is not kept yet (`Page.taken`): `kept` has the change by
+   * then, so a poll after one that failed does not see it again by itself.
+   */
+  const owed = { changed: new Set<string>(), gone: new Set<string>() };
 
   return {
     async listWork(since) {
       await selfLogin();
       const page = await work.listWork(since);
-      const changed = await pollComments(since);
-      const gone = new Set<string>();
-      for (const id of await relistParked(gone)) changed.add(id);
+      for (const id of await pollComments(since)) owed.changed.add(id);
+      await relistParked(owed.changed, owed.gone);
+      const changed = new Set(owed.changed);
       for (const [id, again] of unsure) if (again <= deps.now()) changed.add(id);
       // A parkedIssues issue that was transferred or deleted leaves the board now, not at the next full sync.
       const removed: Ref[] = [];
       const movedTo: Record<string, string> = {};
-      for (const id of gone) {
+      for (const id of owed.gone) {
         unsure.delete(id);
         const ref = workRef(scope, Number(id));
         try {
@@ -704,14 +708,22 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
           continue;
         }
         if (item) extra.push(item);
-        else unsure.delete(id);
+        else {
+          unsure.delete(id);
+          owed.changed.delete(id);
+        }
       }
       if (page.unchanged && extra.length === 0 && removed.length === 0) return page;
       const items = [...page.items, ...extra];
       const records = await recordsHere();
       for (const item of items) await fill(item, kept?.get(item.ref.id)?.values(), records);
       const { unchanged: _unchanged, ...rest } = page;
-      return { ...rest, items, ...(removed.length > 0 ? { removed: [...(rest.removed ?? []), ...removed], movedTo: { ...rest.movedTo, ...movedTo } } : {}) };
+      const taken = (): void => {
+        owed.changed.clear();
+        owed.gone.clear();
+        page.taken?.();
+      };
+      return { ...rest, items, taken, ...(removed.length > 0 ? { removed: [...(rest.removed ?? []), ...removed], movedTo: { ...rest.movedTo, ...movedTo } } : {}) };
     },
 
     // One issue: its own comments, conditionally, so a deleted comment is seen too.

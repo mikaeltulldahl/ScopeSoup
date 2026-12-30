@@ -882,4 +882,11 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("P1: a poll that fails after it read a new issue reads the issue again at the next poll: seed 52034, two machines, shrunk", async () => {
+    await holdsOnMachines("P1", 52034, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "rough", reviewers: "parallel", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "new-item", v: 966213 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "busy", after: 1 } },
+    ]);
+  });
 });

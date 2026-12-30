@@ -155,7 +155,7 @@ test("the poll: one comments request fills questions, a changed comment shows ne
   // Nothing changed: both listings are 304s and cost nothing.
   fake.set(issuesSince(second.cursor), [issue(11, { updated_at: "2026-11-10T10:00:00Z" })]);
   fake.set(commentsSince("2026-11-10T10:00:00Z"), [comment("A1: SQLite", { id: 503, user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-11-10T10:00:00Z", updated_at: "2026-11-10T10:00:00Z" })]);
-  await host.work.listWork(second.cursor);
+  (await host.work.listWork(second.cursor)).taken!();
   fake.take();
   const budget = fake.remaining;
   const quiet = await host.work.listWork(second.cursor);
