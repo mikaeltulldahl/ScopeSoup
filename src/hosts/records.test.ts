@@ -31,10 +31,12 @@ describe("the claim that stands", () => {
     assert.equal(holder([claimed(1, "a", 30), claimed(30, "b", 100), claimed(31, "a", 200)]), "b");
   });
 
-  test("it makes an open Item doing and takes it out of Backlog (#221); beside an assignee the person is the holder", () => {
+  test("it makes an open Item doing, and leaves one in Backlog there (#221, #543); beside an assignee the person is the holder", () => {
     const record = foldRecord(ONE, [claimed(1, "a", 100)]);
-    const item = applyRecord(work("1", { backlog: true }), record, true, Date.parse(T(5)));
-    assert.deepEqual([item.state, item.backlog, item.holder], ["doing", undefined, { actor: { id: "scopesoup@a", name: "scopesoup on a", bot: true }, until: T(100) }]);
+    const read = (item: WorkItem) => { const { state, backlog, holder } = applyRecord(item, record, true, Date.parse(T(5))); return [state, backlog, holder]; };
+    const holder = { actor: { id: "scopesoup@a", name: "scopesoup on a", bot: true }, until: T(100) };
+    assert.deepEqual(read(work("1")), ["doing", undefined, holder]);
+    assert.deepEqual(read(work("1", { backlog: true })), ["todo", true, holder]);
     assert.equal(applyRecord(work("1", { holder: { actor: { id: "kim", name: "Kim" } } }), record, true, Date.parse(T(5))).holder?.actor.id, "kim");
     assert.equal(applyRecord(work("1", { state: "done" }), record, false, Date.parse(T(5))).holder, undefined);
   });

@@ -23,7 +23,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 6, long: true, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
   { rule: "M9", seed: 22, long: true, what: "as seed 6" },
   { rule: "M9", seed: 33, long: true, what: "as seed 6" },
-  { rule: "M9", seed: 42, long: true, what: "as seed 6" },
   { rule: "M9", seed: 48, long: true, what: "as seed 6" },
   { rule: "M9", seed: 53, long: true, what: "as seed 6" },
   { rule: "M9", seed: 59, long: true, what: "as seed 6" },
@@ -39,9 +38,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "P7", seed: 42, long: true, what: "as seed 38" },
   { rule: "P7", seed: 11, long: true, what: "a triage taken again on one machine says not ready, and its older rewrite stays on the issue with no job to decide it" },
   { rule: "H1", seed: 11, long: true, what: "the rewrite of P7 on this seed keeps the Item waiting for ever" },
-  { rule: "J2", seed: 14, long: true, what: "a machine's claim takes an Item in Backlog out of that lane on the board: here the step after an accepted rewrite" },
-  { rule: "J2", seed: 21, long: true, what: "as seed 14" },
-  { rule: "J2", seed: 39, long: true, what: "as seed 14, with a triage a person picked, which says that the Item stays in Backlog" },
   { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
   { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
 ];
