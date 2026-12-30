@@ -867,7 +867,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         </div>
 
         <h4>Allowed commands</h4>
-        <p class="muted">What each role may run, from <code>roles.&lt;role&gt;.allowedTools</code>. The implement and review roles can always run the project's check command; its rule is added here when the file does not list it.</p>
+        <p class="muted">What each role may run, from <code>roles.&lt;role&gt;.allowedTools</code> in the project's shared settings. There is no field for them here yet. The implement and review roles can always run the project's check command; its rule is added here when the settings do not list it.</p>
         {["implement", "review"].map((name) => {
           const tools = view.config?.roles[name as "implement" | "review"]?.allowedTools ?? [];
           return (
@@ -878,7 +878,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         })}
 
         <h4>MCP servers</h4>
-        <p class="muted">Extra tools per role (a browser, an image tool), from <code>roles.&lt;role&gt;.mcpServers</code>. Edit them in the configuration file for now; a variable named under <code>env</code> takes its value from the environment, never from the file.</p>
+        <p class="muted">Extra tools per role (a browser, an image tool), from <code>roles.&lt;role&gt;.mcpServers</code> in the project's shared settings (<code>settings/settings.json</code> on <code>refs/scopesoup/meta</code>), the same on every machine. There is no field for them here yet, and this machine's <code>scopesoup.config.json</code> does not take them. A variable named under <code>env</code> takes its value from the environment, never from the settings.</p>
         {ROLES.map(([name, label]) => {
           const servers = Object.entries((view.config?.roles[name as "implement"] as { mcpServers?: Record<string, { command: string; args?: string[]; env?: string[] }> } | undefined)?.mcpServers ?? {});
           return (

@@ -135,8 +135,11 @@ function branch(w: World, id: string, file: string, text = `${id}\n`): string {
   return name;
 }
 
+/** The commit checked out in the working clone: the branch `branch` just made. */
+const headOf = (w: World): string => git(w.work, "rev-parse", "HEAD").trim();
+
 async function ready(w: World, id: string, file: string): Promise<void> {
-  const result = await w.driver.enqueue(item(id), branch(w, id, file), w.work, [file]);
+  const result = await w.driver.enqueue(item(id), branch(w, id, file), w.work, [file], headOf(w));
   assert.deepEqual(result.ok, true, JSON.stringify(result));
 }
 
@@ -342,7 +345,7 @@ test("a queued change keeps the session as author and has Scope Soup as committe
   git(w.work, "config", "user.email", "person@example.com");
   const name = branch(w, "1", "a.txt");
   git(w.work, "commit", "-q", "--amend", "--no-edit", `--author=${session}`);
-  assert.equal((await w.driver.enqueue(item("1"), name, w.work, ["a.txt"])).ok, true);
+  assert.equal((await w.driver.enqueue(item("1"), name, w.work, ["a.txt"], headOf(w))).ok, true);
   // A committer set in the server's own environment must not win over Scope Soup. It is given to this
   // driver's git calls only (never through process.env, which the tests running beside this one share).
   await w.driver.drain(w.sink);
@@ -425,10 +428,21 @@ test("a main branch that moved before the push means a new chain on the new main
 
 test("nothing is pushed to a repository other than the configured one, and nothing is queued", async () => {
   const w = world({ remoteUrl: join(dir, "does-not-exist.git") });
-  const result = await w.driver.enqueue(item("1"), branch(w, "1", "a.txt"), w.work, ["a.txt"]);
+  const result = await w.driver.enqueue(item("1"), branch(w, "1", "a.txt"), w.work, ["a.txt"], headOf(w));
   assert.equal(result.ok, false);
   assert.equal(existsSync(join(w.config.workspacesDir, "queue", ".git")), false);
   assert.deepEqual(w.driver.state().entries, []);
+});
+
+test("a branch that is not at the approved revision is not queued, and its head is said (#591)", async () => {
+  const w = world();
+  const name = branch(w, "1", "a.txt");
+  const approved = headOf(w);
+  git(w.work, "commit", "-q", "--allow-empty", "-m", "since the approval");
+  const result = await w.driver.enqueue(item("1"), name, w.work, ["a.txt"], approved);
+  assert.equal(result.ok ? undefined : result.moved, headOf(w));
+  await w.driver.drain(w.sink);
+  assert.deepEqual([merged(w), w.notices], [[], []]);
 });
 
 test("a change that left the queue is not built", async () => {

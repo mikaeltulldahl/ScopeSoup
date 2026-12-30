@@ -19,6 +19,7 @@ import { inertText } from "./hostText.ts";
 import { mapTexts } from "../model/restructure.ts";
 import { isOwnLabel } from "../model/labels.ts";
 import { loadJobs, rewriteOf } from "./jobs.ts";
+import { oweLabel } from "./owedLabels.ts";
 import type { Git } from "./process.ts";
 
 export interface HostActionsDeps {
@@ -106,6 +107,32 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     }
   };
   /**
+   * Answers written to the host. When that fails the comment may be there all the same (its reply was lost, or the label's removal after it
+   * failed): the item is read again, and an answer that this read shows counts, so it is not refused. What failed is then an event, and the
+   * label is settled by a later tick (`retryOwedLabels`).
+   */
+  const answersWritten = async (item: Ref, answers: readonly { to: string | null; answer: AnswerWrite }[], send: () => Promise<{ open: number }>): Promise<{ open: number }> => {
+    try {
+      const done = await send();
+      await readAfterWrite(item);
+      return done;
+    } catch (error) {
+      // Judged by this read alone: with none, nothing says that the answer is there, and the failure stands.
+      const now = await host.work?.getWork(item).catch(() => null);
+      if (!now) throw error;
+      deps.store.put(now, "sync", new Date().toISOString());
+      const there = answers.every(({ to, answer }) => to !== null && (now.answers ?? []).some((each) => each.to === to && each.answer === answer.answer.trim() && each.proposal === answer.proposal));
+      // Someone else's answer came first: the caller says so, also when it is the same.
+      if (!there || error instanceof AlreadyAnswered) throw error;
+      const reason = `The answer on ${item.id} is on ${item.host} and counts, but the write did not end as it should: ${error instanceof Error ? error.message : String(error)}`;
+      deps.store.tx(() => {
+        oweLabel(deps.store, item);
+        deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+      });
+      return { open: now.openQuestions?.length ?? 0 };
+    }
+  };
+  /**
    * A line in the item's log (GitHub and Jira). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
    * is queued, and the step it tells of goes on without it (a missing log line costs only a recovery after a store loss).
    */
@@ -180,7 +207,6 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         deps.store.put(read!, "sync", new Date().toISOString());
         return { won: false, why: `held by ${before.actor.name}` };
       }
-      const renews = before !== undefined && before.actor.id === me && holdStands(before, Date.parse(at));
       // A claim written in the same second as an earlier identical one (a release and a claim again within one tick, which every wait
       // for a person's answers makes, #271) is that line again, which the fold drops (#243). So its `until` is set past this machine's
       // claims written since (each `until` this far out was written this second or later), which makes it a line of its own. Nobody
@@ -189,8 +215,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       for (let attempt = 0; attempt < 2; attempt++) {
         const lasts = new Date(Date.parse(until) + (since + attempt) * 1000).toISOString();
         // Other machines see the claim only once it is shared; one that is not shared protects nothing, and must not take the Item from
-        // the machine that has it when it is pushed later (#565). A renewal's line may go later: the claim it renews is shared.
-        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, renews ? {} : { onlyShared: true }).catch((error: unknown) => {
+        // the machine that has it when it is pushed later (#565): also not a renewal, once the claim it renews ran out and another took it.
+        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, { onlyShared: true }).catch((error: unknown) => {
           if (error instanceof WriteLater) return { shared: "pending" as const, problem: error.message };
           throw error;
         });
@@ -201,7 +227,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             deps.store.put(now, "sync", new Date().toISOString());
             return { won: false, why: `held by ${now.holder.actor.name}` };
           }
-          return { won: false, why: `the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}` };
+          // Nobody else has it, so it is not lost: it is tried again, and work under way goes on under the claim that stands.
+          throw new WriteLater(`the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}`);
         }
         // The claim is written and shared; the fold of the log says whose it is. The earliest claim stands. Read back into the store,
         // so the next tick sees the new `until` and does not renew it again.
@@ -385,18 +412,16 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
         async answerQuestion(item: Ref, to: string | null, answer: AnswerWrite) {
           if (!mine(item)) return null;
-          const done = await write.answerQuestion!(item, to, inertAnswer(answer));
-          await readAfterWrite(item);
-          return done;
+          const inert = inertAnswer(answer);
+          return answersWritten(item, [{ to, answer: inert }], () => write.answerQuestion!(item, to, inert));
         },
         // The answers of one Send, in one comment.
         ...(write.answerQuestions
           ? {
             async answerQuestions(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]) {
               if (!mine(item)) return null;
-              const done = await write.answerQuestions!(item, answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) })));
-              await readAfterWrite(item);
-              return done;
+              const inert = answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) }));
+              return answersWritten(item, inert, () => write.answerQuestions!(item, inert));
             },
           }
           : {}),
