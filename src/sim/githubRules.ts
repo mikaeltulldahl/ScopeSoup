@@ -94,12 +94,20 @@ const READINGS: Record<string, Reading> = {
     },
   },
   A3: {
-    why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4); and a question posted whose read-back failed is in this machine's copy of the issue from the next poll that reads it",
+    why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4); and a question posted whose read-back failed is in this machine's copy of the issue from the next poll that reads it; and a question a read finds open again (its issue was reopened, or its answer deleted) has no job here until the next tick that starts with it read rebuilds the wait from the comments",
     as: (o, memo) => {
       const unread = (memo.unread ??= {}) as Record<string, true>;
       if (o.github?.polled) for (const key of Object.keys(unread)) delete unread[key];
       for (const e of o.events) if (e.kind === "orchestrator.host_read_failed" && e.subject) unread[e.subject] = true;
-      return { ...o, items: o.items.filter((i) => !(i.job && questionsSettled(i.job, i.item)) && !unread[i.key]).map((i) => ({ ...i, host: i.host && i.item })) };
+      // Only a question that was over at the step before, by the close or by an answer: one that was open all along, or is new, has its job.
+      const over = (memo.over ?? {}) as Record<string, string[]>;
+      const again = (memo.again ??= {}) as Record<string, true>;
+      for (const i of o.items) {
+        if (i.job || closed(i) || (isTick(o) && again[i.key])) delete again[i.key];
+        else if ((i.item.openQuestions ?? []).some((q) => (over[i.key] ?? []).some((id) => id === q.id))) again[i.key] = true;
+      }
+      memo.over = Object.fromEntries(o.items.map((i) => [i.key, [...(closed(i) ? (i.item.openQuestions ?? []).map((q) => q.id) : []), ...(i.item.answers ?? []).map((a) => a.to)]]));
+      return { ...o, items: o.items.filter((i) => !(i.job && questionsSettled(i.job, i.item)) && !unread[i.key] && !again[i.key]).map((i) => ({ ...i, host: i.host && i.item })) };
     },
   },
   A7: {

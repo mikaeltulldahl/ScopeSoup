@@ -818,4 +818,18 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("P7", ...deleted(holds, holds, holds, asksOne, asksOne, asksOne)) ?? "", /parked on the rewrite comment 50000, which is gone from GitHub, after 3 ticks/, "let go since");
   });
 
+  test("A3: a question open again on an issue with no job here, until the next tick", () => {
+    const asked = { openQuestions: [question("50000")] };
+    const open = (action: Action, over: Partial<ItemObs> = {}): Observation => watch(action, [seen("1001", notStarted, asked, over)]);
+    const closed = watch(tick, [seen("1001", { kind: "nothing" }, { ...asked, state: "done" })]);
+    const answered = watch(tick, [seen("1001", notStarted, { answers: [{ to: "50000", answer: "yes", at: AT, by: "ada-gh" }] as unknown as WorkItem["answers"] })]);
+    const unasked = /1001 has 1 open question line\(s\) on the host, but W is not-started/;
+    assert.equal(fires("A3", closed, open(poll), open(poll)), null, "reopened");
+    assert.equal(fires("A3", answered, open(tick)), null, "its answer was deleted, read by the tick itself");
+    assert.match(fires("A3", closed, open(poll), open(tick)) ?? "", unasked, "a tick started with it read, and rebuilt no job");
+    assert.match(fires("A3", answered, open(tick), open(tick)) ?? "", unasked);
+    const parked = watch(poll, [seen("1001", asksOne, asked, { job: jobAt("1001", questionsAt("50000")) })]);
+    assert.match(fires("A3", parked, open(poll)) ?? "", unasked, "open all along: its job was dropped");
+  });
+
 });
