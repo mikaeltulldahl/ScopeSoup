@@ -902,4 +902,16 @@ describe("a corrected rule on GitHub still fails on the real violation beside it
     assert.match(fires("A7", answered(poll, 1), answered(tick, 2, [failed]), answered(tick, 2)) ?? "", stuck, "the next tick");
   });
 
+  test("P1: GitHub's clock never runs back between two machines' writes, and a label a poll missed is still found", async () => {
+    // laptop-b's clock is behind laptop-a's by what laptop-a's own requests took.
+    const site = new GithubSite(1, Date.parse(AT));
+    const one = (machine: string, ms: number): SimGithub => new SimGithub({ ms: () => ms, skew: 0, pass: () => {}, step: () => 1, down: () => false, machine, count: () => {} }, site);
+    const id = [...site.fake.issues.keys()][0]!;
+    const written = async (by: SimGithub): Promise<string> => (await by.person("POST", `/${id}/labels`, { labels: ["bug"] }), site.fake.issues.get(id)!.updated_at);
+    assert.equal(await written(one("laptop-a", Date.parse(AT) + 9000)), "2026-11-18T10:00:09Z");
+    assert.equal(await written(one("laptop-b", Date.parse(AT) + 2000)), "2026-11-18T10:00:09Z");
+    assert.equal(await written(one("laptop-b", Date.parse(AT) + 12_000)), "2026-11-18T10:00:12Z");
+    const missed = watch(poll, [seen("1003", notStarted, {}, {}, { labels: ["priority:major"] })], {}, { polled: true });
+    assert.match(fires("P1", missed) ?? "", /1003's labels is nothing in the store after a poll that read everything, and priority:major on GitHub/);
+  });
 });

@@ -160,9 +160,9 @@ export class SimGithub {
     this.records = this.fake.records.machine(ctx.machine, () => new Date(ctx.ms()).toISOString());
   }
 
-  /** GitHub's clock now. */
+  /** GitHub's clock now. It never runs back: the writes of a machine take that machine's time, and another one can be behind it. */
   private siteMs(): number {
-    return this.ctx.ms() - this.ctx.skew;
+    return Math.max(this.site.ms, this.ctx.ms() - this.ctx.skew);
   }
 
   /** Before a write, anybody's: it takes time, and what GitHub had before it is kept. */
