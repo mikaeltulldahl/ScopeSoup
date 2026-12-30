@@ -566,6 +566,8 @@ test("level 3 (Review): triage, implement and review start; an approved change g
   assert.deepEqual(roles(w), ["triage", "implement", "review", "implement"]);
   assert.equal(parkedOf(w.job("1"))?.as, "queued");
   assert.equal(shaOf(w.job("1")), HEAD);
+  // Which model the review runs on is a setting: it may be the implementor's own (#528).
+  assert.ok(w.reasons("orchestrator.step").includes("Built. Next: review."));
   assert.deepEqual((w.queue as ReturnType<typeof fakeQueue>).enqueued, []);
 });
 
