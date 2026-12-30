@@ -110,7 +110,7 @@ import type { AssumptionHost } from "./server/server.ts";
 import { createChat } from "./orchestrator/chat.ts";
 import { mergeQueueOn, mergeQueueStopped, pauseRemembering, roleStopped, startAgain } from "./store/control.ts";
 import { KEYS } from "./store/keys.ts";
-import { recordShare } from "./config/shareState.ts";
+import { lateShare, recordShare } from "./config/shareState.ts";
 import { createBranchProtection } from "./server/branchProtection.ts";
 import { createPublicCode } from "./server/publicCode.ts";
 import { createVisibilityReader } from "./hosts/github/visibility.ts";
@@ -119,6 +119,7 @@ import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
 import type { Store } from "./store/store.ts";
 import { createSync, keepCurrentHosts, type HostScope } from "./sync/index.ts";
+import { createSyncNow } from "./sync/syncNow.ts";
 import { homeOf, markInUse, revertFailedStart, unmarkInUse } from "./upgrade/home.ts";
 import { DEFAULT_REPO } from "./upgrade/releases.ts";
 import { createUpgrader } from "./upgrade/upgrader.ts";
@@ -186,9 +187,11 @@ async function main(): Promise<void> {
   const shared = metaSettings({ now: iso });
   /** In memory, but for since when it is not shared (stored): the first round after a start sets it again within a minute. */
   let shareState: ShareState | undefined;
-  const fetchShared = async (): Promise<void> => {
-    // Read each time: singleplayer (nothing fetched or pushed) can be switched on the Settings page.
-    const repository = existsSync(configFile) ? privateWhere(configFile) : null;
+  // Read each time: singleplayer (nothing fetched or pushed) can be switched on the Settings page.
+  const sharedWith = () => (existsSync(configFile) ? privateWhere(configFile) : null);
+  /** One round with the remote, and what the board says of it. */
+  const shareRound = async (): Promise<void> => {
+    const repository = sharedWith();
     if (!repository?.machine) return;
     const report = await shared.fetch(repository.repoPath, repository.remote, repository.machine, repository.multiplayer);
     try {
@@ -197,6 +200,9 @@ async function main(): Promise<void> {
       // Only for the board; the next round sets it again.
     }
     if (report.problem) console.log(`Fetching the shared settings (refs/scopesoup/meta): ${report.problem}`);
+  };
+  const fetchShared = async (): Promise<void> => {
+    await shareRound();
     // The picks other boards requested of this machine came with the fetch (#156).
     await server?.carryOutRequests().catch((error: unknown) => console.log(`Carrying out the picks requested of this machine: ${error instanceof Error ? error.message : String(error)}`));
   };
@@ -685,9 +691,20 @@ async function main(): Promise<void> {
       loop?.refresh();
     },
     onRefresh: () => {
-      void sync.refreshNow();
+      void syncNow();
       loop?.refresh();
     },
+  });
+
+  // The button Sync now: the meta ref is fetched whatever the polls' clock says (Items, records, settings), then the hosts are read (#594).
+  const syncNow = createSyncNow({
+    fetch: shareRound,
+    late: (ms) => {
+      const repository = sharedWith();
+      const report = repository?.machine ? lateShare(repository.remote, ms, shareState, iso()) : null;
+      if (report) shareState = recordShare(store, report, iso(), repository!.machine!);
+    },
+    refresh: () => sync.refreshNow(),
   });
 
   const where = await server.start();
