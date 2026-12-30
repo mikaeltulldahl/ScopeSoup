@@ -25,6 +25,15 @@ async function holdsOnMachines(id: string, seed: number, options: MultiOptions, 
 }
 
 describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
+  test("G2: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
+    await holdsOn("G2", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+      { kind: "tick" },
+      { kind: "host-down", steps: 3 },
+      { kind: "clock", ms: 10800000 },
+      { kind: "tick" },
+    ]);
+  });
+
   // The board answered 400 as the label still showed, and the store did not have the answer when the hold for it ended.
   test("B1: seed 6014, shrunk: an answer that reached GitHub is known here though the label's removal does not show yet (#588)", async () => {
     await holdsOn("B1", { items: 6, level: 2, slots: 1, steps: 150, profile: "calm", on: "github", personReviews: true }, [
@@ -47,15 +56,6 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
       { kind: "network", how: "behind", after: 5 },
       { kind: "answer", item: "1003", v: 784039 },
-      { kind: "clock", ms: 10800000 },
-      { kind: "tick" },
-    ]);
-  });
-
-  test("G2: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
-    await holdsOn("G2", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
-      { kind: "tick" },
-      { kind: "host-down", steps: 3 },
       { kind: "clock", ms: 10800000 },
       { kind: "tick" },
     ]);
