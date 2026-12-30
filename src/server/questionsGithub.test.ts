@@ -12,6 +12,7 @@ import type { Ref, WorkItem } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import type { Decision, Job } from "../orchestrator/jobs.ts";
 import { loadJobs, postingReason, saveJobs, parkedOf, questionsSettled, releaseIn } from "../orchestrator/jobs.ts";
+import { readOwedLabels } from "../orchestrator/owedLabels.ts";
 import { reviewQuestion } from "../core/personReview.ts";
 import type { ItemPage } from "../core/views.ts";
 import { knownAnswers } from "../store/answers.ts";
@@ -134,6 +135,8 @@ describe("questions and answers as comments", () => {
     assert.equal(failed.length, 1);
     assert.match((failed[0]!.data as { reason: string }).reason, /is on github and counts, .*label scopesoup:needs-decision not removed/);
     assert.equal(loadJobs(store)[key("3")], undefined);
+    // The job went with the answer, so a later tick takes the label off (`retryOwedLabels`).
+    assert.deepEqual(readOwedLabels(store).map((each) => each.item.id), ["3"]);
     assert.deepEqual(knownAnswers(store).filter((each) => each.subject.id === "3").map((each) => each.answer), ["down", "metres"]);
   });
 

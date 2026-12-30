@@ -175,7 +175,7 @@ for (const [name, make] of [["GitHub", githubWorld], ["Jira Cloud", () => jiraWo
   test(`an answer that reached ${name} counts though a later request failed or its reply was lost (#588)`, async () => {
     const config = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
     if (!config.ok) assert.fail(config.errors.join("\n"));
-    for (const how of ["label stays", "label's reply lost", "post's reply lost", "not posted", "read-back fails too", "answered on the host first"] as const) {
+    for (const how of ["label stays", "label's reply lost", "post's reply lost", "not posted", "read-back fails too", "not posted, an old answer in the store, read-back fails", "answered on the host first"] as const) {
       const w = make();
       const store = openStore(":memory:");
       const actions = createHostActions({ host: w.machine("laptop-a").host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config.config, store });
@@ -185,6 +185,15 @@ for (const [name, make] of [["GitHub", githubWorld], ["Jira Cloud", () => jiraWo
       if (how === "label's reply lost") w.fails("label off", 502, "applied");
       if (how === "post's reply lost") w.fails("post", 502, "applied");
       if (how === "not posted") w.fails("post", 500);
+      if (how === "not posted, an old answer in the store, read-back fails") {
+        w.fails("post", 500);
+        w.before("post", async () => w.fails("read issue", 500));
+        const old = store.get<WorkItem>(w.ref)!;
+        store.put({ ...old, answers: [{ subject: w.ref, answer: "up", by: "Ada", at: T0, to }] }, "sync", T0);
+        await assert.rejects(() => actions.answerQuestion!(w.ref, to, { answer: "up", by: "Ada" }), `${how}: only a read of the host says that it is there`);
+        store.close();
+        continue;
+      }
       if (how === "read-back fails too") {
         w.fails("label off", 500);
         w.before("label off", async () => w.fails("read issue", 500));
