@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigSource } from "../config/loader.ts";
 import type { ProjectConfig, RoleMode } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
-import type { DecisionOption, Parked, Ref, SessionStatus, WorkItem } from "../model/types.ts";
+import type { DecisionOption, Parked, Ref, Session, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { logOf, SET_LARGE } from "../orchestrator/scope.ts";
 import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
@@ -38,7 +38,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import { MetaRemote, metaHost } from "./metaHost.ts";
 import type { NetworkFault } from "./github.ts";
-import { labelsOf, MEMBER, NEEDS_DECISION, SimGithub, STRANGER, TODO } from "./github.ts";
+import { GithubSite, labelsOf, MEMBER, NEEDS_DECISION, SimGithub, STRANGER, TODO } from "./github.ts";
 import type { Sync } from "../sync/sync.ts";
 import { createSync } from "../sync/sync.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
@@ -214,6 +214,10 @@ export interface MachineOptions {
   remote: MetaRemote;
   git: FakeGit;
   requests?: PickRequestPort;
+  /** This machine's clock minus the shared one, in milliseconds. */
+  skew: number;
+  /** The GitHub the machines share (`on: "github"`). */
+  site?: GithubSite;
 }
 
 
@@ -390,6 +394,13 @@ export class SimWorld {
   }
   /** The poll the server asked for without waiting for it (`onRefresh`). */
   private refreshing: Promise<void> | null = null;
+  /** Waits for that poll: a step ends with nothing under way. */
+  async refreshed(): Promise<void> {
+    while (this.refreshing) {
+      await this.refreshing;
+      this.refreshing = null;
+    }
+  }
   /** Whether this machine's Scope Soup claims the Items it works on (the host's actions say). */
   get claims(): boolean {
     return this.actions.claims === true;
@@ -409,8 +420,8 @@ export class SimWorld {
     this.configNow = makeConfig(options.level, options.slots, this.machine, undefined, this.personReviews, this.reviewers);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.github = options.on === "github" ? new SimGithub({
-      ms: () => this.ms, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
-    }, options.items) : null;
+      ms: () => this.ms, skew: machine?.skew ?? 0, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
+    }, machine?.site ?? new GithubSite(options.items, T0)) : null;
     this.host = this.github?.host() ?? metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
     if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
     // Agents' drafts (#339) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
@@ -550,6 +561,7 @@ export class SimWorld {
       description: { host: id, replace: actions.replaceDescription! },
       hostEdit: { host: id, edit: actions.editItem!, ...(host.write?.keepsLinks ? { links: host.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}), ...(actions.writeScope ? { scope: actions.writeScope } : {}) },
       labels: { host: id, change: actions.changeLabels! },
+      ...(this.requests ? { requests: this.requests } : {}),
       questions: { host: id, answer: actions.answerQuestion!, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}), ...(actions.keepAnswers ? { keep: actions.keepAnswers } : {}) },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
       syncNow: () => this.sync(),
@@ -675,10 +687,7 @@ export class SimWorld {
       destroy() {},
     };
     await this.server.handle(req, res as unknown as ServerResponse);
-    while (this.refreshing) {
-      await this.refreshing;
-      this.refreshing = null;
-    }
+    await this.refreshed();
     let json: unknown = null;
     try {
       json = out ? JSON.parse(out) : null;
@@ -958,14 +967,8 @@ export class SimWorld {
         return;
       case "foreign-claim": {
         if (!this.store.get(this.ref(action.item)) || this.remote.down > 0) return this.skip();
-        // Another machine's Scope Soup claims it on the shared remote.
-        if (this.github) {
-          const records = this.github.fake.records.machine("laptop-b");
-          await records.read("now");
-          await records.append([{ item: this.ref(action.item), kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: new Date(this.ms + 3600_000).toISOString() } }]);
-          this.count("foreign-claim");
-          return;
-        }
+        // Another machine's Scope Soup claims it on the shared remote. On GitHub that machine is a real one (`multi.ts`, #543).
+        if (this.github) return this.skip();
         const other = metaHost({ remote: this.remote, machine: "laptop-b", idPrefix: "B", now: () => this.now() });
         await other.write!.appendLog!(this.ref(action.item), { kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: new Date(this.ms + 3600_000).toISOString() } }).catch(() => undefined);
         this.count("foreign-claim");
@@ -1209,7 +1212,8 @@ export class SimWorld {
     this.count("restart");
     // The old processes are gone: nothing they would have written arrives.
     this.runner.live.clear();
-    const firstId = this.store.list("session").length + 1;
+    // After the newest id, not the count: a session that could not start took an id and is not in the store.
+    const firstId = Math.max(0, ...this.store.list<Session>("session").map((s) => Number(s.ref.id.slice(1)))) + 1;
     this.runner = this.makeRunner(firstId);
     // The merge queue keeps its state in the store, so it survives a restart; its drain does not (a new queue object, so the tick
     // starts a new one).

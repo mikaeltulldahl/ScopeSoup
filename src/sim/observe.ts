@@ -87,21 +87,29 @@ export interface GithubObs {
   asked: Map<string, ReturnType<SimGithub["answered"]>>;
   /** The issues' labels. */
   labels: Map<string, string[]>;
-  /** The issues Scope Soup's own write closed, each with `troubles` at that moment (#459). */
+  /** The issues this machine's own write closed, each with `troubles` at that moment (#459). */
   soupClosed: ReadonlyMap<string, number>;
   /** The texts of the issues, as they are there. */
   bodies: Map<string, string>;
   /** What Scope Soup changed of other people's, in words. */
   touched: readonly string[];
   login: string;
+  /** Each machine's clock minus GitHub's, in milliseconds. */
+  skews: ReadonlyMap<string, number>;
   /** A poll ended in this step with everything read, and no request of the step failed or was answered from before a write. */
   polled: boolean;
   /** The last of them read every issue again. */
   full: boolean;
+  /** Who may answer could not be read lately: this machine asks again within a minute, and takes no reply until then (#482). */
+  rightsUnread: boolean;
+  /** Nor could the relationships: read again within a minute too. */
+  linksUnread: boolean;
   /** GitHub refuses every request now, after a rate limit. */
   limited: boolean;
   /** The records' remote could not be reached when the last tick began, so no claim could be shared. */
   recordsDown: boolean;
+  /** It cannot be reached now: what this machine writes to the records waits here. */
+  recordsOffline: boolean;
   /** How many of Scope Soup's requests so far failed, were refused or were answered from before a write. */
   troubles: number;
   /** The issues closed there now, whatever this machine could read. */
@@ -166,6 +174,8 @@ export interface Observation {
   endedElsewhere?: Ledger["ended"][];
   /** The multiplayer profile: the requests people made on the other machines' boards (a pick there is carried out here, J1). */
   requestsElsewhere?: Ledger["requests"];
+  /** On GitHub, several machines: the rewrite comments another machine's job is parked on (P7). */
+  rewritesElsewhere?: string[];
   /** `retries`: swaps refused because another push got in first, since the start (5 in a row and a write gives up: "the remote kept moving"). */
   remote: { refusedRewrites: number; down: boolean; items: number; retries: number; refusing?: string[] };
   /** The pushes this machine owes for jobs that went (`orchestrator.owed_pushes`). */
@@ -381,8 +391,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     ...(world.github ? { github: {
       mine: (await world.github.records.read("none")).of,
       posted: world.github.posted, asked: new Map([...world.github.fake.issues.keys()].map((id) => [id, world.github!.answered(id)])),
-      labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), soupClosed: new Map(world.github.soupClosed), bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
-      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, recordsDown: world.github.recordsWereDown, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
+      labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), soupClosed: world.github.soupClosed, bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
+      touched: world.github.touched, login: world.github.fake.login, skews: world.github.site.skews, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", rightsUnread: world.github.rightsUnread, linksUnread: world.github.linksUnread, limited: world.github.refusing, recordsDown: world.github.recordsWereDown, recordsOffline: !world.github.records.online, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
     } } : {}),
     fairTicks: world.fair && previous ? previous.fairTicks + (action.kind === "tick" ? 1 : 0) : 0,
   };
