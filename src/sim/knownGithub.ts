@@ -24,7 +24,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 22, long: true, what: "as seed 6" },
   { rule: "M9", seed: 33, long: true, what: "as seed 6" },
   { rule: "M9", seed: 41, long: true, what: "as seed 6" },
-  { rule: "M9", seed: 42, long: true, what: "as seed 6" },
   { rule: "M9", seed: 48, long: true, what: "as seed 6" },
   { rule: "M9", seed: 53, long: true, what: "as seed 6" },
   { rule: "M9", seed: 59, long: true, what: "as seed 6" },
