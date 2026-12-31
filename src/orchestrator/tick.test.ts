@@ -134,6 +134,8 @@ interface FakeRunner extends AgentRunner {
   main: string;
   /** The branch head the fake reports, when a test moves it (a commit); HEAD otherwise. */
   headSha?: string;
+  /** What the next review's start brings the branch to (its catch-up with another machine's pushed work, #282). */
+  catchUp?: string;
   /** Ends the newest session of an item. */
   end(itemId: string, status: SessionStatus, output?: unknown, extra?: { resumeAt?: string; endReason?: string; denied?: string[]; costUsd?: number; setupFailed?: true; setupOutcome?: string; cwd?: string; orphaned?: true }): void;
 }
@@ -237,6 +239,13 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: request.model ?? `model-of-${request.role}`, mainAtStart: runner.main,
         ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
       };
+      if (request.role === "review") {
+        if (runner.catchUp !== undefined) runner.headSha = runner.catchUp;
+        delete runner.catchUp;
+        session.headAtStart = runner.headSha ?? HEAD;
+        const pushed = await runner.pushedHead!(request.branch).catch(() => null);
+        if (pushed !== null) session.pushedAtStart = pushed;
+      }
       runner.requests.push(request);
       sessions.set(request.subject.id, session);
       store.put(session, "orchestrator", now());
@@ -826,10 +835,10 @@ test("review roles: a verdict on an earlier revision does not count; that role r
   await w.run();
   await step(w, "1", "succeeded", TRIAGE_OK);
   await step(w, "1", "succeeded", IMPLEMENT_OK);
+  // The style review's start brings in another machine's work: security reads that too.
+  w.runner.catchUp = "7".repeat(40);
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["security"]);
-  // The branch moved before the style review ended (another machine's work it caught up with): security reads it again.
-  w.runner.headSha = "7".repeat(40);
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.equal(stepAt(w.job("1")!), "review");
   assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["style"]);
@@ -910,15 +919,82 @@ test("a review that started on a branch its catch-up moved (another machine's pu
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   await step(w, "1", "succeeded", TRIAGE_OK);
+  // The review's start merges in work pushed elsewhere: the branch is at a new head before the reviewer reads it.
+  const merged = "4".repeat(40);
+  w.runner.catchUp = merged;
   await step(w, "1", "succeeded", IMPLEMENT_OK);
   assert.equal(w.job("1")?.head, HEAD);
-  // The review's start merged in work pushed elsewhere: the branch is at a new head when it ends.
-  const merged = "4".repeat(40);
-  w.runner.headSha = merged;
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.equal(w.job("1")?.head, merged);
   assert.equal(w.job("1")?.reviewedHead, merged);
 });
+
+for (const level of [3, 4] as const) {
+  test(`level ${level}: a commit made while the reviewer works is reviewed before the change goes on (#612)`, async () => {
+    const w = world(config({ level, ...(level === 4 ? MERGES : {}) }), [item("1")]);
+    if (level === 4) w.queue = Object.assign(fakeQueue(), { sha: () => w.runner.headSha ?? HEAD });
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    const later = "7".repeat(40);
+    w.runner.headSha = later;
+    await step(w, "1", "succeeded", REVIEW_OK);
+    assert.equal(w.job("1")?.reviewedHead, HEAD, "the approval is for what the reviewer read");
+    assert.equal(w.job("1")?.queued, undefined);
+    assert.deepEqual(roles(w), ["triage", "implement", "review", "review"]);
+    await step(w, "1", "succeeded", REVIEW_OK);
+    assert.equal(w.job("1")?.reviewedHead, later);
+    assert.equal(w.job("1")?.movedInReview, undefined);
+    if (level === 4) assert.equal(w.job("1")?.queued, later);
+    else assert.deepEqual(roles(w), ["triage", "implement", "review", "review", "implement"]);
+  });
+}
+
+test("review roles: a commit made while one role works has it review again (#612)", async () => {
+  const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
+  w.queue = Object.assign(fakeQueue(), { sha: () => w.runner.headSha ?? HEAD });
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  w.runner.headSha = "7".repeat(40);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.queued, undefined);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.queued, undefined, "both roles read the new revision");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.queued, "7".repeat(40));
+  assert.deepEqual(w.runner.requests.filter((each) => each.role === "review").map((each) => each.reviewer?.name), ["security", "style", "security", "style"]);
+});
+
+for (const [level, byRoles] of [[4, false], [4, true], [3, false]] as const) {
+  test(`level ${level}: a branch that moves during every review${byRoles ? " of the second role" : ""} goes to a person, whose answer has it reviewed again (#612)`, async () => {
+    const w = world(config({ level, ...(level === 4 ? MERGES : {}), ...(byRoles ? { review: { roles: ROLES_463 } } : {}) }), [item("1")]);
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    for (let n = 1; n <= 4; n++) {
+      if (byRoles) await step(w, "1", "succeeded", REVIEW_OK);
+      w.runner.headSha = String(n).repeat(40);
+      await step(w, "1", "succeeded", REVIEW_OK);
+      assert.equal(w.job("1")?.queued, undefined);
+      assert.equal(parkedOf(w.job("1"))?.as, n < 4 ? undefined : "escalated");
+    }
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /during 4 reviews in a row/);
+    const before = roles(w).length;
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "It has stopped."));
+    for (let n = 0; n < 3; n++) {
+      w.clock.ms += 5000;
+      await w.run();
+    }
+    assert.deepEqual(roles(w).slice(before), ["review"]);
+    assert.equal(w.job("1")?.queued, undefined);
+  });
+}
 
 test("a level change is an event, and a change built after the level went below 3 goes to the session-merge check without review", async () => {
   let state: ReturnType<ConfigSource["load"]> = { config: config({ level: 3 }), changed: true };
@@ -4327,6 +4403,60 @@ test("claims across machines: a park whose question is still to be posted is out
   assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, 0, "nothing is posted");
 });
 
+describe("a question asked offline by a machine that had lost the Item (#627)", () => {
+  const at = new Date(T0).toISOString();
+  const by = { who: "scopesoup", machine: "laptop-a", agent: true as const };
+  const asked = { at, by, question: "Metres or feet?", options: [], set: `1@${at}` };
+  const holder = (id: string) => ({ actor: { id: `scopesoup@${id}`, name: `scopesoup on ${id}`, bot: true }, until: new Date(T0 + 60 * 60_000).toISOString() });
+  const on = (claimant: string, own: Partial<Job>) => {
+    const w = world(config(), [item("1")]);
+    w.claimant = `scopesoup@${claimant}`;
+    w.claims = true;
+    saveJobs(w.store, { [refKey(ref("1"))]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement"), ...own } });
+    return w;
+  };
+  const parked: Partial<Job> = { parks: 1, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "Metres or feet?", at, byStep: true } } };
+
+  test("is withdrawn with a line that says why, and the job goes: the machine that holds the Item goes on", async () => {
+    const w = on("laptop-a", parked);
+    w.store.put(item("1", { openQuestions: [{ ...asked, late: true }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1);
+    assert.match(answers[0]!, /scopesoup on laptop-b had 1 and was going on with it before this question reached the other machines/);
+    assert.match(w.reasons("orchestrator.question_withdrawn")[0] ?? "", /^The question asked here on 1 is withdrawn: /);
+  });
+
+  test("is withdrawn as well when it proposes a restructuring, with no decision on that", async () => {
+    const proposal = { id: "abc12345", reason: "Two things in one.", ops: [] };
+    const w = on("laptop-a", { parks: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two things in one.", at }, ask: { is: "restructuring", proposal } } });
+    w.store.put(item("1", { openQuestions: [{ ...asked, question: "Two things in one.", proposal, late: true }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1);
+    assert.doesNotMatch(answers[0]!, /"proposal"/);
+  });
+
+  test("stays when it reached the others in time", async () => {
+    const w = on("laptop-a", parked);
+    w.store.put(item("1", { openQuestions: [asked], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 answer")).length, 0);
+    assert.ok(w.job("1"), "the wait stands");
+  });
+
+  test("does not stop the machine that holds the Item", async () => {
+    for (const late of [true, false]) {
+      const w = on("laptop-b", {});
+      w.store.put(item("1", { openQuestions: [{ ...asked, ...(late ? { late } : {}) }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+      await w.run();
+      assert.equal(w.events("orchestrator.job_dropped").length, late ? 0 : 1, `late: ${late}`);
+    }
+  });
+});
+
 // Another machine's triage settled on the Item (its session line, its blockers, its release) while this machine took it after that
 // machine's claim had run out by this clock: the claim's fetch brings those lines in, so the second triage does not start (#337 step 2,
 // multiplayer seed 611).
@@ -6683,6 +6813,41 @@ test("on GitHub a person's review is a question comment with the label; its answ
   assert.equal(parkedOf(ghJob())?.as, "queued");
   assert.equal((w.queue as ReturnType<typeof fakeQueue>).enqueued.length, 1);
   assert.deepEqual(labelsOn(fake), []);
+});
+
+test("a deleted question whose implementor still holds for a quick answer: the work only here is pushed before the job goes, and a failing push keeps the job (#629)", async () => {
+  const cfg = config();
+  const w = world(cfg, [ghItem("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  const ghJob = () => loadJobs(w.store)[ghKey("1")];
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  w.runner.aheadOfRemote = true;
+  await step(w, "1", "succeeded", { done: false, summary: "Half done.", question: { question: "Metres or feet?", options: ["metres", "feet"], recommendation: "metres" } });
+  assert.equal(keepsOf(ghJob())?.is, "holding");
+  const id = parkedOf(ghJob())?.questions?.[0];
+  assert.ok(id);
+  fake.deleteComment(Number(id));
+  const read = await host.work.getWork(ghRef("1"));
+  w.store.put(read!, "sync", new Date(w.clock.ms).toISOString());
+  // The push fails: the job stays, says that it owes it, and holds no slot any more.
+  w.runner.saveFails = true;
+  await w.run();
+  assert.ok(ghJob()?.unpushed);
+  assert.equal(keepsOf(ghJob()), undefined);
+  assert.deepEqual(w.reasons("orchestrator.job_released"), []);
+  w.runner.saveFails = false;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.ok(w.runner.saved.includes("push scopesoup/1"));
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github: the Item is no longer parked/);
+  assert.equal(w.runner.requests.at(-1)?.role, "triage");
 });
 
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {
@@ -9306,6 +9471,30 @@ test("a step whose work cannot be looked for, as the remote cannot be read, says
   assert.deepEqual(w.runner.requests.map((request) => request.role), ["implement"]);
   assert.equal(w.job("1")?.remoteUnread, undefined);
   assert.equal(w.events("orchestrator.remote_read").length, 1);
+});
+
+test("an owed hand-over whose switch is off says so, not that the remote it could not read before is still away (#542)", async () => {
+  for (const level of [4, 2] as const) {
+    const w = world(config(level === 4 ? { level, ...MERGES } : { level }), [reviewedOnB()]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.main = MAIN_MERGED;
+    const looks = branchAway(w, { has: true });
+    const fetchWork = w.runner.fetchWork!;
+    w.runner.fetchWork = async () => {
+      throw new Error("origin could not be read");
+    };
+    const reason = () => buildBoard({ ...loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), level }, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
+    await w.run();
+    assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/, `level ${level}`);
+    // The remote is back, but nothing looks while the switch is off.
+    w.runner.fetchWork = fetchWork;
+    applyControl(w.store, level === 4 ? "mergeQueue.pause" : "implement.pause", new Date(w.clock.ms).toISOString(), "test");
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.deepEqual(looks, []);
+    assert.match(reason(), level === 4 ? /merge queue, which is paused \(Resume on Merge queue\)/ : /implementors are paused \(Resume on In progress\)/, `level ${level}`);
+  }
 });
 
 test("a step whose log revision the remote does not have does not start until it arrives, or a person moves it to To do (#344)", async () => {

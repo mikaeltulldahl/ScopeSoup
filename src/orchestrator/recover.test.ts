@@ -105,7 +105,7 @@ function start(host: MetaBranchHost): Laptop {
   let count = 0;
   const runner: AgentRunner = {
     async start(request) {
-      running = { ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running", attempt: request.attempt, startedAt: now(), model: `model-of-${request.role}` };
+      running = { ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running", attempt: request.attempt, startedAt: now(), model: `model-of-${request.role}`, ...(request.role === "review" ? { headAtStart: SHA1 } : {}) };
       requests.push(request);
       store.put(running, "orchestrator", now());
       return running;

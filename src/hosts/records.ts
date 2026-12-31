@@ -460,7 +460,7 @@ export function withRecords(work: WorkPort, records: Records, host: string): Wor
       const changed = from ? await records.changedSince(host, from.records) : [];
       // A state not known here any more: everything is listed again.
       const page = await work.listWork(changed === null ? undefined : from?.host);
-      const listed = new Set([...page.items.map((item) => item.ref.id), ...(page.removed ?? []).map((ref) => ref.id)]);
+      const listed = new Set(page.items.map((item) => item.ref.id));
       const extra: WorkItem[] = [];
       for (const id of changed ?? []) {
         if (listed.has(id)) continue;
@@ -468,12 +468,14 @@ export function withRecords(work: WorkPort, records: Records, host: string): Wor
           const item = await work.getWork({ host, kind: "work", id });
           if (item) extra.push(item);
         } catch (error) {
-          // Moved or deleted: the host's own listing says so.
+          // Moved or deleted: the host's own listing says so. One it says so of is read too, as it can be back.
           if (!(error instanceof WorkGone)) throw error;
         }
       }
       const { unchanged, ...rest } = page;
-      return { ...rest, items: [...page.items, ...extra], cursor: JSON.stringify({ host: page.cursor, records: version } satisfies RecordsCursor), ...(unchanged && extra.length === 0 ? { unchanged } : {}) };
+      const back = new Set(extra.map((item) => item.ref.id));
+      const removed = page.removed?.filter((ref) => !back.has(ref.id));
+      return { ...rest, items: [...page.items, ...extra], ...(removed ? { removed } : {}), cursor: JSON.stringify({ host: page.cursor, records: version } satisfies RecordsCursor), ...(unchanged && extra.length === 0 ? { unchanged } : {}) };
     },
   };
 }

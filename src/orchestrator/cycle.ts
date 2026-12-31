@@ -28,7 +28,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, RewritePosted, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { keepsOf, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -323,7 +323,21 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
   const { actions, store } = ctx.deps;
   const holder = store.get<WorkItem>(job.item)?.holder;
   if (!holder?.actor.bot || holder.actor.id === actions.claimant || !holdStands(holder, Date.parse(ctx.at))) return false;
+  if (asksLate(ctx, job)) {
+    // Ended in the log: nobody is asked what no work waits for.
+    const why = `${holder.actor.name} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
+    const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
+    if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
+    // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
+    if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item), { holder: holder.actor.id });
+  }
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
+}
+
+/** Whether the job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`). */
+export function asksLate(ctx: Context, job: Job): boolean {
+  const set = parkedOf(job) ? parkSet(job) : undefined;
+  return set !== undefined && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.late && question.set === set);
 }
 
 const RESTARTED = "a person started it again on a board since its last session";
@@ -391,7 +405,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (askedBy === "any-machine" || own(question.by)));
+  const open = (item.openQuestions ?? []).filter((question) => (!question.proposal || question.late) && question.set === set && (askedBy === "any-machine" || own(question.by)));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, ...naming(asked) });
@@ -410,7 +424,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
  */
 export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
-  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
+  if (claimant && (item.openQuestions ?? []).some((question) => !question.late && question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   return undefined;
 }
 
@@ -684,6 +698,8 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   const texts = parkedOf(job)?.texts ?? [];
   // A person's review is approved or answered with findings by the answer's text (#462).
   const answer = ids.flatMap((id) => (item.answers ?? []).filter((given) => given.to === id).map((given) => given.answer)).join("\n");
+  // The Item starts again and the job goes: what an implementor that held for a quick answer left only here is pushed first (#271).
+  if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return false;
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
@@ -694,6 +710,24 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
     if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
   }
   return true;
+}
+
+/**
+ * A job that holds for a quick answer (#5) has not said that it owes a push, as any other wait has (`park`). Before it is forgotten its
+ * hold ends and its work goes to the remote. False when the job stays: the push failed (it is owed now, and tried again on its own), or a
+ * person changed the job meanwhile.
+ */
+async function savedHeldWork(ctx: Context, job: Job): Promise<boolean> {
+  if (keepsOf(job)?.is !== "holding" || job.unpushed) return true;
+  const local = await hasLocalWork(ctx, job);
+  if (changedSince(ctx, job)) return false;
+  setKeeps(job, undefined);
+  if (local) {
+    job.unpushed = { owed: true };
+    if (await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when its question was deleted`)) return false;
+  }
+  await ctx.act("remove the worktree", refKey(job.item), () => ctx.deps.runner.releaseWorkspace(job.workspace));
+  return !changedSince(ctx, job);
 }
 
 /**
@@ -1543,13 +1577,16 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
   const roles = reviewRoles(ctx.config);
   const name = session.reviewer ?? "";
   // The head this role read (a catch-up may have moved it, #282); an empty branch's check that nothing is left has none.
-  if (job.nothingLeft === undefined || (await emptyBranch(ctx, job)) === null) await writeRevision(ctx, job);
+  const nothing = job.nothingLeft !== undefined && (await emptyBranch(ctx, job)) !== null;
+  if (!nothing) await writeRevision(ctx, job);
   if (changedSince(ctx, job)) return undefined;
   const head = job.head ?? "";
+  // It approves another revision than the branch is at now: that one was not reviewed (#612).
+  const outrun = !nothing && passes(own) && job.head !== session.headAtStart;
   const key = session.reviewerKey ?? "";
-  if (name) {
+  if (name && !(outrun && session.headAtStart === undefined)) {
     await ctx.act("write the reviewer's verdict to the item's log", refKey(job.item), async () => {
-      const sha = job.head ?? (await ctx.deps.runner.head(job.branch));
+      const sha = (outrun ? session.headAtStart : job.head) ?? (await ctx.deps.runner.head(job.branch));
       if (changedSince(ctx, job)) return;
       await logLine(ctx, job.item, "reviewer", { sha, reviewer: name, focus: key, ...reviewFields(own), ...(session.model ? { model: session.model } : {}), ...(job.personAsked ? { criterion: job.personAsked } : {}) }, `The ${name} review of ${sha.slice(0, 7)} ${passes(own) ? "passed" : "asks for changes"}.`);
     });
@@ -1557,6 +1594,10 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
   }
   await keepDrafts(ctx, job, "reviewer", own.drafts);
   if (changedSince(ctx, job)) return undefined;
+  if (outrun) {
+    await reviewAgain(ctx, job, session);
+    return undefined;
+  }
   const { drafts: _kept, ...verdict } = own;
   job.reviewers = [...(job.reviewers ?? []).filter((each) => each.head === head && !(each.role === name && each.key === key)), { role: name, key, head, review: verdict, ...(job.personAsked ? { asked: job.personAsked } : {}) }];
   const said = `The ${name || "one reviewer's"} review ${passes(own) ? "approves" : `asks for changes (${plural(own.findings.length, "finding")})`}`;
@@ -1581,6 +1622,42 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
   return combined;
 }
 
+/**
+ * The head of the pushed branch when commits came to it since the review started that the branch here lacks. Those there before could not be
+ * merged in at its start, and the reviewer was told so (#282). A remote that cannot be read holds nothing back: only
+ * what was reviewed is merged.
+ */
+async function pushedSince(ctx: Context, job: Job, session: Session): Promise<string | null> {
+  try {
+    const { runner } = ctx.deps;
+    const there = (await runner.pushedHead?.(job.branch)) ?? null;
+    if (there === null || there === session.pushedAtStart) return null;
+    return (await runner.contains(job.branch, there, await runner.head(job.branch))) === true ? null : there;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The branch moved while the reviewer worked, so its approval is not for what is on the branch now (#612): the change is reviewed again. A
+ * branch that moves during every review (a reviewer that commits although it is told to change nothing) goes to a person once it was
+ * reviewed again as often as the limit of attempts says.
+ */
+async function reviewAgain(ctx: Context, job: Job, session: Session, pushed?: string): Promise<void> {
+  const from = session.headAtStart;
+  const what = `the reviewer approved ${from ? from.slice(0, 7) : "a revision that is not known"}, and ${job.branch} ${pushed ? `on ${ctx.config.remote} has other commits, up to ${pushed.slice(0, 7)}` : job.head ? `is at ${job.head.slice(0, 7)} now` : "moved"}`;
+  const times = (job.movedInReview ?? 0) + 1;
+  const max = persistenceLimits(ctx.config.settings.persistence.value).maxAttempts;
+  if (times > max) {
+    delete job.movedInReview;
+    // The answer repeats the hand-over, which sends a change with no approval to review (#591), not back to triage.
+    delete job.reviewedHead;
+    return park(ctx, job, { as: "escalated", retry: "hand-over" }, `Commits came to ${job.branch} during ${plural(times, "review")} in a row, and it was reviewed again ${plural(max, "time")}, the limit. Last: ${what}. See who commits there (the reviewer is told to change nothing), and answer here to have it reviewed again.`);
+  }
+  job.movedInReview = times;
+  return next(ctx, job, "review", `A commit came during the review: ${what}. Next: review of the branch as it is now.`);
+}
+
 /** A review's verdict as its log line has it: pass or fail, and its findings marked `[must]` or `[should]`. */
 function reviewFields(answer: ReviewAnswer): { verdict: "pass" | "fail"; findings: string[]; person?: string } {
   // The `must` findings first, so a clipped line (20 here, and a host's own limit) keeps them.
@@ -1593,7 +1670,7 @@ function reviewFields(answer: ReviewAnswer): { verdict: "pass" | "fail"; finding
 async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer, byRoles: boolean): Promise<void> {
   const { runner } = ctx.deps;
   await ctx.act("write the review to the item's log", refKey(job.item), async () => {
-    const sha = job.head ?? (await runner.head(job.branch));
+    const sha = job.reviewedHead ?? (await runner.head(job.branch));
     if (changedSince(ctx, job)) return;
     const fields = reviewFields(answer);
     // The reviewer's word on a person's review criterion (#462) goes with it, so a machine without the store reads it back.
@@ -1942,9 +2019,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     // The head the reviewer saw: one a fresh session's catch-up moved (work another machine pushed, merged in before the review, #282)
     // is a revision of its own, and the one reviewed.
     if (!nothing) await writeRevision(ctx, job);
-    if (job.head !== undefined) job.reviewedHead = job.head;
+    // An approval counts for the revision the reviewer started on: a commit made while it worked, by anyone, was not reviewed (#612).
+    const outrun = !nothing && passes(answer) && job.head !== session.headAtStart;
+    const reviewed = outrun ? session.headAtStart : job.head;
+    if (reviewed !== undefined) job.reviewedHead = reviewed;
     else delete job.reviewedHead;
-    await writeReview(ctx, job, answer, byRoles);
+    if (!outrun || reviewed !== undefined) await writeReview(ctx, job, answer, byRoles);
     if (changedSince(ctx, job)) return;
     await keepDrafts(ctx, job, "reviewer", answer.drafts);
     if (changedSince(ctx, job)) return;
@@ -1957,6 +2037,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (answer.verdict === "approve" && must.length === 0) {
       // A person overturned a decision while it was in review: back to the implementor, not on to the merge.
       if (overturnsBack(ctx, job)) return;
+      if (outrun) return reviewAgain(ctx, job, session);
+      // Commits another machine or a person pushed meanwhile: the next review's start brings them here, and that reviewer reads them.
+      const pushed = nothing ? null : await pushedSince(ctx, job, session);
+      if (changedSince(ctx, job)) return;
+      if (pushed !== null) return reviewAgain(ctx, job, session, pushed);
+      delete job.movedInReview;
       // The `should` findings go back to the implementor once ("fix"), or become one draft and the merge goes on.
       const should = answer.findings.filter((finding) => finding.severity === "should" && finding.text.trim());
       if (should.length > 0 && reviewSettings(ctx.config).shouldFindings === "fix" && job.shouldSent === undefined) {
@@ -1977,6 +2063,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       // Level 3: Scope Soup merges nothing below level 4. The implementor's own session is resumed to merge it.
       return backToImplementor(ctx, job, APPROVED, "The review approves. Next: the implementor merges it as the project's CLAUDE.md says.", { merge: true });
     }
+    delete job.movedInReview;
     const max = persistenceLimits(ctx.config.settings.persistence.value).maxFixRounds;
     if (job.fixRounds >= max) {
       const open = answer.findings.map((finding) => finding.text).join(" / ") || "none listed";
