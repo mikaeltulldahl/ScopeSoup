@@ -115,8 +115,8 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     assert.equal(await fetchMain(git, clone.dir, "main", "origin"), tip);
   });
 
-  // A silent remote and a slow computer at once: a script in place of git makes reading the settings slow, or kills the git that asks
-  // whether the remote answers. The remote must still be taken for silent, so that the next command does not wait for it again.
+  // The remote does not answer, and this machine is overloaded: the script that stands in for git makes `git config --get-regexp` take
+  // longer than the fetch's limit, or kills the `git ls-remote` that asks whether the remote answers. Either way the remote is paused.
   for (const [what, line] of [
     ["reading the settings takes longer than the limit", 'case "$*" in *--get-regexp*) sleep 2;; esac'],
     ["the question to the remote is ended without a word", 'case "$*" in "ls-remote origin HEAD") kill -9 $$;; esac'],

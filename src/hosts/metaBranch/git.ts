@@ -248,12 +248,12 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
     const key = (await local!(["ls-remote", "--get-url", remote])).stdout.toString("utf8").trim() || remote;
     return reach.guard({ key, name: gitCommand(args) === "clone" ? "the remote" : remote }, () => answers(remote, env), () => go(env));
   };
-  // Reads git's settings and the remote's address on this computer, before the remote itself is asked. It has the usual time limit of
-  // a local git, not the caller's: that one is for the remote, and if a slow read here used it up, a silent remote would go unnoticed.
+  // Runs the two reads that come before a command asks the remote: git's config and the remote's address. Their limit is a local git's
+  // (GIT_TIMEOUT_MS), never `options.timeoutMs`: a read that hits its limit throws before `reach.guard`, which then cannot pause the remote.
   const local = reach && gitIn(repoDir, { executable, ...(options.env ? { env: options.env } : {}) });
   // Never with a prompt, which nobody might answer: a remote that wants a password has answered.
   const prober = reach && gitIn(repoDir, { executable, timeoutMs: reach.answerMs });
-  /** Whether the remote answers at all; a refusal is an answer. A git that failed and printed nothing was killed on this computer: no answer. */
+  /** Whether the remote answered; a refusal counts as an answer. A git that failed with an empty stderr was killed on this machine: no answer. */
   const answers = async (remote: string, env: Record<string, string>): Promise<boolean> => {
     try {
       const said = await prober!(["ls-remote", remote, "HEAD"], undefined, { ...env, LC_ALL: "C" });
