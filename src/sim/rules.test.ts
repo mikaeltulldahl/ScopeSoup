@@ -17,6 +17,7 @@ import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
 import { waitsFor, wText } from "./waits.ts";
 import type { Action, Ledger, Restructured } from "./world.ts";
+import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
@@ -822,6 +823,24 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("H4", "a person is waited for and the page offers nothing (#183)", () => {
     const o = obs({ items: [item("A-1", { kind: "person", why: "escalated" }, { served: { item: { ref: { host: "metaBranch", kind: "work", id: "A-1" }, title: "Item", state: "todo" }, lane: "backlog" } })] });
     assert.match(fires("H4", o) ?? "", /offers nothing/);
+  });
+  it("H5", "a free slot, and a claim that does not take: only behind another machine's release that folds after it (#665)", () => {
+    const line = (machine: string, kind: string, seconds: number, more = "") => `{"at":"${new Date(Date.parse(AT) + seconds * 1000).toISOString()}","by":{"who":"scopesoup","machine":"${machine}","agent":true},"kind":"${kind}"${more}}`;
+    const tried = (machine: string, seconds: number) => {
+      const host = workItem("A-1", { log: [{ at: new Date(Date.parse(AT) + seconds * 1000).toISOString(), by: { who: "scopesoup", agent: true, machine: "laptop-b" }, kind: "released", fields: {} }] });
+      return fires("H5", obs({ machine, items: [item("A-1", SLOT, { host })] }), obs({ machine, action: tick, tick: report(), items: [item("A-1", SLOT, { host })] }));
+    };
+    // What the log says of a claim at AT, and the rule with it.
+    const takes = (machine: string, seconds: number) => {
+      const until = `,"until":"${new Date(Date.parse(AT) + 7_200_000).toISOString()}"`;
+      return foldLog(parseLog([line("laptop-b", "claimed", -60, until), line("laptop-b", "released", seconds), line(machine, "claimed", 0, until)].join("\n"))).holder !== undefined;
+    };
+    for (const [machine, seconds, excused] of [["laptop-a", 1, true], ["laptop-a", 0, true], ["laptop-a", -1, false], ["laptop-c", 1, true], ["laptop-c", 0, false]] as const) {
+      const name = `${machine}, a release ${seconds} s after its clock`;
+      assert.equal(takes(machine, seconds), !excused, name);
+      if (excused) assert.equal(tried(machine, seconds), null, name);
+      else assert.match(tried(machine, seconds) ?? "", /did not start it/, name);
+    }
   });
   it("H5", "a free slot and an Item waiting only for one, and the tick starts nothing", () => {
     assert.match(fires("H5", obs({ items: [item("A-1", SLOT)] }), obs({ action: tick, tick: report(), items: [item("A-1", SLOT)] })) ?? "", /did not start it/);

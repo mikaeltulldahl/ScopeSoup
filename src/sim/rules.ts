@@ -1391,11 +1391,13 @@ export const RULES: Rule[] = [
       if (o.tick.budgetHeld) return null;
       // Nobody holds the Item, and the last release its log folds was written on another machine (its Scope Soup or a person
       // there) at a time later than this machine's clock. The product is right: the fold orders by time, so this machine's claim, dated
-      // before that release, folds before it and does not take until its clock passes it (the claim's read-back says so, #243).
+      // before that release, folds before it and does not take until its clock passes it (the claim's read-back says so, #243). In the
+      // same instant the fold orders by machine (`foldOrder`): the claim comes first when this machine's name does (#665).
       const releasedLater = (i: ItemObs): boolean => {
         const host = o.items.find((each) => each.key === i.key)?.host;
         const release = (host?.log ?? []).filter((line) => line.kind === "released").at(-1);
-        return !!o.machine && !host?.holder && !!release && !!release.by.machine && release.by.machine !== o.machine && Date.parse(release.at) > Date.parse(o.at);
+        return !!o.machine && !host?.holder && !!release && !!release.by.machine && release.by.machine !== o.machine
+          && (Date.parse(release.at) > Date.parse(o.at) || (Date.parse(release.at) === Date.parse(o.at) && JSON.stringify(o.machine) < JSON.stringify(release.by.machine)));
       };
       const waiting = prev.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !actedOn(o, i.key) && !overlaps(i) && !releasedLater(i) && !o.started.some((s) => s.item === i.key) && (() => { const now = o.items.find((each) => each.key === i.key)?.w; return now?.kind === "start" && now.cause === "slot"; })());
       return waiting ? `${waiting.id} waited only for a slot, a slot was free, and the tick did not start it (now ${wText(o.items.find((each) => each.key === waiting.key)!.w)})` : null;
