@@ -38,6 +38,7 @@ import { itemFacts } from "../hosts/metaBranch/map.ts";
 import { WriteLater } from "../ports/host.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
+import { isNewStore } from "./recover.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { letGoOwedClaim, readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import { pushAdvice } from "../core/turns.ts";
@@ -124,6 +125,8 @@ interface FakeRunner extends AgentRunner {
   branches?: string[];
   /** Whether there is work only here cannot be read. */
   unpushedUnread?: true;
+  /** A branch of which it can never be read, whatever the remote says. */
+  brokenBranch?: string;
   /** The remote's branch cannot be read (`pushedHead`). */
   remoteUnread?: boolean;
   deleted: string[];
@@ -233,8 +236,9 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     async workBranches() {
       return runner.branches ?? [];
     },
-    async unpushed() {
-      if (runner.unpushedUnread) throw new Error("the remote did not answer");
+    async unpushed(branch) {
+      if (runner.unpushedUnread) throw new RemoteUnread("the remote did not answer");
+      if (runner.brokenBranch === branch) throw new Error("git rev-list failed");
       return runner.aheadOfRemote ?? true;
     },
     async pushedHead() {
@@ -4284,9 +4288,33 @@ test("claims across machines: the store was lost, and another machine took the I
   late.store.put(item("2", { holder: other, log: worked("scopesoup", true) }), "sync", new Date(T0).toISOString());
   await late.run();
   assert.deepEqual(owed(late), [[refKey(ref("2")), "scopesoup/2"]]);
-  // Closed, a person's own (they hold it, or no agent of this machine worked on it), or a branch that no Item here has: left alone.
+  // One branch that can never be read does not keep the others back.
+  const broken = lost({ holder: other }, ["scopesoup/1", "scopesoup/2"]);
+  broken.store.put(item("2", { holder: other, log: worked("scopesoup", true) }), "sync", new Date(T0).toISOString());
+  broken.runner.saveFails = true;
+  broken.runner.brokenBranch = "scopesoup/1";
+  await broken.run();
+  assert.deepEqual(owed(broken), [[refKey(ref("2")), "scopesoup/2"]]);
+  // The first tick is cut off after it read the logs: the next one still looks.
+  const cut = lost({ holder: other });
+  cut.runner.saveFails = true;
+  // An Item of no other machine, whose log that tick reads.
+  cut.store.put(item("3", { backlog: true, log: worked("Ada", false) }), "sync", new Date(T0).toISOString());
+  const { list } = cut.store;
+  cut.store.list = ((kind: Parameters<typeof list>[0]) => {
+    if (kind === "change" && !isNewStore(cut.store)) throw new Error("cut off");
+    return list.call(cut.store, kind);
+  }) as typeof list;
+  await cut.run().catch(() => undefined);
+  cut.store.list = list;
+  assert.deepEqual(owed(cut), []);
+  await cut.run();
+  assert.deepEqual(owed(cut), [[refKey(ref("1")), "scopesoup/1"]]);
+  // Closed, a person's own (they hold it, they had it after the agents, or no agent of this machine worked on it), or a branch that no
+  // Item here has: left alone.
+  const had = [...worked("scopesoup", true), { ...worked("Ada", false)[0]!, at: new Date(T0 - 30_000).toISOString() }, { ...worked("Ada", false)[0]!, at: new Date(T0 - 20_000).toISOString(), kind: "released" }];
   const ada = { actor: { id: "ada", name: "Ada" } };
-  for (const w of [lost({ holder: other, state: "abandoned" }), lost({ holder: ada }), lost({ log: worked("Ada", false), backlog: true }), lost({ holder: other }, ["scopesoup/9"])]) {
+  for (const w of [lost({ holder: other, state: "abandoned" }), lost({ holder: ada }), lost({ log: worked("Ada", false), backlog: true }), lost({ holder: other, log: had }), lost({ holder: other }, ["scopesoup/9"])]) {
     w.runner.saveFails = true;
     await w.run();
     assert.deepEqual(owed(w), []);

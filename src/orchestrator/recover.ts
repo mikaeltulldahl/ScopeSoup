@@ -522,9 +522,14 @@ export function readAgain(store: Store, key: string): void {
 /** Whether no tick read the Items' logs in this store yet: it is new, or the one before it was lost. */
 export const isNewStore = (store: Store): boolean => (store.getValue(SEEN_KEY) ?? null) === null;
 
-/** Whether this machine's Scope Soup wrote in the Item's log: an agent worked on it here. Pure. */
+/**
+ * Whether the Item's log says that agents on this machine worked on it last here: a line of this machine's Scope Soup, and no claim of a
+ * person's after it, whose own commits may be on the branch since. Never for an issue host, where a person's claim leaves no line. Pure.
+ */
 export function workedHere(claimant: string | undefined, item: WorkItem): boolean {
-  return (item.log ?? item.hostRecord?.log ?? []).some((line) => isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
+  const log = item.log ?? [];
+  const last = log.findLastIndex((line) => isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
+  return last >= 0 && !log.slice(last + 1).some((line) => line.kind === "claimed" && !line.by.agent);
 }
 
 /** Whether an Item's log was read for a job already: one whose job was dropped in this tick (`readAgain`) is read by the next, and not started as new before. */

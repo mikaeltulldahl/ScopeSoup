@@ -369,7 +369,7 @@ export interface BoardView {
   /** Set by the server: which project this board belongs to. */
   project?: ProjectView;
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */
-  owedPushes?: { id: string; branch: string; error: string; since: string; advice: string; letGo?: true }[];
+  owedPushes?: { id: string; branch: string; error: string; since: string; advice: string; letGo?: true; heldBy?: string }[];
   /** This machine has not shared its state with the remote for `UNSHARED_NOTICE_MS` (#347): one notice, on this machine's board only. */
   unshared?: { machine: string; since: string; error: string; waiting: number };
 }
