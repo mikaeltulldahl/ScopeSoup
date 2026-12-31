@@ -24,10 +24,10 @@ An author who knows the change cannot judge whether the text about it is clear. 
 3. **Compare the answers with the facts.** The goldfish does not notice when it is wrong, and it misses some words with two meanings, so look for those yourself. The text fails if the explanation is wrong, vaguer than the facts, or only repeats the text, or if "it does not say" concerns something the reader needs.
 4. **Correct the text.**
    - Name the exact thing, the condition and the effect. Use a term of the project only for what it means there, and one term for one thing.
-   - Write full sentences with a subject and a verb. Write out what a shorthand stands for, or leave it out, unless its reader can look it up right there.
+   - Write full sentences with a subject and a verb. A name, a title and the first line of a comment may be a phrase, if it names the exact thing. Write out what a shorthand stands for, or leave it out, unless its reader can look it up right there.
    - Replace informal and figurative phrases with literal ones. "GitHub took the release" becomes "GitHub accepted the release".
    - Delete sentences that add no information: introductions, repetitions, how the work went.
-   - The quoted phrases are suggestions. The goldfish always finds some, also in a good text, and it often replaces a correct term of the project, such as "tick", with a vague one. Do not correct until it says "nothing".
+   - The quoted phrases are suggestions. The goldfish always finds some, also in a good text, and it often replaces a correct term of the project, such as "tick", with a vague one. Stop when only trifles are left.
 5. **Check the corrected text** against the change again, because the goldfish also understands a text that is untrue. Then ask two new subagents, never the same ones. After two failed corrections the change itself may be unclear: tell whoever reviews it.
 
 This checks the wording. It does not show whether the code is right.
