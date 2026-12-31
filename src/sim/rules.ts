@@ -1268,6 +1268,8 @@ export const RULES: Rule[] = [
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
         memo.dropped = prev.items.filter(dropsAtTick).map((i) => i.key);
+        // And one the first tick itself reads in Backlog, moved there on another machine meanwhile: its job as the restart left it.
+        memo.jobs = Object.fromEntries(o.items.filter((i) => i.job).map((i) => [i.key, i.job]));
         // A person's Triage pick runs on a blocked Item too (#156): its wait is never the blocker's, before a restart or after it.
         memo.triagePicked = prev.items.filter((i) => pickedFor(i.job, "triage") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
@@ -1303,6 +1305,8 @@ export const RULES: Rule[] = [
         if (w.kind === "session" && w.settling) return null;
         if (((memo.reposts as string[] | undefined) ?? []).includes(i.key)) return null;
         if (((memo.dropped as string[] | undefined) ?? []).includes(i.key) && i.w.kind === "not-started") return null;
+        const job = ((memo.jobs as Record<string, Job> | undefined) ?? {})[i.key];
+        if (o.machine && job && i.w.kind === "not-started" && dropsAtTick({ ...i, job }) && o.events.some((e) => e.kind === "orchestrator.job_dropped" && e.subject === i.key && (e.data as { backlog?: unknown }).backlog === true)) return null;
         // Questions other Items' agents asked about it wait until no session runs on it and nobody holds it: once that ends they are
         // written, whatever ended it.
         // Or the restarts in a row reached the attempts' limit, and a person is asked (a crash at every start must end).

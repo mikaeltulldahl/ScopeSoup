@@ -465,3 +465,10 @@ it("A3: seed 7012 at level 4, shrunk: another machine holds the Item, so the job
   ], "A3");
   assert.deepEqual(result.failures.filter((f) => f.rule === "A3").map((f) => f.message), []);
 });
+
+it("G1: seed 7109, shrunk: the Item was moved to Backlog on another machine's board while this one was down (#543)", async () => {
+  const result = await playMulti(7109, { machines: 2, items: 3, level: 2, slots: 2, steps: 150, profile: "normal", long: false, personReviews: true }, undefined, [
+    on(0, { kind: "tick" }), on(1, { kind: "lane", item: "A-1", to: "backlog" }), on(0, { kind: "restart" }), on(0, { kind: "tick" }),
+  ], "G1");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "G1").map((f) => f.message), []);
+});

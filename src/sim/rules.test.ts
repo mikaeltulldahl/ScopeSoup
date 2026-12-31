@@ -825,6 +825,25 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     for (const [why, log, events] of lost) assert.match(run(log, events) ?? "", /A-1 had a triage session before the restart and is not-started/, why);
     assert.match(run([mine, ...theirs, again], [dropped], { kind: "queue" }) ?? "", /A-1 was queue before the restart/);
   });
+  it("G1", "a job is dropped at the first tick after a restart, which reads the Item in Backlog: moved there on another machine (#543)", () => {
+    const paused = { triage: "paused", implement: "paused", review: "paused", mergeQueue: "paused" };
+    const running = (over: Partial<Job> = {}) => job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), seenInTodo: true, ...over });
+    const run = (over: { backlog?: true; data?: Record<string, unknown>; job?: Job; machine?: string } = {}) => {
+      const on = over.machine === "" ? {} : { machine: "laptop-a" };
+      const had = [item("A-1", { kind: "session", role: "triage" }, { job: over.job ?? running() })];
+      const events = over.data ? [{ kind: "orchestrator.job_dropped", subject: key("A-1"), data: over.data }] : [];
+      const after = item("A-1", { kind: "not-started" }, { item: workItem("A-1", over.backlog ? { backlog: true } : {}) });
+      return fires("G1", obs({ ...on, items: had }), obs({ ...on, action: { kind: "restart" }, switches: paused, items: had }), obs({ ...on, action: tick, switches: paused, items: [after], events: events as unknown as Observation["events"] }));
+    };
+    const went = { backlog: true };
+    assert.equal(run({ backlog: true, data: went }), null);
+    const lost = /A-1 had a triage session before the restart and is not-started/;
+    assert.match(run({ data: went }) ?? "", lost, "it is not in Backlog");
+    assert.match(run({ backlog: true }) ?? "", lost, "no event says that the job went");
+    assert.match(run({ backlog: true, data: { by: "Ada" } }) ?? "", lost, "it went for another reason");
+    assert.match(run({ backlog: true, data: went, job: running({ pick: { by: "Ada", to: "triage" } }) }) ?? "", lost, "a person picked Triage on it");
+    assert.match(run({ backlog: true, data: went, machine: "" }) ?? "", lost, "there is no other machine");
+  });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
   });
