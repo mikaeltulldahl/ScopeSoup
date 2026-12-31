@@ -425,8 +425,9 @@ export const MULTI_RULES: MultiRule[] = [
         const brought = entries.slice(read[id] ?? 0);
         for (const [at, entry] of brought.entries()) {
           if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
-          // Written offline before the person's input on this machine, and brought by the same push (#589): a machine's lines keep their order.
-          if (brought.slice(at + 1).some((each) => !each.by.agent && each.by.machine === entry.by.machine)) continue;
+          // Written offline before the person's answer or restart on this machine, and brought by the same push (#589): a machine's lines
+          // keep their order.
+          if (brought.slice(at + 1).some((each) => !each.by.agent && each.by.machine === entry.by.machine && (each.kind === "answer" || (each.kind === "edited" && each.data.restart !== undefined)))) continue;
           // GitHub's records name Scope Soup as the writer of what a person did on a board: an edit (all but the blockers a triage found),
           // the links they set or accepted, and their answer, which on the meta branch are the person's lines.
           if (o.host === "github" && (entry.kind === "answered" || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;

@@ -94,6 +94,8 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     const c = (step?: number) => machine("laptop-c", step ? { started: [{ step, request: { role: "triage", subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } }] } : {});
     const run = (log: string[]) => fires(obs([b, c()], [], 1), obs([b, c()], log, 2), obs([b, c(3)], log, 3));
     assert.equal(run([asked, answer]), null, "laptop-c is the first to go on");
+    const edited = JSON.stringify({ at: iso(2), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", changed: ["title"] });
+    assert.match(run([asked, edited]) ?? "", /laptop-b went on/, "an edit of the title is no input");
     assert.match(run([asked, answer, next]) ?? "", /A-1: laptop-b went on after the last person's input on it \(step 2\), and laptop-c started a triage session on it too, at step 3/);
   });
 
