@@ -873,8 +873,10 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
   // hold the Item, or to ask about it, keeps it from being taken here.
   // Work the session merged itself, as its level let it, is on main whoever holds the Item now: the result is taken, so that the merge is
-  // written and the Item closed, not built again (#681).
-  const lapsed = !!item && !over && claimLapsed(ctx, job) && !(session && job.sessionStart?.mayMerge === true && (await mergedItself(ctx, job, session)));
+  // written and the Item closed, not built again (#681). Not one that stopped to ask: its branch may only have been moved up to main.
+  const answer = asImplement(readSessionResult(store, ownSession).output);
+  const mayHaveMerged = job.sessionStart?.mayMerge === true && (!answer || answer.done || !!answer.mergedAs);
+  const lapsed = !!item && !over && claimLapsed(ctx, job) && !(session && mayHaveMerged && (await mergedItself(ctx, job, session)));
   if (jobNow(store, jobs, key) !== job) return "gone";
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";

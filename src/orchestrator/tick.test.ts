@@ -4636,8 +4636,9 @@ test("claims across machines: a job waiting at a step is out of date once anothe
 
 test("claims across machines: a merge the implementor made itself is written and the Item closed, also when another machine holds the Item or asks about it by then (#681)", async () => {
   const b = { who: "scopesoup", machine: "laptop-b", agent: true };
-  for (const other of ["holds", "asks"]) for (const merged of [true, false]) {
-    const label = `${other}, merged ${merged}`;
+  for (const other of ["holds", "asks"]) for (const ended of ["merged", "not merged", "asks"]) {
+    const label = `laptop-b ${other}, the session ${ended}`;
+    const merged = ended === "merged";
     const w = world(config({ level: 2 }), [item("1")]);
     w.claimant = "scopesoup@laptop-a";
     w.claims = true;
@@ -4654,12 +4655,15 @@ test("claims across machines: a merge the implementor made itself is written and
     const theirs = other === "holds" ? { holder } : { needsDecision: true, openQuestions: [{ at, by: b, question: "How big?", options: [], set: `1@${at}` }] };
     w.store.put({ ...stored, log: [...(stored.log ?? []), line], ...theirs }, "sync", at);
     if (other === "holds") w.claim = { won: false, why: "held by scopesoup on laptop-b" };
-    w.runner.end("1", "succeeded", IMPLEMENT_OK);
+    // One that asks may have moved its branch up to main: main holds its head then too.
+    if (ended === "asks") w.runner.main = MAIN_MERGED;
+    w.runner.end("1", "succeeded", ended === "asks" ? BLOCKED : IMPLEMENT_OK);
     await w.run();
     assert.equal(w.events("orchestrator.merged").length, merged ? 1 : 0, label);
     assert.equal(w.events("orchestrator.job_dropped").length, merged ? 0 : 1, label);
     assert.deepEqual(w.closes, merged ? [`1 ${HEAD} -`] : [], label);
     assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 merged")).length, merged ? 1 : 0, label);
+    assert.deepEqual(w.lines.filter((each) => each.startsWith("1 question")), [], label);
   }
 });
 
