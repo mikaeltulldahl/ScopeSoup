@@ -4411,6 +4411,46 @@ test("an escalation answered in the log by its set while its work could not be p
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: Fixed the credential: go on\. \(read from the item's log\)/);
 });
 
+// The log's count of the other machine's lines was kept with the job, so those read while the job was here were never read for a new one.
+test("claims across machines: a job let go because another board accepted its rewrite is rebuilt from the log, where another machine asked at implement: its answer leads to implement, not a second triage (#686)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-b";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const time = (minutes: number): string => new Date(T0 + minutes * 60_000).toISOString();
+  const read = (log: LogRecord[], openQuestions: WorkItem["openQuestions"] = []) => w.store.put(item("1", { log, openQuestions, needsDecision: openQuestions.length > 0 }), "sync", new Date(w.clock.ms).toISOString());
+  const here = { who: "scopesoup", machine: "laptop-b", agent: true as const };
+  const other = { who: "scopesoup", machine: "laptop-a", agent: true as const };
+  const ada = { who: "Ada", agent: false as const };
+  // This machine's job waits on triage's rewrite.
+  const rewrite = "Triage proposes a new description (round 1).";
+  const log: LogRecord[] = [
+    { at: time(0), by: here, kind: "question", fields: { question: rewrite, parked: "needs-decision", set: `1@${time(0)}`, rewrite: 1 } },
+    { at: time(0), by: here, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true, size: "small", paths: [] } },
+  ];
+  read(log, [{ at: time(0), by: here, question: rewrite, options: [], set: `1@${time(0)}` }]);
+  await w.run();
+  assert.equal(parkedOf(w.job("1"))?.reason, rewrite);
+  // Read in one sync: a person accepted it on laptop-a's board, and laptop-a's implementor stopped and asked.
+  const stopped = "The implementer stopped: metres or feet?";
+  log.push(
+    { at: time(1), by: ada, kind: "answer", fields: { answer: "Accepted.", to: time(0), toBy: here, toQuestion: rewrite, toSet: `1@${time(0)}` } },
+    { at: time(2), by: other, kind: "question", fields: { question: stopped, parked: "escalated", step: "implement", set: `2@${time(2)}` } },
+    { at: time(2), by: other, kind: "session", fields: { role: "implement", outcome: "succeeded", sessionId: "a1", summary: "Could not finish." } },
+  );
+  w.clock.ms += 3 * 60_000;
+  read(log, [{ at: time(2), by: other, question: stopped, options: [], set: `2@${time(2)}` }]);
+  await w.run();
+  assert.equal(w.events("orchestrator.job_released").length, 1);
+  // Then a person answers laptop-a's question on this board.
+  w.clock.ms += 60_000;
+  read([...log, { at: time(4), by: ada, kind: "answer", fields: { answer: "Metres.", to: time(2), toBy: other, toQuestion: stopped, toSet: `2@${time(2)}` } }]);
+  await w.run();
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(roles(w), ["implement"]);
+});
+
 test("held for a split: a person's medium read from the log, set on another board, lets the park go here, also a job rebuilt without a verdict (#369)", async () => {
   for (const [verdict, reason] of [[true, TOO_LARGE], [undefined, TOO_LARGE], [true, SET_LARGE]] as const) {
     const w = world(config(), [item("1")]);
@@ -9513,6 +9553,32 @@ test("a push owed whose claim a person's start over let go: the claim goes, and 
   assert.ok(w.runner.saved.includes("push scopesoup/1"));
 });
 
+test("a job let go because its question was answered on GitHub goes on where another machine's lines in the record say, not at a second triage (#686)", async () => {
+  const w = world(config(), [ghItem("1")]);
+  w.claimant = "scopesoup@laptop-b";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(T0).toISOString();
+  const by = { who: "scopesoup", machine: "laptop-a", agent: true as const };
+  const hostRecord = (log: LogRecord[]) => ({ log, rewriteRounds: 0, rewriteQuestions: [] });
+  const asked: LogRecord = { at, by, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "a1", ready: true, size: "small", paths: [] } };
+  w.store.put(ghItem("1", { updatedAt: at, needsDecision: true, openQuestions: [{ id: "11", at, by, question: "Which unit?", options: [] }], hostRecord: hostRecord([asked]) }), "sync", at);
+  await w.run();
+  assert.deepEqual(parkedOf(loadJobs(w.store)[ghKey("1")])?.questions, ["11"]);
+  // Read in one sync: the answer, and laptop-a's triage with it, which let the Item go with implement next.
+  w.clock.ms += 5 * 60_000;
+  const later = new Date(w.clock.ms).toISOString();
+  w.store.put(ghItem("1", {
+    updatedAt: later, answers: [{ subject: ghRef("1"), to: "11", question: "Which unit?", askedAt: at, answer: "Metres.", by: "Ada", at: later }],
+    hostRecord: hostRecord([asked, { ...asked, at: later, fields: { ...asked.fields, sessionId: "a2", next: "implement" } }]),
+  }), "sync", later);
+  await w.run();
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Answered on github: Which unit\? Answered: Metres\./);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(roles(w), ["implement"]);
+});
+
 // --- two boards on one GitHub: a rewrite's questions answered, or the rewrite decided, on one are followed on the other (#432) ---
 
 const UNITS = [
@@ -9696,6 +9762,41 @@ describe("a rewrite's questions answered on one machine (#432)", () => {
       }
     });
   }
+
+  for (const asksAgain of [false, true]) {
+    test(`other answers, and A went on${asksAgain ? " past a second rewrite" : ""} and is off, its claim run out: B goes on at implement, not at a second triage (#686)`, async () => {
+      const boards = await twoBoards();
+      try {
+        boards.claims();
+        const { a, b } = boards;
+        const { questions } = rewritePosted(loadJobs(a.w.store)[ghKey("1")])!;
+        const response = await boards.post("/api/answers", { ref: ghKey("1"), answers: questions.map((to, index) => ({ to, answer: ["Imperial", "Up", "Mean sea level"][index]! })) });
+        assert.equal(response.status, 200, await response.clone().text());
+        const goOn = async (): Promise<void> => {
+          for (let round = 0; round < 2; round++) {
+            boards.advance(60_000);
+            await boards.tickA();
+          }
+        };
+        await goOn();
+        if (asksAgain) {
+          a.w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], rewrite: "Show the tide table in feet." });
+          await boards.tickA();
+          assert.equal((await decideRewrite(boards, [])).status, 200);
+          await goOn();
+        }
+        a.w.runner.end("1", "succeeded", TRIAGE_OK);
+        await boards.tickA();
+        boards.advance(3 * 60 * 60_000);
+        await boards.tickB();
+        boards.advance(1000);
+        await boards.tickB();
+        assert.deepEqual(roles(b), ["implement"]);
+      } finally {
+        await boards.stop();
+      }
+    });
+  }
 });
 
 describe("a rewrite decided on one machine, with a stop in its answers (#432)", () => {
@@ -9809,6 +9910,30 @@ describe("a rewrite with no questions, decided on one machine (#432)", () => {
       await boards.tickB();
       assert.equal(parkedKind(boards.b.store), undefined);
       assert.deepEqual(roles(boards.b), []);
+    } finally {
+      await boards.stop();
+    }
+  });
+
+  test("A went on and is off, its claim run out: B lets go after the wait and goes on at implement, not at a second triage (#686)", async () => {
+    const boards = await twoBoards("empty");
+    try {
+      boards.claims();
+      assert.equal((await decideRewrite(boards, [])).status, 200);
+      boards.advance(60_000);
+      await boards.tickA();
+      boards.advance(1000);
+      await boards.tickA();
+      // A read the accepted text again: implement is next.
+      boards.a.w.runner.end("1", "succeeded", TRIAGE_OK);
+      await boards.tickA();
+      // B was off, and A's claim has run out.
+      boards.advance(3 * 60 * 60_000);
+      await boards.tickB();
+      assert.match(boards.b.reasons("orchestrator.job_released").at(-1) ?? "", /Scope Soup went on with 1 since: nothing is left for this job/);
+      boards.advance(1000);
+      await boards.tickB();
+      assert.deepEqual(roles(boards.b), ["implement"]);
     } finally {
       await boards.stop();
     }
