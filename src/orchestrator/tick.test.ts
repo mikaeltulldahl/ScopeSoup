@@ -9797,6 +9797,23 @@ describe("a rewrite's questions answered on one machine (#432)", () => {
       }
     });
   }
+
+  test("a session line of a machine whose clock is ahead, dated after the rewrite: B's job stays while the rewrite waits (#686)", async () => {
+    const boards = await twoBoards();
+    try {
+      const { a, b } = boards;
+      const parked = parkedOf(loadJobs(b.store)[ghKey("1")])!;
+      const ahead = new Date(Date.parse(parked.at) + 2 * 60_000).toISOString();
+      const line: LogRecord = { at: ahead, by: { who: "scopesoup", machine: "laptop-c", agent: true }, kind: "session", fields: { role: "implement", outcome: "succeeded", sessionId: "c1", summary: "Could not finish." } };
+      const read = b.store.get<WorkItem>(ghRef("1"))!;
+      b.store.put({ ...read, hostRecord: { ...read.hostRecord!, log: [line, ...read.hostRecord!.log] } }, "sync", new Date(b.clock.ms).toISOString());
+      await b.run();
+      assert.deepEqual([parkedKind(b.store), roles(b), roles(a.w)], ["needs-decision", [], ["triage"]]);
+      assert.deepEqual(b.reasons("orchestrator.job_released"), []);
+    } finally {
+      await boards.stop();
+    }
+  });
 });
 
 describe("a rewrite decided on one machine, with a stop in its answers (#432)", () => {
