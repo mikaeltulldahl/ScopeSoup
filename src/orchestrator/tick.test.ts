@@ -39,6 +39,7 @@ import { itemFacts } from "../hosts/metaBranch/map.ts";
 import { WriteLater } from "../ports/host.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
+import { isNewStore } from "./recover.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { letGoOwedClaim, readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import { pushAdvice } from "../core/turns.ts";
@@ -49,6 +50,7 @@ import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
 import { sessionResultKey } from "./runner.ts";
 import { readOwedLabels } from "./owedLabels.ts";
+import { workLines } from "./recover.ts";
 import { tick, WRAP_UP } from "./tick.ts";
 import { overturnIntoWork, overturnsFor, takesOverturn } from "./overturns.ts";
 import { syncHost } from "../sync/syncHost.ts";
@@ -121,8 +123,12 @@ interface FakeRunner extends AgentRunner {
   attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
+  /** The Item branches on this machine. */
+  branches?: string[];
   /** Whether there is work only here cannot be read. */
   unpushedUnread?: true;
+  /** A branch of which it can never be read, whatever the remote says. */
+  brokenBranch?: string;
   /** The remote's branch cannot be read (`pushedHead`). */
   remoteUnread?: boolean;
   deleted: string[];
@@ -229,8 +235,12 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       runner.saved.push(`push ${branch}`);
       runner.aheadOfRemote = false;
     },
-    async unpushed() {
-      if (runner.unpushedUnread) throw new Error("the remote did not answer");
+    async workBranches() {
+      return runner.branches ?? [];
+    },
+    async unpushed(branch) {
+      if (runner.unpushedUnread) throw new RemoteUnread("the remote did not answer");
+      if (runner.brokenBranch === branch) throw new Error("git rev-list failed");
       return runner.aheadOfRemote ?? true;
     },
     async pushedHead() {
@@ -4082,13 +4092,85 @@ describe("a restart and this machine's own session line (#277, #337 step 3)", ()
     const after = (read.log ?? []).filter((line) => line.kind === "session" && line.by.who === "scopesoup").length;
     w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after, via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
     // The merge queue is paused, so the approved change owes its hand-over when the tick looks at it.
+    // The session started before the upgrade: its job kept no count of restarts, and its result is taken as before.
+    const jobs = loadJobs(w.store);
+    delete jobs[refKey(ref("1"))]!.restarts;
+    saveJobs(w.store, jobs);
     w.logFails = { kind: "session", error: fullLog(), tries: 0 };
     w.store.setValue(KEYS.mergeQueue, "paused");
     await step(w, "1", "succeeded", REVIEW_OK);
     assert.equal(parkedOf(w.job("1")), undefined);
     assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
   });
+
+  for (const during of ["triage", "implement", "review"] as const) {
+    test(`put back in To do on another board while its ${during} runs: the result is not taken, work only here is pushed, and it starts again at triage (#651)`, async () => {
+      const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+      w.claims = true;
+      w.claimant = "scopesoup@laptop-a";
+      w.queue = fakeQueue();
+      w.store.addUsageSample(usage(0.1, 0.1));
+      const pushed: string[] = [];
+      w.runner.unpushed = async (branch) => during !== "triage" && !pushed.includes(branch);
+      w.runner.pushBranch = async (branch) => void pushed.push(branch);
+      await w.run();
+      const outcomes = { triage: TRIAGE_OK, implement: IMPLEMENT_OK, review: REVIEW_OK };
+      const order = ["triage", "implement", "review"] as const;
+      for (const role of order.slice(0, order.indexOf(during))) await step(w, "1", "succeeded", outcomes[role]);
+      assert.equal(roles(w).at(-1), during);
+      pushed.length = 0;
+      const read = w.store.get<WorkItem>(ref("1"))!;
+      const after = (read.log ?? []).filter((line) => line.kind === "session" && line.by.who === "scopesoup").length;
+      w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after, via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
+      const before = roles(w).length;
+      await step(w, "1", "succeeded", outcomes[during]);
+      for (let n = 0; n < 3 && roles(w).length === before; n++) {
+        w.clock.ms += 1000;
+        await w.run();
+      }
+      assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board while its session ran/);
+      assert.deepEqual(roles(w).slice(before), ["triage"]);
+      assert.deepEqual(pushed, during === "triage" ? [] : ["scopesoup/1"]);
+      assert.equal(w.job("1")?.restarts, 1);
+    });
+  }
 });
+
+for (const during of ["holds for a quick answer", "wraps up"] as const) {
+  test(`put back in To do on another board while its implementor ${during}: the hold is over, its work is pushed, and it starts again at triage (#651)`, async () => {
+    const w = world(config(), [item("1")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", BLOCKED);
+    const hold = keepsOf(w.job("1"));
+    assert.ok(hold?.is === "holding");
+    if (during === "wraps up") {
+      w.clock.ms = Date.parse(hold.until) + 1000;
+      await w.run();
+      assert.equal(keepsOf(w.job("1"))?.is, "wrapping");
+    }
+    // As a board writes it: the move answers the open question first, then comes the restart.
+    answerInLog(w, "1", "Put back in To do");
+    const read = w.store.get<WorkItem>(ref("1"))!;
+    w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(read.log ?? []), via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
+    const before = roles(w).length;
+    await w.run();
+    if (during === "wraps up") {
+      assert.equal(keepsOf(w.job("1"))?.is, "wrapping", "a session under way is not cut off: it commits its work");
+      w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
+    }
+    for (let n = 0; n < 3 && roles(w).length === before; n++) {
+      w.clock.ms += 1000;
+      await w.run();
+    }
+    assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board while its session waited for an answer/);
+    assert.deepEqual(roles(w).slice(before), ["triage"]);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), "its work is pushed");
+    assert.equal(w.events("orchestrator.hold_ended").length, 0);
+  });
+}
 
 test("claims across machines: a slot freed by a lost claim's stopped session is used in the same tick (#277)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
@@ -4340,6 +4422,87 @@ test("claims across machines: the store was lost with a job whose work is only h
   const none = lost(false);
   await none.run();
   assert.deepEqual([readOwedPushes(none.store), none.calls.filter((call) => call.startsWith("release"))], [[], ["release 1"]]);
+});
+
+test("claims across machines: the store was lost, and another machine took the Item before the first tick: the work found only here is owed (#672)", async () => {
+  const other = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(T0 + 50 * 60_000).toISOString() };
+  const worked = (who: string, agent: boolean) => [{ at: new Date(T0 - 60_000).toISOString(), by: { who, agent, machine: "laptop-a" }, kind: "claimed", fields: {} }];
+  const lost = (over: Parameters<typeof item>[1], branches = ["scopesoup/1"]) => {
+    const w = world(config(), [item("1", { log: worked("scopesoup", true), ...over })]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    w.runner.branches = branches;
+    return w;
+  };
+  const owed = (w: ReturnType<typeof lost>) => readOwedPushes(w.store).map((each) => [each.item, each.branch]);
+  const w = lost({ holder: other });
+  w.runner.saveFails = true;
+  await w.run();
+  assert.deepEqual(owed(w), [[refKey(ref("1")), "scopesoup/1"]]);
+  assert.equal(w.job("1"), undefined, "the other machine goes on with it");
+  // Pushed (merged into the other machine's branch, as `pushBranch` does) once the remote takes it.
+  w.runner.saveFails = false;
+  w.clock.ms += 31 * 60_000;
+  await w.run();
+  assert.deepEqual([w.runner.saved.filter((each) => each.startsWith("push")), owed(w)], [["push scopesoup/1"], []]);
+  // Looked for once: what a job here leaves later is that job's to push.
+  w.runner.aheadOfRemote = true;
+  await w.run();
+  assert.deepEqual(owed(w), []);
+  // The remote cannot be read at first: looked for again until it can.
+  const unread = lost({ holder: other });
+  unread.runner.saveFails = true;
+  unread.runner.unpushedUnread = true;
+  await unread.run();
+  assert.deepEqual(owed(unread), []);
+  delete unread.runner.unpushedUnread;
+  await unread.run();
+  assert.deepEqual(owed(unread).length, 1);
+  // The Item is read into the new store only after its first tick.
+  const late = lost({ holder: other }, ["scopesoup/2"]);
+  late.runner.saveFails = true;
+  await late.run();
+  late.store.put(item("2", { holder: other, log: worked("scopesoup", true) }), "sync", new Date(T0).toISOString());
+  await late.run();
+  assert.deepEqual(owed(late), [[refKey(ref("2")), "scopesoup/2"]]);
+  // One branch that can never be read does not keep the others back.
+  const broken = lost({ holder: other }, ["scopesoup/1", "scopesoup/2"]);
+  broken.store.put(item("2", { holder: other, log: worked("scopesoup", true) }), "sync", new Date(T0).toISOString());
+  broken.runner.saveFails = true;
+  broken.runner.brokenBranch = "scopesoup/1";
+  await broken.run();
+  assert.deepEqual(owed(broken), [[refKey(ref("2")), "scopesoup/2"]]);
+  // The first tick is cut off after it read the logs: the next one still looks.
+  const cut = lost({ holder: other });
+  cut.runner.saveFails = true;
+  // An Item of no other machine, whose log that tick reads.
+  cut.store.put(item("3", { backlog: true, log: worked("Ada", false) }), "sync", new Date(T0).toISOString());
+  const { list } = cut.store;
+  cut.store.list = ((kind: Parameters<typeof list>[0]) => {
+    if (kind === "change" && !isNewStore(cut.store)) throw new Error("cut off");
+    return list.call(cut.store, kind);
+  }) as typeof list;
+  await cut.run().catch(() => undefined);
+  cut.store.list = list;
+  assert.deepEqual(owed(cut), []);
+  await cut.run();
+  assert.deepEqual(owed(cut), [[refKey(ref("1")), "scopesoup/1"]]);
+  // A person's To do since, also once this machine let its claim go and the other machine's triage came after it: the old work stays here.
+  const line = (kind: string, who: string, agent: boolean, machine: string, fields: Record<string, unknown> = {}) => ({ at: new Date(T0 - 30_000).toISOString(), by: { who, agent, machine }, kind, fields });
+  const aside = lost({ holder: other, log: [...worked("scopesoup", true), line("edited", "Ada", false, "laptop-a", { restart: "todo", after: 0 }), line("released", "scopesoup", true, "laptop-a"), line("session", "scopesoup", true, "laptop-b", { role: "triage" })] });
+  aside.runner.saveFails = true;
+  await aside.run();
+  assert.deepEqual([owed(aside), aside.reasons("orchestrator.branch_kept")], [[], ["1 has work on scopesoup/1 found only here, and a person set that work aside since: it is not pushed, and the branch stays here."]]);
+  // Closed, a person's own (they hold it, they had it after the agents, or no agent of this machine worked on it), or a branch that no
+  // Item here has: left alone.
+  const had = [...worked("scopesoup", true), { ...worked("Ada", false)[0]!, at: new Date(T0 - 30_000).toISOString() }, { ...worked("Ada", false)[0]!, at: new Date(T0 - 20_000).toISOString(), kind: "released" }];
+  const ada = { actor: { id: "ada", name: "Ada" } };
+  for (const w of [lost({ holder: other, state: "abandoned" }), lost({ holder: ada }), lost({ log: worked("Ada", false), backlog: true }), lost({ holder: other, log: had }), lost({ holder: other }, ["scopesoup/9"])]) {
+    w.runner.saveFails = true;
+    await w.run();
+    assert.deepEqual(owed(w), []);
+  }
 });
 
 test("claims across machines: a wait for a person's answers holds no claim; the step after the answer claims, and a job another machine won is dropped here without acting (#271)", async () => {
@@ -4608,6 +4771,24 @@ describe("a question asked offline by a machine that had lost the Item (#627)", 
     assert.doesNotMatch(answers[0]!, /"proposal"/);
   });
 
+  test("is withdrawn as well when the machine that went on let the Item go to wait for its own question (#628)", async () => {
+    const theirs = { at, by: { ...by, machine: "laptop-b" }, question: "How big?", options: [], set: `1@${at}b` };
+    const open = [theirs, { ...asked, late: true as const }];
+    const w = on("laptop-a", parked);
+    w.store.put(item("1", { openQuestions: open, needsDecision: true }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1, "laptop-b's question stays");
+    assert.match(answers[0]!, new RegExp(`"toSet":"${asked.set}"`));
+    assert.equal(w.events("orchestrator.question_withdrawn").length, 1);
+    const b = on("laptop-b", { ...parked, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "How big?", at, byStep: true } } });
+    b.store.put(item("1", { openQuestions: open, needsDecision: true }), "sync", at);
+    await b.run();
+    assert.ok(b.job("1"), "laptop-b goes on waiting");
+    assert.equal(b.calls.filter((call) => call.startsWith("appendLog 1 answer")).length, 0);
+  });
+
   test("stays when it reached the others in time", async () => {
     const w = on("laptop-a", parked);
     w.store.put(item("1", { openQuestions: [asked], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
@@ -4708,6 +4889,148 @@ test("claims across machines: a job waiting at a step is out of date once anothe
         assert.equal(w.events("orchestrator.job_dropped").length, 0, label);
       }
     }
+  }
+});
+
+// Found by the multiplayer simulator (M16, seed 41): the implementor's machine was offline past its claim, and another machine's triage found the Item blocked.
+test("claims across machines: a session that ended after its claim ran out asks nobody once another machine took the Item, found it blocked and let it go (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const by of ["laptop-b", "laptop-a"]) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(stepAt(w.job("1")!), "implement", by);
+    w.runner.aheadOfRemote = true;
+    // The claim, written again, reads what was written meanwhile.
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: by, agent: true }, kind: "blocked", fields: { on: ["2"], after: 0 } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], blockedBy: [ref("2")], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    await step(w, "1", "succeeded", BLOCKED);
+    if (by === "laptop-a") {
+      assert.equal(w.events("orchestrator.job_dropped").length, 0, "this machine's own line does not end its job");
+      continue;
+    }
+    // At most a job rebuilt from the log is here, which waits for the blocker.
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.deepEqual(roles(w), ["triage", "implement"]);
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it/);
+    assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question")), []);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), "its work is pushed");
+  }
+});
+
+test("claims across machines: an implementor that merged against its instructions and stopped with a question is told of, also when another machine went on with the Item and a person restarted it meanwhile (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const restarted of [false, true]) {
+    const w = world(config({ level: 3 }), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const again: LogRecord = { at, by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(stored.log ?? []), via: "Put back in To do" } };
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), ...(restarted ? [again] : []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", BLOCKED);
+    await w.run();
+    assert.equal(w.events("orchestrator.job_dropped").length, restarted ? 0 : 1, `restarted ${restarted}`);
+    assert.equal(w.reasons("orchestrator.escalated").filter((why) => why.includes("although its instructions said to commit and stop")).length, restarted ? 1 : 0, `restarted ${restarted}`);
+  }
+});
+
+test("claims across machines: work that finished after its claim ran out is logged, and its merge noticed, also when another machine went on with the Item meanwhile (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const level of [2, 3]) {
+    const w = world(config({ level }), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.deepEqual(roles(w), ["triage", "implement"], `level ${level}`);
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", level === 2 ? { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED } : IMPLEMENT_OK);
+    await w.run();
+    assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"role":"implement"') && line.includes('"outcome":"succeeded"')), `level ${level}`);
+    assert.equal(w.events("orchestrator.merged").length, level === 2 ? 1 : 0, `level ${level}`);
+  }
+});
+
+test("claims across machines: a triage that ended after its claim ran out is dropped when another machine went on meanwhile, not one a person picked (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const picked of [false, true]) {
+    const w = world(config(), [item("1", picked ? { backlog: true } : {})]);
+    w.claimant = mine.id;
+    w.claims = true;
+    if (picked) saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: { by: "Ada", to: "triage" }, head: undefined, at: atStep("triage") }), epoch: 0 } });
+    await w.run();
+    assert.deepEqual(roles(w), ["triage"]);
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "implement", outcome: "failed", sessionId: "b1" } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", ASKS);
+    await w.run();
+    assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, picked ? 1 : 0, `picked ${picked}`);
+  }
+});
+
+test("claims across machines: a merge the implementor made itself is written and the Item closed, also when another machine holds the Item or asks about it by then (#681)", async () => {
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  for (const other of ["holds", "asks", "holds after a person put it back in To do"]) for (const ended of ["merged", "not merged", "asks"]) {
+    const label = `laptop-b ${other}, the session ${ended}`;
+    // A person's To do since the session started comes before its merge (#651).
+    const restarted = other.endsWith("To do");
+    const merged = ended === "merged" && !restarted;
+    const w = world(config({ level: 2 }), [item("1")]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    w.closesItself = true;
+    w.runner.merges = ended === "merged";
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    // Its claim runs out while the implementor works, and laptop-b takes the Item.
+    w.clock.ms += 3 * 60 * 60_000;
+    const at = new Date(w.clock.ms).toISOString();
+    const line: LogRecord = { at, by: b, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+    const holder = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(w.clock.ms + 60 * 60_000).toISOString() };
+    const stored = w.store.get<WorkItem>(ref("1"))!;
+    const again: LogRecord = { at, by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(stored.log ?? []), via: "Put back in To do" } };
+    const theirs = other !== "asks" ? { holder } : { needsDecision: true, openQuestions: [{ at, by: b, question: "How big?", options: [], set: `1@${at}` }] };
+    w.store.put({ ...stored, log: [...(stored.log ?? []), ...(restarted ? [again] : []), line], ...theirs }, "sync", at);
+    if (other !== "asks") w.claim = { won: false, why: "held by scopesoup on laptop-b" };
+    // One that asks may have moved its branch up to main: main holds its head then too.
+    if (ended === "asks") w.runner.main = MAIN_MERGED;
+    w.runner.end("1", "succeeded", ended === "asks" ? BLOCKED : IMPLEMENT_OK);
+    await w.run();
+    assert.equal(w.events("orchestrator.merged").length, merged ? 1 : 0, label);
+    assert.equal(w.events("orchestrator.job_dropped").length, merged ? 0 : 1, label);
+    assert.deepEqual(w.closes, merged ? [`1 ${HEAD} -`] : [], label);
+    assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 merged")).length, merged ? 1 : 0, label);
+    assert.deepEqual(w.lines.filter((each) => each.startsWith("1 question")), [], label);
   }
 });
 
@@ -8639,6 +8962,49 @@ test("an implementor that merged untold, its session over before a person's Tria
   assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*before Ada's pick of Triage reached it/);
   assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
 });
+
+for (const [when, owed] of [["runs", false], ["runs", true], ["runs, with a Triage pick here", true], ["holds for a quick answer", false], ["holds for a quick answer", true]] as const) {
+  test(`an implementor that merged untold, put back in To do on another board while it ${when}, is escalated${owed ? ", also while the log does not take the question" : ""}: the restart does not hide the merge (#651)`, async () => {
+    const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.queue = fakeQueue();
+    w.runner.commitsAhead = async () => 0;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+    if (when !== "holds for a quick answer") w.runner.end("1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
+    else {
+      await step(w, "1", "succeeded", BLOCKED);
+      assert.equal(keepsOf(w.job("1"))?.is, "holding");
+      answerInLog(w, "1", "Put back in To do");
+    }
+    const read = w.store.get<WorkItem>(ref("1"))!;
+    w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(read.log ?? []), via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
+    if (when === "runs, with a Triage pick here") {
+      const jobs = loadJobs(w.store);
+      Object.assign(jobs[refKey(ref("1"))]!, { pick: { by: "Ada", to: "triage" as const, ending: new Date(w.clock.ms).toISOString() } });
+      saveJobs(w.store, jobs);
+    }
+    if (owed) w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    for (let n = 0; n < 6; n++) {
+      if (n === 3) {
+        if (owed) assert.ok(w.logFails!.tries > 0);
+        delete w.logFails;
+        // The claim renewed for the owed line, as the host shows it once it is read back.
+        w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+      }
+      await w.run();
+      w.clock.ms += 1000;
+    }
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.ok(w.lines.some((line) => line.startsWith("1 question") && line.includes("although its instructions said to commit and stop")), "a person is asked in the log");
+    assert.equal(keepsOf(w.job("1")), undefined);
+    assert.match(w.reasons("orchestrator.escalated").join(" "), /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*pick of (To do or Triage on another board|Triage) reached it/);
+    assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
+  });
+}
 
 test("meta branch: a handed-over change a person merged is logged as merged and the Item is closed", async () => {
   const w = await handedOver();

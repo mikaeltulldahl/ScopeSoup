@@ -198,6 +198,32 @@ test("three laptops edit one item.md: both other versions are kept, and a resolu
   assert.deepEqual(after.aside.map((version) => /title: (.*)/.exec(version.text)?.[1]), ["Title from c"]);
 });
 
+test("two people settle one conflict on two laptops: different choices ask again with both texts, whoever kept the one in item.md; the same choice does not (#676)", async () => {
+  const title = (text: string | null | undefined) => /title: (.*)/.exec(text ?? "")?.[1];
+  for (const [first, second] of [["aside", "current"], ["current", "aside"], ["current", "current"], ["aside", "aside"]] as const) {
+    const origin = remote();
+    const [a, b] = [laptop(origin, "laptop-a", "A"), laptop(origin, "laptop-b", "B")];
+    await port(a).createWork({ title: "Shared" });
+    await writer(b).share();
+    await port(a).editWork(work("A-1"), { title: "Title from a" });
+    await port(b).editWork(work("A-1"), { title: "Title from b" });
+    await writer(a).share();
+    // Both read the conflict; b has not fetched a's choice when it settles.
+    const settle = async (at: Laptop, which: "aside" | "current") => {
+      const seen = await writer(at).versions("A-1");
+      return port(at).resolveConflict(work("A-1"), which === "current" ? seen.itemMd! : seen.aside[0]!.text, seen.aside.map((version) => version.blob));
+    };
+    assert.equal((await settle(a, first)).conflict, false);
+    const outcome = await settle(b, second);
+    const after = await writer(b).versions("A-1");
+    const chosen = { current: "Title from a", aside: "Title from b" };
+    const name = `${first}, then ${second}`;
+    assert.equal(outcome.conflict, first !== second, name);
+    assert.equal(title(after.itemMd), chosen[first], name);
+    assert.deepEqual(after.aside.map((version) => title(version.text)), first === second ? [] : [chosen[second]], name);
+  }
+});
+
 test("a round that cannot push counts the commits that wait, and a later one that pushes counts none", async () => {
   const origin = remote();
   const a = laptop(origin, "laptop-a", "W");

@@ -15,6 +15,7 @@
 
 import type { AgentsState, MergeQueueState, SessionRole } from "../model/types.ts";
 import { KEYS } from "./keys.ts";
+import { checkCut } from "./queueCheck.ts";
 import type { Store } from "./store.ts";
 
 export type { AgentsState, MergeQueueState };
@@ -148,6 +149,8 @@ export function pauseAtStartup(store: Store, at: string): void {
   store.tx(() => {
     const before = readControl(store);
     for (const name of SWITCHES) store.setValue(KEY[name], "paused");
+    // A check the last process ran ended with it.
+    checkCut(store);
     store.appendEvent({ kind: "control.startup_paused", actor: "scopesoup", data: { triage: before.triage, implement: before.implement, review: before.review, mergeQueue: before.mergeQueue, reason: "Scope Soup starts paused: press Resume on the lanes (triage, implementors, review, the merge queue) to let it work." } }, at);
   });
 }

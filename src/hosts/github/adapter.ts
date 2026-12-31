@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import type { Actor, Change, Ref, RepoLabel, Run, Runner, WorkItem } from "../../model/types.ts";
 import { refKey } from "../../model/types.ts";
 import type { Capability, ChangePort, CiPort, Cursor, ExternalCheck, Host, HostEvent, HostInfo, Page, QueueCiPort, RepositoryPort, WatchPort, WorkPort, WritePort } from "../../ports/host.ts";
-import { COMMENT_LIMIT, NotPermitted, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
+import { BodyChanged, COMMENT_LIMIT, NotPermitted, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { Records } from "../records.ts";
@@ -15,7 +15,7 @@ import { threadWrites } from "../threadWrites.ts";
 import { pushRights } from "./pushRights.ts";
 import { assumptionBody, batchBody, mergedBody, readMarker, readThread, withConventions } from "./conventions.ts";
 import type { Scope } from "./map.ts";
-import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
+import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, splitBody, TODO_LABEL, workRef } from "./map.ts";
 import { relationshipsReader } from "./relationships.ts";
 import type { RestCheckRun, RestCombinedStatus, RestComment, RestIssue, RestJob, RestLabel, RestPull, RestReview, RestRunner, RestUser, RestWorkflow, RestWorkflowRun } from "./rest.ts";
 import type { SetTimer } from "./watch.ts";
@@ -737,12 +737,13 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
      * `scopesoup:*` and `priority:*` are never touched, and nobody is assigned: an assignee always means a person.
      * `blockedBy` is the open blockers wanted, written as issue dependencies (`setBlockers`).
      */
-    async editWork(subject, patch) {
+    async editWork(subject, patch, options) {
       const other = [...(["labels", "related", "conflictsWith"] as const).filter((field) => patch[field] !== undefined), ...(["related", "conflictsWith", "duplicateOf"] as const).filter((type) => patch.links?.[type]).map((type) => `${type} links`)];
       if (other.length > 0) throw new Error(`Scope Soup does not change the ${other.join(", ")} of a GitHub issue here.`);
       if (patch.duplicateOf === null) throw new Error(`#${subject.id}: GitHub keeps a duplicate only as the way an issue was closed.`);
       if (patch.duplicateOf && patch.state !== "abandoned") throw new Error(`#${subject.id}: a duplicate is closed as abandoned.`);
       const issue = await reread(subject);
+      if (options?.madeFrom && !options.madeFrom(splitBody(issue.body ?? "").description)) throw new BodyChanged(`The description of #${subject.id} changed on GitHub meanwhile.`);
       const labels = labelNames(issue.labels);
       const fields: Record<string, unknown> = {};
       const add: string[] = [];

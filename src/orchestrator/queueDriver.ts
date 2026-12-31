@@ -36,6 +36,7 @@ import type { ExternalCheck, QueueCiPort } from "../ports/host.ts";
 import { NotScopeSoups, WriteLater } from "../ports/host.ts";
 import { thrownData } from "./context.ts";
 import { inertText } from "./hostText.ts";
+import { checkCut, checkEnded, checkStarted } from "../store/queueCheck.ts";
 import type { Store } from "../store/store.ts";
 import type { CheckRun, RunCheck } from "./checkRunner.ts";
 import { commandFolder, workspacePath } from "./paths.ts";
@@ -485,7 +486,14 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
   async function checkAndTell(repo: string, effect: Extract<QueueEffect, { kind: "start-run" | "rerun-files" }>, sink: QueueSink, unitEnv: Record<string, string> | undefined): Promise<QueueInput | "stop"> {
     // A rerun runs only the failed files when the project says how; otherwise the whole check runs again.
     const only = effect.kind === "rerun-files" ? rerunFiles(repo, effect.files) : undefined;
-    const result = await check(repo, effect.sha, only, (kind, reason, data) => sink.note(kind, reason, data), unitEnv);
+    checkStarted(store, String(effect.batch));
+    let result: Awaited<ReturnType<typeof check>> | undefined;
+    try {
+      result = await check(repo, effect.sha, only, (kind, reason, data) => sink.note(kind, reason, data), unitEnv);
+    } finally {
+      if (result === null) checkCut(store);
+      else checkEnded(store);
+    }
     if (result === null) return "stop";
     if ("error" in result) {
       sink.note("orchestrator.queue_problem", `The check could not be run on ${effect.sha.slice(0, 7)}: ${result.detail ?? result.error}`, { sha: effect.sha });
@@ -651,6 +659,8 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     const short = effect.sha.slice(0, 7);
     const where = `batch ${effect.batch}, first ${effect.prefix} of its chain (${short})`;
     if (deps.stopped()) return "stop";
+    // GitHub checks this batch now, also one whose check on this machine was cut off before the setting changed.
+    checkEnded(store);
     if (!ci) {
       const reason = `${noCi()}, so ${where} cannot be checked.`;
       sink.note("orchestrator.queue_problem", reason, { batch: effect.batch });
