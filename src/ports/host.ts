@@ -20,8 +20,8 @@ export interface Page<T> {
   /** True when nothing changed since the cursor (a free conditional request). */
   unchanged?: boolean;
   /**
-   * Call it once the page and its cursor are kept. Until then the host gives again what this page brought, as a poll can fail after it: a
-   * conditional request alone would call it unchanged.
+   * Call this after the page and its cursor are stored, never before. Until it is called, the next poll returns the same changes again, so
+   * a poll that fails halfway loses none. (The host would not repeat them by itself: asked again, it says that nothing changed.)
    */
   taken?(): void;
 }

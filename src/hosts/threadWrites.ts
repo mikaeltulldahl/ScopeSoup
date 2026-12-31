@@ -32,9 +32,9 @@ export interface ThreadHost {
   name: string;
   nameOf(subject: Ref): string;
   read(subject: Ref): Promise<ThreadRead>;
-  /** An answer's comment to answer is not there: the next poll is to read the issue again. */
+  /** An answer was refused because the comment it answers is gone: the next polls read this issue, so that the board stops showing the comment. */
   missed(subject: Ref): void;
-  /** The description as it is now: the hash of what the host keeps, and its text as an Item's `body` has it. */
+  /** The issue's description as it is now: `text` as an Item's `body` has it, and `sha`, the hash by which a rewrite comment says what it was made from. */
   description(subject: Ref): Promise<{ sha: string; text: string }>;
   /** Throws `TooLarge` for a comment over the host's limit; `what` begins its message. */
   checkSize(subject: Ref, what: string, body: string): void;

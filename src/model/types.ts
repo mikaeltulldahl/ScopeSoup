@@ -63,9 +63,9 @@ export interface WorkItem {
   children?: number;
   /** A claim or an assignee. */
   holder?: { actor: Actor; until?: string };
-  /** A machine's live claim that is not the holder, as the host shows an assignee or a closed issue (GitHub, Jira): only that machine lets it go. */
+  /** A machine has taken this Item (its claim), but the host shows something else: a person as the assignee, or a closed issue. Kept so that that machine still sees its claim and can end it; the others must leave the claim alone. GitHub and Jira only. */
   claimBehind?: { actor: Actor; until: string };
-  /** The state is `doing` only for a machine's claim: the host itself has it as todo, and so it is again once the claim goes. Store-only. */
+  /** The state is `doing` only because a machine has claimed the Item; on the host itself it is still to do. When the claim goes, the state goes back to `todo`. In the store only. */
   doingByClaim?: true;
   /** How the item is proved done, when the project uses verification. */
   verification?: string;
@@ -184,7 +184,7 @@ export interface HostRewrite {
   questions: OpenQuestion[];
   /** The label changes the rewrite's marker proposes. */
   labels?: LabelChange;
-  /** It proposes nothing and has no question on the host (not posted yet, or deleted): it waits for no person (#637). */
+  /** The rewrite changes nothing, and none of its questions is on the host: they are not posted yet, or were deleted. So there is nothing to ask a person, and the Item does not wait for one (#637). */
   unasked?: true;
 }
 

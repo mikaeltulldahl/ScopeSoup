@@ -441,16 +441,16 @@ function personsTurn({ item }: Situation, change: Change, ctx: TurnContext): Dra
 }
 
 /**
- * Whether the Item's change is Scope Soup's own open pull request and no job here goes on with it (a person started the Item again, or
- * the store was lost): no reviewer comes then (#655). Not on the meta branch, where a change is its Item's own; nor one handed back, or
- * that a hold or an approval speaks for.
+ * Whether the Item has an open pull request of Scope Soup's that nothing works on: this machine has no job for it, as a person restarted
+ * the Item or the machine lost its store. No reviewer comes then (#655). Not so when a person or another machine holds the Item, or the
+ * change is approved or was handed back; nor on the meta branch, where the change and the Item are one.
  */
 function ownWithNoJob({ item, change, approved }: Situation, ctx: TurnContext): boolean {
   if (!change || change.state !== "open" || !change.branch?.startsWith(ITEM_BRANCH_PREFIX) || change.ref.id === item.ref.id || (change.labels ?? []).includes(HANDBACK_LABEL)) return false;
   return !approved && !item.holder && !item.handedBack && !ctx.index.jobByWork.has(refKey(item.ref));
 }
 
-/** Such an Item that a person started again: its triage is next. */
+/** The same, where it was a person who restarted the Item: its triage is next. */
 const startedAgain = (situation: Situation, ctx: TurnContext): boolean => ownWithNoJob(situation, ctx) && !situation.item.backlog && restartedSince(situation.item) !== undefined;
 
 function noJobTurn(situation: Situation, change: Change, w: Extract<Wait, { kind: "start" }>, ctx: TurnContext): Draft | undefined {

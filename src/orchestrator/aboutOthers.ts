@@ -26,7 +26,7 @@ export interface WaitingAbout {
   /** Each question names who asked. */
   questions: Decision[];
   rewrite?: string;
-  /** `descriptionHash` of the other Item as the triage that gave the rewrite read it. */
+  /** The description that the triage read when it proposed `rewrite`, as a hash (`descriptionHash`). If the Item's is another now, a person changed it. */
   read?: string;
   at: string;
 }
@@ -180,8 +180,9 @@ export function reportedDuplicates(store: Store, subject: Ref, links: readonly {
 }
 
 /**
- * True, and said, when `other`'s description was changed since another Item's triage read it (`read`, a hash; none for one kept by an older
- * version): that triage's rewrite of the description is not used, as Accept would write over what a person wrote.
+ * Whether `other`'s description was changed after another Item's triage read it and proposed a new one. That proposal must not be used
+ * then, as Accept would overwrite the change; the drop is logged here. `read` is the hash of what the triage read. An older version kept
+ * none: then the proposal stands.
  */
 function changedSince(ctx: Context, other: WorkItem, askedBy: string, from: string, read: string | undefined): boolean {
   if (read === undefined || read === descriptionHash(other)) return false;
@@ -190,13 +191,13 @@ function changedSince(ctx: Context, other: WorkItem, askedBy: string, from: stri
   return true;
 }
 
-/** `questions` with a note under the first that a rewrite came with them and was dropped, so the person who answers knows of it. */
+/** `questions`, with a note in the first one that a proposed description came with them and was dropped, so that the person who answers knows. */
 function notingDrop(questions: readonly Decision[], askedBy: string): Decision[] {
   const note = `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} also gave a rewrite of the description. It was dropped, as the description was changed meanwhile.`;
   return questions.map((question, index) => (index === 0 ? { ...question, context: question.context ? `${question.context}\n\n${note}` : note } : question));
 }
 
-/** The entries for `item` without the rewrites made from a text that was changed since; their questions stay, and say so. Call it in a transaction. */
+/** `entries` without the proposed descriptions that are out of date (`changedSince`). Their questions stay, with a note. Call it in a transaction: it logs each drop. */
 export function currentRewrites(ctx: Context, item: WorkItem, entries: readonly WaitingAbout[]): WaitingAbout[] {
   return entries.map((entry) => {
     if (entry.rewrite === undefined || !changedSince(ctx, item, entry.askedBy, entry.from, entry.read)) return entry;

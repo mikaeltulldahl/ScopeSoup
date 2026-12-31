@@ -54,7 +54,7 @@ export interface MoveInput {
    * this machine lets the Item go (the push stays owed, and goes into the branch when it can).
    */
   owesPush?: true;
-  /** An open pull request that is not Scope Soup's covers the Item (its number and author): agents start it only once that is closed (#655). */
+  /** A person's open pull request for this Item, in words ("pull request 12 by Ada"). Agents start the Item only once that is closed (#655). */
   heldByChange?: string;
   /** Everything the job asked is answered, as the board shows it. */
   answered?: true;

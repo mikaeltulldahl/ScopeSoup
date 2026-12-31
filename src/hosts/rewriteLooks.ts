@@ -1,21 +1,22 @@
-// Which issues a poll of GitHub or Jira reads again for a triage rewrite whose comment was deleted: no list says that a comment is gone.
+// GitHub and Jira do not say when a comment is deleted: only reading the issue again shows it. Each poll does that for a few of the
+// issues that wait for a person's answer to a description that triage proposed (a rewrite). This keeps whose turn it is.
 
-/** How many waiting rewrites one poll looks at, in turn: the same few however many wait, as each look is at least one request (#543). */
+/** How many of those issues one poll reads, so that a poll costs the same however many wait (#543). */
 export const REWRITES_A_POLL = 2;
 
-/** How many polls look at an issue after `soon`: the first can read a copy of the host's data that is behind and still has the comment. */
+/** How many polls in a row read an issue after `soon`. One is not enough: the host can answer with data some seconds old, in which the deleted comment is still there. */
 const SOON_POLLS = 3;
 
 export interface RewriteLooks {
-  /** Whether a rewrite with no open question waits on the open issue. */
-  waits(id: string, waiting: boolean): void;
-  /** Whether the issue is one of `waits`. */
-  waiting(id: string): boolean;
-  /** A read found a comment gone that the board may still show (a person's answer to it was refused, say): the next polls look, whoever's turn it is. */
+  /** Says whether the issue has a rewrite that waits for a person, and no open question. (An issue with an open question is read at every poll anyway.) */
+  setWaiting(id: string, waiting: boolean): void;
+  /** What `setWaiting` last said. */
+  isWaiting(id: string): boolean;
+  /** The next polls read this issue, out of turn: a comment was found gone there, and the board may still show it. */
   soon(id: string): void;
-  /** The issues to look at in this poll. The same ones again until `looked`. */
+  /** The issues for this poll to read. The answer stays the same until `looked`, so a poll that fails loses nobody's turn. */
   next(): string[];
-  /** The issue was read: its next turn comes after the others'. */
+  /** The issue was read: it goes to the end of the row. */
   looked(id: string): void;
 }
 
@@ -25,11 +26,11 @@ export function rewriteLooks(): RewriteLooks {
   /** The issues of `soon`, with the looks left. */
   const asked = new Map<string, number>();
   return {
-    waits(id, waits) {
+    setWaiting(id, waits) {
       if (waits) waiting.add(id);
       else waiting.delete(id);
     },
-    waiting: (id) => waiting.has(id),
+    isWaiting: (id) => waiting.has(id),
     soon: (id) => void asked.set(id, SOON_POLLS),
     next: () => [...new Set([...asked.keys(), ...[...waiting].slice(0, REWRITES_A_POLL)])],
     looked(id) {

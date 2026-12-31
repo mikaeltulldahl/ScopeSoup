@@ -634,7 +634,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     const open = (filled.openQuestions?.length ?? 0) > 0;
     if (open) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
-    looks.waits(item.ref.id, !open && filled.hostState === "open" && filled.hostRecord?.rewrite !== undefined);
+    looks.setWaiting(item.ref.id, !open && filled.hostState === "open" && filled.hostRecord?.rewrite !== undefined);
     // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
     // change; after a refusal only while a question or a rewrite waits there (a rewrite with no open question is decided by an answer
     // comment too), so a lasting one does not keep every issue it met.
@@ -654,8 +654,9 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     (a?.size ?? 0) === b.size && [...b].every(([id, comment]) => a?.get(id)?.body === comment.body);
 
   /**
-   * The parkedIssues issues, and those whose turn it is (`rewriteLooks.ts`), whose comments changed since the last look, with what `kept` holds updated. An issue whose comments
-   * cannot be listed any more (moved: 301, deleted: 410, or 404) goes into `gone`, and is parked no more.
+   * Reads again the comments of the issues with an open question (`parkedIssues`), and of those whose turn it is (`rewriteLooks.ts`). It
+   * updates `kept` and adds the issues whose comments changed to `changed`. An issue whose comments cannot be listed any more (moved: 301,
+   * deleted: 410, or 404) goes into `gone`, and is parked no more.
    */
   async function relistParked(changed: Set<string>, gone: Set<string>): Promise<void> {
     for (const id of new Set([...parkedIssues, ...looks.next()])) {
@@ -666,7 +667,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       } catch (error) {
         if (!(error instanceof GitHubError && [301, 404, 410].includes(error.status))) throw error;
         parkedIssues.delete(id);
-        looks.waits(id, false);
+        looks.setWaiting(id, false);
         looks.looked(id);
         kept.delete(id);
         gone.add(id);
@@ -686,7 +687,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
    * then, so a poll after one that failed does not see it again by itself.
    */
   const owed = { changed: new Set<string>(), gone: new Set<string>() };
-  /** Issues where a read outside the polls found a comment gone: the next poll owes them. Not in `owed` yet, as a poll under way clears that. */
+  /** Issues where a read outside the polls found a comment gone: the next poll must return them. Apart from `owed`, which a poll that runs right now would clear. */
   const lostElsewhere = new Set<string>();
 
   return {

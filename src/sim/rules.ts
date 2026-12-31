@@ -40,8 +40,8 @@ const isClosed = (i: ItemObs): boolean => i.item.state === "done" || i.item.stat
 /** The Items a triage proposes a link to in a question's text. */
 const linksAsked = (text: string): string[] => [...text.matchAll(/Triage proposes a link: \S+ [a-z ]+ (\S+) "/g)].map((match) => match[1]!);
 /**
- * The next tick drops the Item's job once its session is over: a person's To do pick, or the Item was seen in To do and a person moved it
- * to Backlog elsewhere (on another machine's board, #243; the label on GitHub, #543), and no Triage pick is on it.
+ * Whether the next tick drops the Item's job once its session has ended, because a person moved the Item back: to To do, or to Backlog on
+ * another machine's board (#243) or on GitHub (#543). A Triage pick on the Item keeps the job.
  */
 const dropsAtTick = (i: ItemObs): boolean => pickedFor(i.job, "todo") !== undefined || (i.item.backlog === true && i.job?.seenInTodo === true && pickedFor(i.job, "triage") === undefined);
 

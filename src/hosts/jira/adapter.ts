@@ -356,7 +356,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
   /** The issue is not there any more. */
   const forget = (id: string, movedTo?: string): void => {
     parked.delete(id);
-    looks.waits(id, false);
+    looks.setWaiting(id, false);
     looks.looked(id);
     gone.set(id, movedTo);
   };
@@ -365,7 +365,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     const filled = applyJiraThread(item, read, recordIn(view, item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
     if ((filled.openQuestions?.length ?? 0) > 0) parked.add(item.ref.id);
     else parked.delete(item.ref.id);
-    looks.waits(item.ref.id, !parked.has(item.ref.id) && filled.state !== "done" && filled.state !== "abandoned" && filled.hostRecord?.rewrite !== undefined);
+    looks.setWaiting(item.ref.id, !parked.has(item.ref.id) && filled.state !== "done" && filled.state !== "abandoned" && filled.hostRecord?.rewrite !== undefined);
     gone.delete(item.ref.id);
     return filled;
   };
@@ -407,10 +407,10 @@ export function createJiraHost(config: JiraConfig): JiraHost {
       async getWork(ref) {
         const item = await plainWork.getWork(ref);
         if (!item) return null;
-        const waited = parked.has(ref.id) || looks.waiting(ref.id);
+        const waited = parked.has(ref.id) || looks.isWaiting(ref.id);
         const filled = fill(item, await read(ref), await recordsHere());
         // What waited is gone, and this read may not be stored: the polls bring it.
-        if (waited && !parked.has(ref.id) && !looks.waiting(ref.id)) looks.soon(ref.id);
+        if (waited && !parked.has(ref.id) && !looks.isWaiting(ref.id)) looks.soon(ref.id);
         return filled;
       },
     }

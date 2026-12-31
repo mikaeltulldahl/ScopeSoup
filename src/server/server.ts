@@ -1458,8 +1458,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * Whether the tick followed a restart that was just written, before the move could drop the job itself: the Item's job from `before` is
-   * gone, or a new one stands there. The move is made then.
+   * Whether a restart has taken effect already: between writing it and dropping the job here, the tick read it, and dropped the job
+   * (`before`) or put a new one in its place. The person's move has succeeded then.
    */
   function restartFollowed(ref: string, before: Job | undefined): boolean {
     const work = workByKey(ref);

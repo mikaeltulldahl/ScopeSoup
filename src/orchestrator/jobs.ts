@@ -357,8 +357,8 @@ export interface RewritePosted {
   /** The host's time of the last question comment. */
   askedAt?: string;
   /**
-   * This machine's time when the comment was surely on the host: after its post, or when the job was rebuilt from it. A read until
-   * `READ_BEHIND_MS` later can be older than the comment, so one without it does not say that a person deleted it.
+   * When this machine was first sure that the comment is on the host: just after posting it, or when the job was rebuilt from it. For
+   * `READ_BEHIND_MS` after that, a read without the comment can be old data, and does not mean that a person deleted it.
    */
   since?: string;
   /** Each question has its answer from a reply on the host, all the recommendations: the rewrite waits for Accept on the board. */
@@ -450,8 +450,9 @@ export interface Job {
    */
   epoch?: number;
   /**
-   * On an issue host: how many restarts by a person the Item's record had when this job took the Item on, or started its last session.
-   * Only a later one makes the job out of date: a session's own line is read back at the next sync only, and may not be written at all.
+   * GitHub and Jira only: how many times a person had restarted the Item (To do, Triage, Start over) when this job began or last started a
+   * session. More of them in the Item's record now means a new restart, and this job is out of date. The order of the lines there cannot
+   * tell: this machine's own session line is read back only at the next sync, or may never have been written.
    */
   restarts?: number;
   /**
@@ -484,9 +485,10 @@ export interface Job {
    */
   sentBack?: string;
   /**
-   * The texts as the running triage found them: its Item's, kept for `triaged` when its answer is taken, and of every other open Item of the
-   * host `itemTextHash` by id, so an edit it proposes of one is only ever written over a text it can have read (`descriptions` with `descriptionHash`, for a rewrite of one); and its Item's open
-   * blockers then, so a blocker linked while it ran (which it did not read) is no input it had (#486).
+   * What the running triage was given, to compare with once it answers. `text`: its own Item, kept as `triaged` then. `others`: each other
+   * open Item of the host, by id, as `itemTextHash`, so that an edit it proposes never overwrites a text it did not read. `descriptions`:
+   * the same for a rewrite, of the description alone (`descriptionHash`). `blockers`: the open blockers of its Item, so that one linked
+   * meanwhile does not count as known to it (#486).
    */
   triaging?: { text: TriagedText; others: Record<string, string>; descriptions?: Record<string, string>; blockers?: string[] };
   /** What the newest triage saw, so a waiting Item whose triage is out of date gets one again (`staleTriage`). */
