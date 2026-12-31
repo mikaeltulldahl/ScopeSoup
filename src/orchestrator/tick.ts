@@ -239,8 +239,9 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     if (!claim || holds || live.has(key)) continue;
     // The store was lost with a job whose work is only here, and the Item's log starts it as new: owed as any other push, so the claim
     // stays and the board shows it, and no other machine starts the Item without that work. When a person's To do, Triage or Start over is
-    // the log's last word, no claim is kept for it (`letGoOwedClaim`).
-    if (!job && item.state !== "done" && item.state !== "abandoned" && !readOwedPushes(store).some((each) => each.item === key)) {
+    // the log's last word, no claim is kept for it (`letGoOwedClaim`). Not for a claim behind a person who has the Item: the commits may be
+    // that person's own, not to be published for them, so the claim goes back and the commits stay here.
+    if (!job && claim === item.holder && item.state !== "done" && item.state !== "abandoned" && !readOwedPushes(store).some((each) => each.item === key)) {
       const branch = workBranch(item.ref);
       let local: boolean;
       try {
