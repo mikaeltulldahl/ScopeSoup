@@ -56,7 +56,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, jobFromHost, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -768,6 +768,17 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     const settle = ctx.deps.actions.settleQuestions;
     if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
     return true;
+  }
+  // Rebuilt here before the machine that asks had posted all of the rewrite's questions: the card shows them now, else Accept passes over them.
+  const now = ctx.deps.store.get<WorkItem>(job.item) ?? item;
+  const missing = (now.hostRecord?.rewrite?.questions.length ?? 0) - posted.questions.length;
+  const again = missing > 0 ? jobFromHost(now) : null;
+  const waits = rewritePosted(again);
+  if (again && waits?.id === posted.id) {
+    parkJob(job, parkedOf(again)!, askOf(again));
+    notePosted(job, { ...waits, ...(posted.since ? { since: posted.since } : {}) });
+    ctx.commit("orchestrator.rewrite_questions_read", `The triage's rewrite (round ${rewrite.round}) has ${missing} more question${missing > 1 ? "s" : ""} on ${job.item.host} than when it was read here.`, key, { rewrite: posted.id });
+    return false;
   }
   if (posted.questions.length === 0 || posted.answered) return false;
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));

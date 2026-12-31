@@ -29,7 +29,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { awaitText, WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
+import { awaitText, WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog, parkedRewrite, rewriteRefusal } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
@@ -6805,6 +6805,38 @@ test("work of the Item that is only here is pushed before its job goes for a rew
     assert.ok(w.runner.saved.includes("push scopesoup/1"), deleted);
     assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github/, deleted);
     assert.deepEqual(roles(w), ["triage", "triage"], deleted);
+  }
+});
+
+test("a card rebuilt from a rewrite comment before its questions were posted shows them once they are there; one that proposes nothing is no card, and triage runs again (#637)", async () => {
+  for (const text of ["Show the tides in metres.", "Show the tides."]) {
+    const { w, host, deps, sync } = await questionWorld(true);
+    // Another machine posted the rewrite and was cut off before the question. No job is here.
+    saveJobs(w.store, {});
+    const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+    deps.actions.rewriteThere = real.rewriteThere;
+    const posted = await real.postRewrite!(ghRef("1"), { round: 1, text, original: "Show the tides." });
+    const again = async () => {
+      w.clock.ms += 60_000;
+      await sync();
+      await tick(deps);
+      return loadJobs(w.store)[ghKey("1")];
+    };
+    const early = await again();
+    if (text === "Show the tides.") {
+      assert.equal(parkedOf(early), undefined, "nothing waits for a person");
+      assert.deepEqual(roles(w), ["triage", "triage"], "the machine that asks did not come back");
+      continue;
+    }
+    assert.deepEqual(parkedRewrite(early)?.questions, []);
+    const asked = await real.askQuestions!(ghRef("1"), [{ ...QUESTION, parked: "needs-decision", step: "triage", rewrite: posted!.id }]);
+    const job = await again();
+    assert.deepEqual(parkedRewrite(job)?.questions.map((each) => each.question), [QUESTION.question]);
+    assert.deepEqual(rewritePosted(job)?.questions, asked!.ids);
+    assert.equal(rewriteRefusal(job, parkedOf(job)!.at, []), "answers", "a page from before is refused");
+    assert.equal(w.reasons("orchestrator.rewrite_questions_read").length, 1);
+    await again();
+    assert.equal(w.reasons("orchestrator.rewrite_questions_read").length, 1);
   }
 });
 

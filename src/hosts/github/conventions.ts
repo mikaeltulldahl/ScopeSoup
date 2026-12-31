@@ -496,11 +496,21 @@ export function answersBody(entries: readonly { to: number | null; n?: number; g
 }
 
 /**
+ * The rewrite is the description it was made from: it came with questions, and none is there (the machine that posts them was cut off).
+ * Nothing waits for a person then: else the Item shows an empty rewrite, and never starts again when that machine stays away (#637).
+ */
+function proposesNothing(rewrite: ThreadRewrite, body: string, bodyKnown: (sha: string) => boolean): boolean {
+  const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
+  return rewrite.questions.length === 0 && !rewrite.labels && bodyKnown(rewrite.bodySha) && squash(rewrite.text) === squash(body);
+}
+
+/**
  * Sets the item's questions, answers, decisions and `needsDecision` (`waitsForAnswer`) from its thread with the answers its record keeps
  * (`keepAnswered`), and what Scope Soup's record of it says (`applyRecord`); `open` says whether the host shows it as open. `bodyKnown` says whether the issue's body has the sha256 a rewrite names.
  */
 export function applyThread(item: WorkItem, read: Thread, record: ItemRecord, open: boolean, now: number, bodyKnown: (sha: string) => boolean = () => false): WorkItem {
-  const thread = keepAnswered(item.ref, read, record.answered);
+  const kept = keepAnswered(item.ref, read, record.answered);
+  const thread = kept.waiting && proposesNothing(kept.waiting, item.body ?? "", bodyKnown) ? { ...kept, waiting: null } : kept;
   // The question whether to delete a closed Item's branch (#342) asks only while the Item is closed, and only for its latest close: it
   // asks nothing on the issue opened again, nor after a later close (the issue keeps the comment, and the label, until it is answered).
   const closed = item.state === "done" || item.state === "abandoned";
