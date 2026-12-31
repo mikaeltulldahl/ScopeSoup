@@ -168,6 +168,10 @@ async function main(): Promise<void> {
     store.close();
     throw new Error(`${storePath} is version ${store.format.version} and this Scope Soup knows versions 0 to ${STORE_VERSION}: ${NEWER_STORE}. Nothing was changed.`);
   }
+  // The version this project ran before this one, also when this one was started a few times already (a first start may fail).
+  const ranBefore = store.eventsOfKinds(["scopesoup.started"], 200)
+    .map((event) => (event.data as { version?: unknown } | undefined)?.version)
+    .find((was): was is string => typeof was === "string" && was !== version) ?? null;
   store.appendEvent({ kind: "scopesoup.started", actor: "scopesoup", data: { pid: process.pid, version } }, iso());
   // The other projects on this machine count this one's running sessions only while its file is fresh: written every minute, whatever
   // the tick is waiting for (#384).
@@ -461,7 +465,7 @@ async function main(): Promise<void> {
   let restartAfterStop: (() => void) | null = null;
   const updateOff = env.SCOPESOUP_UPDATE_CHECK === "off";
   const upgrader: Upgrader = createUpgrader({
-    root, version, home, checkout, now: () => new Date(),
+    root, version, home, checkout, ranBefore, now: () => new Date(),
     releases: updateOff ? null : { fetch, repo: env.SCOPESOUP_UPDATE_REPO || DEFAULT_REPO, token: env.SCOPESOUP_UPDATE_TOKEN || undefined, ...(env.SCOPESOUP_UPDATE_API ? { api: env.SCOPESOUP_UPDATE_API } : {}) },
     checkOff: "The update check is off (SCOPESOUP_UPDATE_CHECK=off).",
     busy: () => {

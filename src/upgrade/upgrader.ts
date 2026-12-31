@@ -13,7 +13,7 @@
 
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { cleanUp, markStarted, previousFolder, readPointer, readState, switchPointer } from "./home.ts";
+import { cleanUp, markStarted, noteHandSwitch, previousFolder, readPointer, readState, switchPointer } from "./home.ts";
 import type { Release, ReleasesDeps } from "./releases.ts";
 import { downloadAsset, latestRelease } from "./releases.ts";
 import { unpackRelease } from "./unpack.ts";
@@ -64,6 +64,8 @@ export interface UpgraderDeps {
   version: string;
   home: string | null;
   checkout: boolean;
+  /** The last other version this project started, or null. */
+  ranBefore: string | null;
   now: () => Date;
   /** Where releases are read from; null when the update check is off (`checkOff` says why). */
   releases: ReleasesDeps | null;
@@ -399,7 +401,11 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     restore,
     dismissNote,
     start() {
-      if (deps.home && !deps.checkout) markStarted(deps.home, folder, iso());
+      if (deps.home && !deps.checkout) {
+        const from = noteHandSwitch(deps.home, folder, deps.ranBefore, iso());
+        if (from) deps.record("scopesoup.upgraded", { from, to: folder, byHand: true });
+        markStarted(deps.home, folder, iso());
+      }
       look();
     },
     stop() {

@@ -55,7 +55,7 @@ function rig(work: string, options: { digest?: "right" | "wrong" | "none"; check
   const was: Resume = { triage: false, implement: false, review: false, mergeQueue: false };
   const resumed: Resume[] = [];
   const deps: UpgraderDeps = {
-    root, version: "0.1.0", home, checkout: false, now: () => clock.now,
+    root, version: "0.1.0", home, checkout: false, ranBefore: null, now: () => clock.now,
     releases: { fetch, repo: "owner/scopesoup", api: API },
     busy: () => busy.why,
     pause: () => {
@@ -339,6 +339,21 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     assert.equal(readPointer(r.home), "scopesoup-0.2.0");
     assert.equal(upgrader.view().task?.state, "done");
     assert.match(upgrader.view().task?.text ?? "", /scopesoup start/);
+  }));
+
+  test("the first start after an upgrade by hand keeps the version before, and Go back returns to it", withWork(async (work) => {
+    const r = rig(work);
+    const root = fakeReleaseFolder(r.home, "0.2.0");
+    writePointer(r.home, "scopesoup-0.2.0");
+    const next = createUpgrader({ ...r.deps, root, version: "0.2.0", ranBefore: "0.1.0", releases: null });
+    next.start();
+    assert.ok(existsSync(join(r.home, "scopesoup-0.1.0", "package.json")));
+    assert.equal(next.view().back?.version, "0.1.0");
+    assert.deepEqual(r.events.map((e) => [e.kind, e.data.from, e.data.to]), [["scopesoup.upgraded", "scopesoup-0.1.0", "scopesoup-0.2.0"]]);
+    next.goBack();
+    await next.settled();
+    assert.equal(readPointer(r.home), "scopesoup-0.1.0");
+    assert.equal(r.restarts.length, 1);
   }));
 
   test("Cancel stops the wait; the pointer stays", withWork(async (work) => {
