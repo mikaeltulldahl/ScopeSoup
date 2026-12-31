@@ -94,6 +94,32 @@ it("seed 11 (long settings): a job rebuilt from the log waits on the park its op
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("A3"));
 });
 
+// A machine's work was only there, its store was lost, and another machine took the Item before its first tick: the work stayed there, and
+// nothing said so (#672). The random runs of several machines lose no store, so the steps are kept.
+it("a store lost after another machine took the Item: the work found only here is owed (#672)", async () => {
+  const steps: MultiAction[] = [
+    {"m":1,"kind":"act","a":{"kind":"tick"}},
+    {"m":1,"kind":"act","a":{"kind":"end","item":"A-1","v":740436}},
+    {"m":1,"kind":"act","a":{"kind":"tick"}},
+    {"m":1,"kind":"act","a":{"kind":"end","item":"A-2","v":286165}},
+    {"m":1,"kind":"act","a":{"kind":"tick"}},
+    {"m":1,"kind":"act","a":{"kind":"answer","item":"A-2","v":312723}},
+    {"m":1,"kind":"act","a":{"kind":"tick"}},
+    {"m":1,"kind":"act","a":{"kind":"clock","ms":1000}},
+    {"m":0,"kind":"act","a":{"kind":"lose-store"}},
+    {"m":1,"kind":"act","a":{"kind":"tick"}},
+    {"m":1,"kind":"act","a":{"kind":"end","item":"A-2","v":729637}},
+    {"m":1,"kind":"act","a":{"kind":"clock","ms":10800000}},
+    {"m":1,"kind":"act","a":{"kind":"lose-store"}},
+    {"m":0,"kind":"act","a":{"kind":"fair"}},
+    {"m":0,"kind":"act","a":{"kind":"tick"}},
+    {"m":1,"kind":"act","a":{"kind":"sync"}},
+    {"m":1,"kind":"act","a":{"kind":"tick"}},
+  ];
+  const result = await playMulti(34, { ...multiOptionsFor(34, false, 150) }, undefined, steps, "H6");
+  assert.deepEqual(result.failures.map((failure) => failure.message), [], result.reports.get("H6"));
+});
+
 // An escalation parked while log writes failed never had its question read back; a person answered it by its set while its push
 // failed, so the answer waited. Once pushed, the claim was kept for the answer (`answeredInLog`) but `followLog` knew only one-question
 // and not-ready parks, so the job never went on and the person was asked again and again (#337 step 1). H6, M9 and B7 failed on 664.
