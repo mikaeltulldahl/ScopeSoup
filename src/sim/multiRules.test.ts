@@ -472,3 +472,11 @@ it("G1: seed 7109, shrunk: the Item was moved to Backlog on another machine's bo
   ], "G1");
   assert.deepEqual(result.failures.filter((f) => f.rule === "G1").map((f) => f.message), []);
 });
+
+it("F3: seed 7050, shrunk: the claim a tick renews reads that the Item was closed on another machine, and the next tick ends its job (#543)", async () => {
+  const result = await playMulti(7050, { machines: 2, items: 4, level: 4, slots: 1, steps: 150, profile: "rough", long: false }, undefined, [
+    on(0, { kind: "tick" }), on(1, { kind: "tick" }), on(0, { kind: "close", item: "A-2", state: "done" }), on(1, { kind: "clock", ms: 10800000 }),
+    on(1, { kind: "tick" }), on(1, { kind: "tick" }),
+  ], "F3");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "F3").map((f) => f.message), []);
+});

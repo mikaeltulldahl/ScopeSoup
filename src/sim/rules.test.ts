@@ -728,6 +728,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("F2", obs({ events: [event("metaBranch:change:A-2", "sync", "change.created")], requests: [claim] })), null);
     assert.match(fires("F2", obs({ events: [event("metaBranch:work:C-1", "sync", "work.updated")], requests: [claim] })) ?? "", /no event naming the person/);
   });
+  it("F3", "with several machines the tick before may have read that another closed the Item: this one ends its job (#543)", () => {
+    const at = (state: "todo" | "done", over: Partial<Observation> = {}) => obs({ machine: "laptop-b", action: tick, items: [item("A-1", state === "done" ? NOTHING : { kind: "session", role: "triage" }, {
+      item: workItem("A-1", { state }), live: over.events ? [] : [{ id: "s1", role: "triage" as const }], ...(over.events ? {} : { job: job("A-1") }) })], ...over });
+    const ends = ["orchestrator.stopped", "orchestrator.job_closed"].map((kind) => ({ kind, subject: key("A-1"), data: { reason: "A-1 is done." } }));
+    const closes = (events: unknown[] = ends) => at("done", { events: events as Observation["events"] });
+    const [open, read] = [at("todo"), at("done")];
+    assert.equal(fires("F3", open, read, closes()), null);
+    const loud = (...steps: Observation[]): string => fires("F3", ...steps) ?? "";
+    assert.match(loud(open, read, read, closes()), /wrote orchestrator.stopped about A-1/, "read two ticks before");
+    assert.match(loud(open, open, closes()), /wrote orchestrator.stopped about A-1/, "the tick before did not read it");
+    assert.match(loud(open, read, closes([...ends, { ...ends[1]! }])), /wrote orchestrator.job_closed about A-1/, "it had one job");
+    assert.match(loud(open, read, closes([...ends, { ...ends[0]!, kind: "orchestrator.step" }])), /wrote orchestrator.step about A-1/, "something else about it");
+    const alone = (o: Observation): Observation => { const { machine: _, ...rest } = o; return rest; };
+    assert.match(loud(...[open, read, closes()].map(alone)), /wrote orchestrator.stopped about A-1/, "one machine closes its own Items");
+  });
   it("F3", "a tick right after a tick writes an event", () => {
     assert.match(fires("F3", obs({ action: tick }), obs({ action: tick, events: [event(undefined, "orchestrator", "orchestrator.step")] })) ?? "", /orchestrator.step/);
     // A standing line with new words is news (the tick before started sessions); the same words again are not.

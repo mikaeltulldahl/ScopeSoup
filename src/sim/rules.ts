@@ -149,6 +149,37 @@ function lapsedTo(i: ItemObs, machine: string | undefined): boolean {
   return !!mine && !!theirs && Date.parse(theirs.at) >= Date.parse(mine.fields.until as string);
 }
 
+/**
+ * What this tick wrote and changed but for ending the job of an Item the step before read closed: a tick may read that itself, as it
+ * renews its claim (closed on another machine, or on GitHub), and the next one ends the job.
+ */
+function withoutEnds(o: Observation, memo: Record<string, unknown>): Observation {
+  // Open in the store before the last step and closed after it: what ends that Item's session and job now answers that read.
+  const shut = (memo.shut ??= []) as Record<string, boolean>[];
+  const read = new Set(o.items.filter((i) => shut.length === 2 && shut[0]![i.key] === false && shut[1]![i.key] === true).map((i) => i.key));
+  shut.push(Object.fromEntries(o.items.map((i) => [i.key, isClosed(i)])));
+  if (shut.length > 2) shut.shift();
+  // Its job is closed and its claim released once, and as many sessions are stopped as it had.
+  const ran = (memo.ran ?? {}) as Record<string, number>;
+  memo.ran = Object.fromEntries(o.items.map((i) => [i.key, i.live.length]));
+  const count: Record<string, number> = {};
+  const ending = new Set(o.events.filter((e) => {
+    const key = e.subject ?? "";
+    const most = !read.has(key) ? 0 : e.kind === "orchestrator.stopped" ? ran[key] ?? 0 : ["orchestrator.job_closed", "orchestrator.claim_released"].includes(e.kind) ? 1 : 0;
+    return (count[`${e.kind} ${key}`] = (count[`${e.kind} ${key}`] ?? 0) + 1) <= most;
+  }));
+  // Each session it stops frees a slot, in which the same tick may start another.
+  const freed = [...ending].filter((e) => e.kind === "orchestrator.stopped").length;
+  const fills = new Set(o.started.slice(0, freed).map((s) => s.item));
+  // Of an Item that starts so, the one start: its session, and what says it.
+  const starts = new Set([...fills].flatMap((key) => ["session.created", "orchestrator.started"].map((kind) => `${kind} ${key}`)));
+  const follows = (e: Observation["events"][number]): boolean => {
+    const its = e.kind === "session.created" ? (e.data as { subject?: ItemObs["item"]["ref"] } | undefined)?.subject : undefined;
+    return ending.has(e) || starts.delete(`${e.kind} ${its ? refKey(its) : (e.subject ?? "")}`);
+  };
+  return { ...o, events: o.events.filter((e) => !follows(e)), items: o.items.filter((i) => !(fills.has(i.key) && i.live.length > 0) && ![...ending].some((e) => e.subject === i.key)) };
+}
+
 /** When this machine's newest claim on the Item runs out, by the Item's log (undefined: it has none). */
 const claimEnds = (i: ItemObs, machine: string | undefined): number | undefined => {
   const mine = logLines(i).filter((line) => line.kind === "claimed" && line.by.agent && line.by.machine === (machine ?? "laptop-a") && typeof line.fields.until === "string").at(-1);
@@ -1194,6 +1225,7 @@ export const RULES: Rule[] = [
     id: "F3",
     why: "A quiet tick is quiet: a tick run again at once with no input writes no event and changes no job.",
     check(o, prev, memo) {
+      const rest = o.machine || o.github ? withoutEnds(o, memo) : o;
       // The remote's refused swaps at this machine's last two observations, kept also when `prev` is withheld (another machine acted in
       // between): how many swaps the tick before had refused (other machines' pushes got in first; the count is the remote's).
       const refused = (memo.refused ??= []) as number[];
@@ -1245,9 +1277,9 @@ export const RULES: Rule[] = [
       // So does a line the outbox owed already then (#337 step 3): the tick before tried it and lost the race without a word (the outbox
       // says nothing of a line that still fails), and this one writes it or reads it back. A line owed anew is still news.
       const owedLine = (e: { kind: string; subject?: string }): boolean => raced && (e.kind === "orchestrator.line_written" || e.kind === "orchestrator.line_read_back") && !!e.subject && (prev.owing ?? []).includes(e.subject);
-      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !owedLine(e) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
+      const loud = rest.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !owedLine(e) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;
-      const changed = o.items.find((i) => !readAtClaim.has(i.key) && !readBySwap.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
+      const changed = rest.items.find((i) => !readAtClaim.has(i.key) && !readBySwap.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
       return changed ? `a tick right after a tick changed ${changed.id}'s job` : null;
     },
   },

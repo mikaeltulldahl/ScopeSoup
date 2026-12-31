@@ -146,37 +146,14 @@ const READINGS: Record<string, Reading> = {
     as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
   },
   F3: {
-    why: "a tick in which a request to GitHub failed, was refused or read from before a write, or the records' remote could not take a claim, could not do what it meant to, as a tick with the host down (which the rule excuses): the next one does; and an issue a tick itself reads closed, as it renews its claim, is closed here at the next tick",
+    why: "a tick in which a request to GitHub failed, was refused or read from before a write, or the records' remote could not take a claim, could not do what it meant to, as a tick with the host down (which the rule excuses): the next one does",
     as: (o, memo) => {
       const seen = (memo.troubles ??= []) as number[];
       seen.push(o.github?.troubles ?? 0);
       if (seen.length > 3) seen.shift();
       const before = (seen.length === 3 && seen[1]! > seen[0]!) || memo.recordsDown === true;
       memo.recordsDown = o.github?.recordsDown;
-      // Open in the store before the last step and closed after it: what ends that Item's session and job now answers that read.
-      const shut = (memo.shut ??= []) as Record<string, boolean>[];
-      const read = new Set(o.items.filter((i) => shut.length === 2 && shut[0]![i.key] === false && shut[1]![i.key] === true).map((i) => i.key));
-      shut.push(Object.fromEntries(o.items.map((i) => [i.key, closed(i)])));
-      if (shut.length > 2) shut.shift();
-      // Its job is closed and its claim released once, and as many sessions are stopped as it had.
-      const ran = (memo.ran ?? {}) as Record<string, number>;
-      memo.ran = Object.fromEntries(o.items.map((i) => [i.key, i.live.length]));
-      const count: Record<string, number> = {};
-      const ending = new Set(o.events.filter((e) => {
-        const key = e.subject ?? "";
-        const most = !read.has(key) ? 0 : e.kind === "orchestrator.stopped" ? ran[key] ?? 0 : ["orchestrator.job_closed", "orchestrator.claim_released"].includes(e.kind) ? 1 : 0;
-        return (count[`${e.kind} ${key}`] = (count[`${e.kind} ${key}`] ?? 0) + 1) <= most;
-      }));
-      // Each session it stops frees a slot, in which the same tick may start another.
-      const freed = [...ending].filter((e) => e.kind === "orchestrator.stopped").length;
-      const fills = new Set(o.started.slice(0, freed).map((s) => s.item));
-      // Of an Item that starts so, the one start: its session, and what says it.
-      const starts = new Set([...fills].flatMap((key) => ["session.created", "orchestrator.started"].map((kind) => `${kind} ${key}`)));
-      const follows = (e: Observation["events"][number]): boolean => {
-        const its = e.kind === "session.created" ? (e.data as { subject?: ItemObs["item"]["ref"] } | undefined)?.subject : undefined;
-        return ending.has(e) || starts.delete(`${e.kind} ${its ? refKey(its) : (e.subject ?? "")}`);
-      };
-      return before ? { ...o, action: { kind: "sync" } } : { ...o, events: o.events.filter((e) => !follows(e)), items: o.items.filter((i) => !(fills.has(i.key) && i.live.length > 0) && ![...ending].some((e) => e.subject === i.key)) };
+      return before ? { ...o, action: { kind: "sync" } } : o;
     },
   },
   B12: {
