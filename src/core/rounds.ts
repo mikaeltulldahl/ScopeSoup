@@ -197,7 +197,13 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         const reviewer = role === "review" ? text(f.reviewer) : "";
         if (reviewer) row.reviewer = reviewer;
         const summary = text(f.summary);
-        if (outcome && outcome !== "succeeded") {
+        if (f.wrapUp === true && outcome !== "succeeded") {
+          // The session asked a person a question, its wait for a quick answer ended, and its work was not summed up (`wrapUp`: the part in
+          // which it should be). The implement step did not fail. `summary` is still what the session said when it asked.
+          if (summary) row.did = summary;
+          row.found = "Its wait for a quick answer ended, and it did not wrap up. Its work is kept.";
+          row.tone = "person";
+        } else if (outcome && outcome !== "succeeded") {
           row.outcome = outcome;
           row.found = `The session ${outcome === "limit" ? "hit the usage limit" : outcome === "cancelled" ? "was stopped" : "failed"}${summary ? `: ${summary}` : "."}`;
           // A session that hit the usage limit resumes by itself; one that was stopped waits for a person to say what next.
