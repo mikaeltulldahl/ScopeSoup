@@ -134,7 +134,7 @@ The overview starts with **Your turn**: everything that waits for a person (ques
 | Merge queue | Level 4 (hidden below it while empty): queued, or in the check of a batch |
 | Done | Merged or closed |
 
-A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
+A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now (fetches what the other machines wrote and reads the host at once) and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
 
 **Rewind** (with Items on the meta branch only; the clock button at the end of the Overview's status line) shows the Overview as it was at each change of an Item. A time bar steps, plays and pauses, and a list beside the board says what each change did and who did it. It is rebuilt from the Items alone, so the switches, the merge queue and the usage of that time are not shown. "Clean view" leaves only the board, without names of people or machines; Space plays and pauses, Esc brings the controls back.
 
@@ -353,7 +353,7 @@ An item may carry a priority (`priority: blocker | critical | major | minor` in 
 
 ### The review
 
-From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review.
+From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review. An approval counts for the revision the reviewer started on: commits that come while it works, here or pushed, are reviewed too, and a branch that keeps moving during its reviews goes to you.
 
 ### Focused reviewers
 
