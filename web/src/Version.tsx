@@ -189,15 +189,14 @@ export function VersionPanel() {
       )}
 
       <div class="form-actions version-actions">
-        {view.available && latest ? (
+        {view.available && latest && (
           <button type="button" class="primary" disabled={busy || !view.getLatest.can} title={view.getLatest.why ?? ""} onClick={() => setAsking("get")}>
             Upgrade to {latest.version}
           </button>
-        ) : (
-          <button type="button" disabled={busy || view.checking || view.checkOff !== null} onClick={() => act("check")}>
-            {view.checking ? "Checking…" : "Check now"}
-          </button>
         )}
+        <button type="button" disabled={busy || view.checking || view.checkOff !== null} onClick={() => act("check")}>
+          {view.checking ? "Checking…" : "Check now"}
+        </button>
         {view.back && (
           <button type="button" disabled={busy || !view.back.can} title={view.back.why ?? ""} onClick={() => setAsking("back")}>
             {view.back.newer ? "Return to" : "Go back to"} {view.back.version}
@@ -213,8 +212,8 @@ export function VersionPanel() {
         <div class="notice version-confirm" role="dialog" aria-label="Switch Scope Soup">
           <p>
             {asking === "get"
-              ? <>Upgrade to Scope Soup {latest?.version}: it is downloaded, checked and unpacked beside this version. Then agents and the merge queue are paused, Scope Soup waits until no session and no queue batch runs, copies the database and the config, and restarts on {latest?.version}. It comes back paused; this version stays for Go back.</>
-              : <>Switch back to Scope Soup {view.back?.version}: agents and the merge queue are paused, Scope Soup waits until nothing runs and restarts on {view.back?.version}. It comes back paused.{view.lastSwitch?.backup ? <> If {view.version} changed the data's format, {view.back?.version} will not start on it: the copy from before the upgrade is in <code>{view.lastSwitch.backup}</code>.</> : null}</>}
+              ? <>Upgrade to Scope Soup {latest?.version}: it is downloaded, checked and unpacked beside this version. Then agents and the merge queue are paused, Scope Soup waits until no session and no queue batch runs, copies the database and the config, and restarts on {latest?.version}. What was running before the pause starts again by itself; this version stays for Go back.</>
+              : <>Switch back to Scope Soup {view.back?.version}: agents and the merge queue are paused, Scope Soup waits until nothing runs and restarts on {view.back?.version}. What was running before the pause starts again by itself.{view.lastSwitch?.backup ? <> If {view.version} changed the data's format, {view.back?.version} will not start on it: the copy from before the upgrade is in <code>{view.lastSwitch.backup}</code>.</> : null}</>}
           </p>
           <div class="form-actions">
             <button type="button" class="primary" disabled={busy} onClick={() => act(asking)}>{asking === "get" ? `Yes, upgrade to ${latest?.version}` : `Yes, switch to ${view.back?.version}`}</button>
