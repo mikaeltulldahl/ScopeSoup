@@ -201,7 +201,7 @@ function cardWait(situation: Situation, ctx: TurnContext): Wait {
     claimedElsewhere: !!item.holder?.actor.bot && holdStands(item.holder, now) && !(job && item.holder.actor.id === snapshot.claimant),
     workElsewhere: !!job?.elsewhere || (!!job?.remoteUnread && looksForWork),
     ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}),
-    ...(snapshot.remoteWaits?.[key] ? { remoteAway: true } : {}),
+    ...(snapshot.unreachable?.[key] ? { unreachable: true } : {}),
   }, { ...(next ? { next } : {}), ...(snapshot.level === undefined ? { skipsTriage: !ctx.notTriaged?.has(key) } : {}) });
 }
 
@@ -275,7 +275,7 @@ function startTurn(w: Extract<Wait, { kind: "start" }>, next: NextStep, situatio
     case "elsewhere":
       return elsewhereTurn(job!)!;
     case "cap":
-    case "remote":
+    case "unreachable":
     case "slot":
     case "next":
       if (session?.status === "limit") return sessionTurn(session, ctx);
@@ -283,7 +283,7 @@ function startTurn(w: Extract<Wait, { kind: "start" }>, next: NextStep, situatio
       if (job?.closeWaits) return { actor: "nobody", tone: "blocked", reason: `nothing is left to do, and it is closed as done once the remote can be read; it tries again by itself (${job.closeWaits})` };
       // A cap on what waits for a person, as the status line says it (#223, #526): nobody's turn on this Item.
       if (w.cause === "cap") return draft("nobody", "waiting", `${lead}; ${waitingCapWait(role === "triage" ? "triage" : "work", snapshot.waiting!.count, snapshot.waiting!.caps)}`);
-      if (w.cause === "remote") return draft("nobody", "blocked", `${lead}; waits until ${snapshot.remoteWaits![refKey(item.ref)]} can be read and written again, and goes on by itself`);
+      if (w.cause === "unreachable") return draft("nobody", "blocked", `${lead}; waits until ${snapshot.unreachable![refKey(item.ref)]} can be read and written again, and goes on by itself`);
       return draft("agent", tone, next.free ?? `${lead}; waiting for a free agent slot`);
   }
 }

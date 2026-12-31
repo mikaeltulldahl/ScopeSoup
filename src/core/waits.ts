@@ -12,9 +12,9 @@ export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "
  * Why a known next step has not started, in the order of #211. `claim`: another machine's agent has the Item; `backlog`: in Backlog, the implement step waits for a person's move
  * to To do; `text`: the description Scope Soup wrote is not read back yet; `elsewhere`: the revision its log names is neither here nor on
  * the remote, so its work is on another machine and not pushed yet (#344); `cap`: too much waits for a person for new triage or new
- * work to start (#223); `remote`: the last tick could not read or write the git remote or its host to start it (#646); `next`: nothing holds it, the next tick does it (an owed hand-over needs no session).
+ * work to start (#223); `unreachable`: the last tick tried to start it, but the git remote, Jira or GitHub could not be read or written (#646); `next`: nothing holds it, the next tick does it (an owed hand-over needs no session).
  */
-export type StartCause = "claim" | "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "elsewhere" | "cap" | "remote" | "slot" | "next";
+export type StartCause = "claim" | "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "elsewhere" | "cap" | "unreachable" | "slot" | "next";
 
 export type Wait =
   | { kind: "nothing" }
@@ -76,8 +76,8 @@ export interface WaitWorld {
   workElsewhere?: boolean;
   /** How many things wait for a person, and the caps on new triage and new work (#223). */
   waiting?: { count: number; caps: WaitingCaps };
-  /** The last tick could not start it, as the git remote or its host could not be read or written. */
-  remoteAway?: boolean;
+  /** The last tick tried to start it, but the git remote, or the Item's issue on Jira or GitHub, could not be read or written (`Snapshot.unreachable`). */
+  unreachable?: boolean;
 }
 
 export interface WaitInput {
@@ -179,7 +179,7 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   // Work under way, its fix rounds, the triage of an Item that has its job and a person's own pick go on.
   const capped = capKind(role, first, fresh);
   if (capped && world.waiting && world.waiting.count >= world.waiting.caps[capped] && !picked) return start("cap");
-  return start(world.remoteAway ? "remote" : "slot");
+  return start(world.unreachable ? "unreachable" : "slot");
 }
 
 /** Which cap holds a step that has not started: new triage's, new work's, or none. */

@@ -1155,8 +1155,8 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
 }
 
 const GIT_REMOTE = "the git remote";
-/** An Item's host by its name, for a person. */
-const hostWords = (host: string): string => (/^jira/i.test(host) ? "Jira" : /^github/i.test(host) ? "GitHub" : "the Item's host");
+/** The name of an Item's host as a card says it, from its id (`ref.host`). */
+const hostName = (host: string): string => (/^jira/i.test(host) ? "Jira" : /^github/i.test(host) ? "GitHub" : "the Item's host");
 
 export async function tick(deps: TickDeps): Promise<TickReport> {
   const { store, runner } = deps;
@@ -1341,8 +1341,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   let waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
   const caps = waitingCaps(config);
   const capWaits = new Set<string>();
-  // The Items not started as the git remote, or the host itself, could not be read or written: which of the two, by Item.
-  const remoteWaits = new Map<string, string>();
+  // The Items this tick tried to start but could not, as something could not be read or written: by Item key, what that was, in the words
+  // for the card and the status line (`GIT_REMOTE` or `hostName`). A start that fails for any other reason adds a reason of its own instead.
+  const unreachable = new Map<string, string>();
   let retriageShare: RetriageBudget | undefined;
   const finish = (): TickReport => {
     const ceiling = config.settings.maxParallelSessions.value;
@@ -1353,11 +1354,11 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const { allow, resumeAt, stopRunning } = usageDecision(store, config, role, at, running, deps.machine);
       return !allow && (resumeAt || stopRunning) ? [[role, resumeAt ? { resumeAt } : {}] as const] : [];
     });
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], ...(remoteWaits.size > 0 ? { remoteWaits: Object.fromEntries(remoteWaits) } : {}), retriage: { used: share.used, share: share.share, reason: share.reason } });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], ...(unreachable.size > 0 ? { unreachable: Object.fromEntries(unreachable) } : {}), retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
-    // Once, however many Items wait for it; the error's own words are in Activity (#646).
-    for (const where of new Set(remoteWaits.values())) {
-      const count = [...remoteWaits.values()].filter((each) => each === where).length;
+    // One line for each thing that could not be reached, with the number of Items; the error itself is in Activity (#646).
+    for (const where of new Set(unreachable.values())) {
+      const count = [...unreachable.values()].filter((each) => each === where).length;
       reasons.push(`${where} could not be read or written; ${plural(count, "item")} ${count === 1 ? "waits" : "wait"} for it`);
     }
     if (capWaits.size > 0) report.capped = [...capWaits];
@@ -1537,7 +1538,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Last, as it asks git; a paused role's step is asked for too, bringing nothing, so that its card knows when the role goes on.
     const away = await workHere(ctx, job, stepAt(job) === "review" && w.cause !== "switch");
     if (away !== null && w.cause !== "switch") {
-      if (job.remoteUnread) remoteWaits.set(key, GIT_REMOTE);
+      if (job.remoteUnread) unreachable.set(key, GIT_REMOTE);
       else reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
     }
@@ -1774,10 +1775,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           continue;
         }
         noWorkspace = `its workspace could not be prepared: ${errorText(error)}`;
-        if (error instanceof RemoteUnread) remoteWaits.set(key, GIT_REMOTE);
+        if (error instanceof RemoteUnread) unreachable.set(key, GIT_REMOTE);
       }
       if (noWorkspace) {
-        if (!remoteWaits.has(key)) reasons.push(`${entry.item.ref.id} waits: ${noWorkspace}`);
+        if (!unreachable.has(key)) reasons.push(`${entry.item.ref.id} waits: ${noWorkspace}`);
         ctx.say("orchestrator.workspace_wait", `${label} waits: ${noWorkspace}.`, key);
         heldForClone++;
         continue;
@@ -1798,12 +1799,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           claimed = await deps.actions.claim(job.item, until, at);
         } catch (error) {
           claimed = { won: false, why: `the claim could not be written: ${errorText(error)}` };
-          if (error instanceof WriteLater) remoteWaits.set(key, error instanceof NotShared ? GIT_REMOTE : hostWords(entry.item.ref.host));
+          if (error instanceof WriteLater) unreachable.set(key, error instanceof NotShared ? GIT_REMOTE : hostName(entry.item.ref.host));
         }
         if (!claimed.won) {
           // Another machine holds the item (or the claim cannot be shared): the workspace taken for it goes back.
           const reason = `${entry.item.ref.id} is not started here: ${claimed.why}`;
-          if (!remoteWaits.has(key)) reasons.push(reason);
+          if (!unreachable.has(key)) reasons.push(reason);
           ctx.say("orchestrator.claim_lost", `${label} does not start: ${claimed.why}.`, key);
           if (!entry.job) await ctx.act("free the workspace of an item held elsewhere", key, () => runner.releaseWorkspace(job.workspace, reason));
           // Work under way here, and another machine's Scope Soup won the Item (after a person's answer, or once this machine's claim
@@ -1909,7 +1910,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       } catch (error) {
         // Not known whether another machine pushed the Item's work: it waits for the remote, with nothing counted against it (#271).
         if (error instanceof RemoteUnread) {
-          remoteWaits.set(key, GIT_REMOTE);
+          unreachable.set(key, GIT_REMOTE);
           ctx.say("orchestrator.remote_wait", `${label} waits: ${error.message}.`, key);
           continue;
         }

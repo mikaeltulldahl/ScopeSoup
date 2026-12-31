@@ -466,7 +466,7 @@ export const RULES: Rule[] = [
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
       // The Items the tick could not start as the remote or their host refused it are counted there, not named: these and no others (#646).
       const counted = [...o.tick.idle.matchAll(/could not be read or written; (\d+) items? waits? for it/g)].reduce((sum, each) => sum + Number(each[1]), 0);
-      const saidRemote = (i: ItemObs): boolean => !!o.remoteWaits?.[i.key] && counted === Object.keys(o.remoteWaits).length;
+      const saidRemote = (i: ItemObs): boolean => !!o.unreachable?.[i.key] && counted === Object.keys(o.unreachable).length;
       const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !saidRemote(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },

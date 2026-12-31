@@ -375,7 +375,11 @@ export class WriteLater extends Error {
   }
 }
 
-/** What was to be shared with the other machines did not get through the git remote (or it kept moving): not the issue host's failure (#646). */
+/**
+ * A `WriteLater` whose cause is the git remote: Scope Soup's own record (a claim, for example) could not be pushed to the other machines,
+ * as the remote was unreachable or other machines' pushes kept coming first. A plain `WriteLater` from a claim means that Jira or GitHub
+ * failed; the card names the one or the other by this class (#646).
+ */
 export class NotShared extends WriteLater {}
 
 /**
