@@ -20,7 +20,7 @@ import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { providerFor } from "./providers/index.ts";
 import type { SameFilesWait } from "./candidates.ts";
-import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
+import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, heldCounts, readyItems, sameFilesWait } from "./candidates.ts";
 import { retryOwedLabels } from "./owedLabels.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
@@ -1358,7 +1358,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const queueWaits = level >= 4 && !mergeQueueOn(store) ? Object.values(jobs).filter((job) => phaseOf(job).at === "hand-over" || (phaseOf(job).at === "queued" && job.queued !== undefined)).length : 0;
       if (queueWaits > 0) paused.push(`${SWITCH_WORDS.mergeQueue} is paused (${plural(queueWaits, "item")} ${queueWaits === 1 ? "waits" : "wait"} for it)`);
       const all = [...paused, ...reasons];
-      report.idle = `Nothing was started because ${all.length > 0 ? all.join("; ") : "no item is ready"}.`;
+      report.idle = `Nothing was started because ${all.length > 0 ? all.map((each) => each.replace(/\.$/, "")).join("; ") : "no item is ready"}.`;
       ctx.say("orchestrator.idle", report.idle, undefined, { running });
       // The board's status line shows the same words; this mirrors the latest event.
       if (store.getValue(KEYS.idle) !== report.idle) store.setValue(KEYS.idle, report.idle);
@@ -1505,6 +1505,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         continue;
       }
       const notBefore = waitingOf(job)!.notBefore!;
+      // Another machine has it: its step does not follow here in a moment, so it keeps no slot (#595).
+      const elsewhere = item.holder?.actor.bot === true && holdStands(item.holder, Date.parse(at)) && item.holder.actor.id !== deps.actions.claimant ? item.holder.actor.name : undefined;
+      if (elsewhere !== undefined) {
+        reasons.push(`${item.ref.id} is held by ${elsewhere}`);
+        if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
+        continue;
+      }
       reasons.push(`${item.ref.id} waits until ${clock(new Date(notBefore), new Date(at))} before its ${step} step`);
       // A step that follows within a moment keeps its slot, so work under way is finished before new work starts.
       if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) keeping.push(job);
@@ -1540,8 +1547,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const waits = readiness.held.length;
     reasons.push(...inBacklog, `To do is empty${waits > 0 ? ` (${plural(waits, "item")} ${waits === 1 ? "waits" : "wait"} in Backlog for a person to move ${waits === 1 ? "it" : "them"} to To do)` : ""}`);
   } else if (waiting.length + fresh.length === 0 && heldInTodo.length > 0) {
-    const some = heldInTodo.slice(0, 5).map((held) => `${held.item.ref.id} ${held.reason}`).join(", ");
-    reasons.push(`no item is ready (${heldInTodo.length} held: ${some}${heldInTodo.length > 5 ? ", ..." : ""})`);
+    reasons.push(`no item is ready (${heldCounts(heldInTodo)})`);
   }
 
   // 4. The budget. Paid extra usage stops what is running too.

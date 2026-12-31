@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allowanceCheck, allowanceLimit, allowancePeriod, allowanceUse } from "./allowanceBudget.ts";
+import { clock } from "./forecast.ts";
 
 const WORDS = { label: "Acme", unit: "credits", setting: "acme.monthly" };
 const utc = (text: string) => Date.parse(text);
+
+const NOW = "2026-11-25T00:00:00.000Z";
 
 test("the period runs from the last reset day to the next, in UTC", () => {
   assert.deepEqual(allowancePeriod(utc("2026-11-25T10:00:00Z"), 1), { start: utc("2026-11-01T00:00:00Z"), end: utc("2026-12-01T00:00:00Z") });
@@ -40,18 +43,21 @@ test("use adds up the sessions that started in the period, by role", () => {
 test("no session starts once the use reaches the allowance minus the reserve", () => {
   const period = allowancePeriod(utc("2026-11-25T00:00:00Z"), 1);
   assert.equal(allowanceLimit(300, 0.2), 240);
-  assert.equal(allowanceCheck({ ...WORDS, allowance: 300, used: 239, reserve: 0.2, period }).allow, true);
-  const stop = allowanceCheck({ ...WORDS, allowance: 300, used: 240, reserve: 0.2, period });
+  assert.equal(allowanceCheck({ ...WORDS, allowance: 300, used: 239, reserve: 0.2, period, now: NOW }).allow, true);
+  const stop = allowanceCheck({ ...WORDS, allowance: 300, used: 240, reserve: 0.2, period, now: NOW });
   assert.equal(stop.allow, false);
   assert.equal(stop.resumeAt, "2026-12-01T00:00:00.000Z");
   assert.match(stop.reason, /240 of 300/);
-  assert.equal(allowanceCheck({ ...WORDS, allowance: 300, used: 0, reserve: 0, period }).allow, true);
-  assert.equal(allowanceCheck({ ...WORDS, allowance: 300, used: 300, reserve: 0, period }).allow, false);
+  // The reset as a clock time in the machine's own zone, with its day (#597).
+  assert.ok(stop.reason.endsWith(`Waiting until the reset at ${clock(new Date(stop.resumeAt!), new Date(NOW))}.`), stop.reason);
+  assert.doesNotMatch(stop.reason, /\dT\d/);
+  assert.equal(allowanceCheck({ ...WORDS, allowance: 300, used: 0, reserve: 0, period, now: NOW }).allow, true);
+  assert.equal(allowanceCheck({ ...WORDS, allowance: 300, used: 300, reserve: 0, period, now: NOW }).allow, false);
 });
 
 test("without an allowance nothing is paced", () => {
   const period = allowancePeriod(utc("2026-11-25T00:00:00Z"), 1);
-  const open = allowanceCheck({ ...WORDS, used: 9999, reserve: 0.2, period });
+  const open = allowanceCheck({ ...WORDS, used: 9999, reserve: 0.2, period, now: NOW });
   assert.equal(open.allow, true);
   assert.match(open.reason, /acme.monthly/);
 });

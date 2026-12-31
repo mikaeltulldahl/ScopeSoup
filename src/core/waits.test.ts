@@ -65,6 +65,10 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     const timer: Phase = { at: "review", run: { is: "waiting", timer: { time: "2026-01-01T13:00:00.000Z", failures: 1, limit: false } } };
     assert.deepEqual(w(timer), { kind: "start", role: "review", cause: "timer" });
     assert.deepEqual(w(waiting(), {}, { claimedElsewhere: true }), { kind: "start", role: "implement", cause: "claim" });
+    // Another machine has it: that is said before anything that holds this machine's own starts back (#595).
+    for (const held of [{ usageHolds: () => true }, { paceHolds: () => true }, { level: 1 }, { sameFiles: ["x"] }, { switches: { triage: "paused", implement: "paused", review: "paused" } }]) {
+      assert.deepEqual(w(waiting(), {}, { ...held, claimedElsewhere: true }), { kind: "start", role: "implement", cause: "claim" });
+    }
     const capped = { waiting: { count: 2, caps: { triage: 3, work: 2 } } };
     assert.deepEqual(w(waiting(), {}, capped), { kind: "start", role: "implement", cause: "cap" });
     assert.deepEqual(w(waiting("again"), {}, capped), { kind: "start", role: "implement", cause: "slot" });

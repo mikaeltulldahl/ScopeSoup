@@ -212,6 +212,18 @@ test("between two steps the card of an Item this machine holds says the next ste
   assert.equal(turnOf({ ...snap, claimant: "scopesoup@laptop-b" }, 1).reason, "held by scopesoup on laptop-a; no session is running here");
 });
 
+test("this machine's usage limit or pause is not the reason for an Item another machine has: the card says who has it (#595)", () => {
+  const holder = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true } };
+  const says = "held by scopesoup on laptop-b; no session is running here";
+  const own: NonNullable<Snapshot["jobs"]>[number] = { subject: ref("work", 1), stage: "implement", step: "implement", phase: { at: "implement", run: { is: "waiting" }, why: "first" } };
+  for (const jobs of [[], [own]]) {
+    const snap: Snapshot = { ...snapshot({ works: [work(1, { holder })], jobs }), claimant: "scopesoup@laptop-a", level: 2 };
+    assert.equal(turnOf({ ...snap, usage: { at: at(-1), status: "rejected", windows: [{ kind: "five_hour", utilization: 1, resetsAt: at(120) }] } }, 1).reason, says);
+    assert.equal(turnOf({ ...snap, paused: true }, 1).reason, says);
+    assert.equal(turnOf(snap, 1).reason, says);
+  }
+});
+
 test("in progress without a session: a held item, an expired claim, marked by a person", () => {
   const holder = { actor: { id: "w", name: "worker-2", bot: true } };
   const snap = snapshot({
@@ -282,6 +294,9 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   assert.equal(turnOf({ ...paused, review: "paused", paused: true }, 2).reason, "waits to be handed to the merge queue, which is paused (Resume on Merge queue)");
   // The merge queue on, the hand-over waits for the tick (a free clone, its claim): it is not in the queue yet.
   assert.equal(turnOf({ ...owed, level: 4 }, 2).reason, "waits to be handed to the merge queue");
+  // Another machine has the Item: that one hands it over, whatever this machine's merge queue switch says (#595).
+  const taken = { ...paused, claimant: "scopesoup@laptop-a", works: [work(2, { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true } } })] };
+  assert.equal(turnOf(taken, 2).reason, "held by scopesoup on laptop-b; no session is running here");
   // Below level 4 there is no merge queue: the hand-over is to a person, and the Item stays in review.
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });
@@ -290,11 +305,11 @@ test("an owed hand-over below level 4 says it waits for the level or the impleme
   const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: at(60) };
   const item = work(2, { holder, body: "Old text." });
   const text = { from: itemTextHash(item), at: at(-1) };
-  const owed = snapshot({
+  const owed: Snapshot = { ...snapshot({
     works: [item],
     changes: [change(20, [2], { verdicts: [verdict("review", "pass")] })],
     jobs: [{ subject: ref("work", 2), stage: "review", step: "review", phase: { at: "hand-over" } }],
-  });
+  }), claimant: "scopesoup@laptop-a" };
   assert.deepEqual([turnOf({ ...owed, level: 1 }, 2).actor, turnOf({ ...owed, level: 1 }, 2).reason], ["nobody", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)"]);
   for (const level of [2, 3]) assert.equal(turnOf({ ...owed, level, implement: "paused" }, 2).reason, "its change is not merged, and implementors are paused (Resume on In progress)");
   assert.equal(turnOf({ ...owed, works: [{ ...item, holder: undefined }], level: 3 }, 2).reason, "Scope Soup looks next whether its change is merged");
@@ -534,7 +549,7 @@ test("a same-files wait shows on the card over Scope Soup's own leftover hold, n
   const sameFiles = [{ subject: ref("work", 1), waitsFor: [ref("work", 2)], mayConflict: [] }];
   const bot = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true } };
   const alice = { actor: { id: "alice", name: "Alice" } };
-  const held = (holder: typeof bot | typeof alice) => turnOf(snapshot({ works: [work(1, { holder }), work(2, { state: "doing" })], sameFiles }), 1).reason;
+  const held = (holder: typeof bot | typeof alice) => turnOf({ ...snapshot({ works: [work(1, { holder }), work(2, { state: "doing" })], sameFiles, jobs: [{ subject: ref("work", 1), stage: "implement", step: "implement", phase: { at: "implement", run: { is: "waiting" }, why: "first" } }] }), claimant: "scopesoup@laptop-a" }, 1).reason;
   assert.match(held(bot), /^waits for /);
   assert.match(held(alice), /^held by Alice/);
 });

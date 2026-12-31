@@ -160,8 +160,8 @@ export function waitsFor(input: WaitInput): W {
   const reopened = input.job?.at.kind === "merged" && !closed(item) && (item.merged?.reopened !== undefined || input.job.nothingLeft !== undefined);
   const job = reopened ? undefined : input.job;
   if (closed(item) || job?.at.kind === "merged") return { kind: "nothing" };
-  // #211: a person's hold; a running session; parked for a person; blocker; text; same files; switch or level; usage; timer;
-  // claim; slot.
+  // #211: a person's hold; a running session; parked for a person; blocker; another machine's claim; text; same files; switch or
+  // level; usage; timer; slot.
   if (personHolds(item, input.claimant)) return { kind: "person", why: "holds" };
   const role = (job ? stepAt(job) : "triage") as Role;
   if (input.live.length > 0) return { kind: "session", role: input.live[input.live.length - 1]! };
@@ -196,6 +196,9 @@ export function waitsFor(input: WaitInput): W {
   // A job a person put back (To do, Backlog) is dropped by the next tick: nothing of it waits.
   if (!job || pickedFor(job, "todo")) return { kind: "not-started" };
   const start = (cause: StartCause): W => ({ kind: "start", role, cause });
+  // Another machine has it: the same on every board, so before what holds this machine's own starts back (#595).
+  const holder = item.holder;
+  if (holder && holder.actor.bot === true && holder.actor.id !== input.claimant && (!holder.until || holder.until > input.now)) return start("claim");
   // In Backlog after a person's one-off triage, the implement step waits for a person to move it to To do (#221); work begun
   // (a revision, an implementor's result or session, something to resume, a failed attempt, an approval to merge) is never held there.
   if (item.backlog && role === "implement" && !pickedFor(job, "implement") && newWork(job)) return start("backlog");
@@ -221,8 +224,6 @@ export function waitsFor(input: WaitInput): W {
   if (input.paceHolds) return start("pace");
   const notBefore = waitingOf(job)?.notBefore;
   if (notBefore && notBefore > input.now) return start("timer");
-  const holder = item.holder;
-  if (holder && holder.actor.bot === true && holder.actor.id !== input.claimant && (!holder.until || holder.until > input.now)) return start("claim");
   // Its work is on another machine and not pushed yet: it waits for that, not for a slot (#344).
   if (input.workElsewhere) return start("elsewhere");
   // New work waits while too much waits for a person; a person's pick does not (#223).
@@ -246,13 +247,13 @@ export function firstStep(input: WaitInput, w: W): FirstStep | undefined {
   const sized = item.labels.some((label) => ["size:small", "size:medium"].includes(label.trim().toLowerCase()));
   const role: Role = input.level >= 2 && sized ? "implement" : "triage";
   const cause = (): StartCause => {
+    // Any agent's claim that stands: with no job here, this machine's own left over holds it too. First, as in W (#595).
+    const holder = item.holder;
+    if (holder && holder.actor.bot === true && (!holder.until || holder.until > input.now)) return "claim";
     if (STEP_LEVEL[role] > input.level) return "level";
     if (input.switches[role] !== "started") return "switch";
     if (input.usageReserve) return "usage";
     if (input.paceHolds) return "pace";
-    // Any agent's claim that stands: with no job here, this machine's own left over holds it too.
-    const holder = item.holder;
-    if (holder && holder.actor.bot === true && (!holder.until || holder.until > input.now)) return "claim";
     // New triage and new work wait while too much waits for a person (#223).
     if (role === "triage" ? input.triageCapped : input.workCapped) return "cap";
     return "slot";

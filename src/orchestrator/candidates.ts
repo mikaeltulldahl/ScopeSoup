@@ -17,7 +17,33 @@ import { jobScope, logOf } from "./scope.ts";
 export interface Readiness {
   ready: WorkItem[];
   /** Items in "todo" that are not ready (Backlog Items among them), each with the reason in words. */
-  held: { item: WorkItem; reason: string }[];
+  held: { item: WorkItem; reason: string; as: HeldAs }[];
+}
+
+/** The kinds of reasons an Item is not ready, as the status line counts them. */
+export type HeldAs = "person" | "blocked" | "agent" | "queue" | "working";
+
+const HELD_WORDS: Record<HeldAs, [one: string, more: string]> = {
+  person: ["waits for a person", "wait for a person"],
+  blocked: ["is blocked", "are blocked"],
+  agent: ["is held by another agent", "are held by other agents"],
+  queue: ["is in the merge queue", "are in the merge queue"],
+  working: ["has work under way", "have work under way"],
+};
+
+/** The held Items as the status line says them (#596): how many wait for what. The cards say why each does. */
+export function heldCounts(held: Readiness["held"]): string {
+  return (Object.keys(HELD_WORDS) as HeldAs[]).flatMap((as) => {
+    const n = held.filter((each) => each.as === as).length;
+    return n > 0 ? [`${n} ${HELD_WORDS[as][n === 1 ? 0 : 1]}`] : [];
+  }).join(", ");
+}
+
+/** What a job's Item waits for, for the count. */
+function jobHeldAs(item: WorkItem, job: Job): HeldAs {
+  const parked = parkedOf(job);
+  if (item.draft) return "person";
+  return !parked || parked.retry === "post" ? "working" : parked.as === "queued" ? "queue" : "person";
 }
 
 /**
@@ -43,7 +69,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
     if (job) {
       const parked = parkedOf(job);
-      result.held.push({ item, reason: item.draft ? DRAFT_REASON : parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})` });
+      result.held.push({ item, reason: item.draft ? DRAFT_REASON : parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`, as: jobHeldAs(item, job) });
       continue;
     }
     const open = item.blockedBy.filter((blocker) => {
@@ -63,7 +89,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
       world: { claimedElsewhere: holder?.bot === true },
     });
     if (w.kind === "start" && w.cause === "slot") result.ready.push(item);
-    else result.held.push({ item, reason: heldWords(w, holder?.name) });
+    else result.held.push({ item, reason: heldWords(w, holder?.name), as: w.kind === "blocker" ? "blocked" : w.kind === "start" ? "agent" : w.kind === "change" || w.kind === "nothing" ? "working" : "person" });
   }
   return result;
 }

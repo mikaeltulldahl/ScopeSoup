@@ -64,5 +64,5 @@ export function allowanceDecision(store: Store, config: ProjectConfig, role: Ses
   const plan = planOf(providerFor(config, role), config, reserve);
   if (!plan) return undefined;
   const period = allowancePeriod(Date.parse(at), plan.resetDay);
-  return allowanceCheck({ ...plan, used: allowanceUse([...allowanceSessionUse(store, plan.provider), ...allowanceElsewhere(others, plan.provider, period)], period).used, period });
+  return allowanceCheck({ ...plan, used: allowanceUse([...allowanceSessionUse(store, plan.provider), ...allowanceElsewhere(others, plan.provider, period)], period).used, period, now: at });
 }

@@ -8,7 +8,7 @@ import type { WorkItem } from "../model/types.ts";
 import { voteWords } from "../model/vote.ts";
 import type { Jobs, JobStep, StepRun } from "./jobs.ts";
 import { atStep } from "./jobs.ts";
-import { explainOrder, older, ordinal, voteForPlace, voteLimits, WEIGHTS } from "./score.ts";
+import { explainOrder, hasTriage, older, ordinal, voteForPlace, voteLimits, WEIGHTS } from "./score.ts";
 import { compareItems } from "./candidates.ts";
 
 
@@ -228,4 +228,12 @@ test("why: ids with a prefix are ordered by their number and named without a #",
   const sorted = [...all].sort(older);
   const why = explainOrder(sorted, { all, jobs: {}, bugLabels: [] });
   assert.equal(why.get(refKey(a5.ref)), "2nd: behind A-3 because A-3 is older");
+});
+
+test("a triage that ended with no answer is still to come: the Item stays below the divider (#601)", () => {
+  const line = (outcome: string) => ({ ...TRIAGED.log[0]!, fields: { role: "triage", outcome } });
+  for (const outcome of ["limit", "failed", "cancelled"]) assert.equal(hasTriage(work(5, { log: [line(outcome)] }), undefined), false, outcome);
+  assert.equal(hasTriage(work(5, { log: [line("succeeded")] }), undefined), true);
+  // One that ended with an answer counts, whatever ended a later one.
+  assert.equal(hasTriage(work(5, { log: [line("succeeded"), line("limit")] }), undefined), true);
 });
