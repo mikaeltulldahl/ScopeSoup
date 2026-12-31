@@ -10,6 +10,7 @@ import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
+import { arrives, signal } from "../testing/arrives.ts";
 import { createServer } from "./server.ts";
 
 /** Enough for a fetch from a folder on a busy machine. */
@@ -92,7 +93,11 @@ test("a remote that never answers holds up a link for the short time limit only,
   origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
   origin.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
   const sockets = new Set<Socket>();
-  const silent = listen((socket) => void sockets.add(socket.on("error", () => undefined)));
+  let asked = signal();
+  const silent = listen((socket) => {
+    sockets.add(socket.on("error", () => undefined));
+    asked.come();
+  });
   await new Promise<void>((done) => silent.listen(0, "127.0.0.1", done));
   const a = await board(origin, "laptop-a", "A");
   try {
@@ -111,9 +116,9 @@ test("a remote that never answers holds up a link for the short time limit only,
     assert.equal((await a.post(...blockedBy("A-3", "A-1")))[0], 200);
     // A poll's fetch has the long limit, and git calls of the meta branch run one at a time.
     a.remote(`git://127.0.0.1:${(silent.address() as AddressInfo).port}/meta`);
-    const asked = sockets.size;
+    asked = signal();
     const poll = a.sync();
-    while (sockets.size === asked) await new Promise((done) => setTimeout(done, 50));
+    await arrives("the poll's fetch", asked.came);
     assert.ok((await took()) < 3 * WITHIN);
     void poll.catch(() => undefined);
   } finally {
