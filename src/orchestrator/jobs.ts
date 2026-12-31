@@ -456,6 +456,12 @@ export interface Job {
    */
   epoch?: number;
   /**
+   * How many restarts by a person the Item's log had when the job's newest session started (`restartLines`). More of them when it is over:
+   * a person put the Item back in To do or Triage on another board while it ran, and its result is not taken. A job whose session started
+   * before this was kept has none, and its result is taken as before.
+   */
+  restarts?: number;
+  /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (#221): the tick closes it, and the answers wait for the triage after a move to To do.
    */

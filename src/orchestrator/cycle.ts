@@ -342,6 +342,16 @@ export function asksLate(ctx: Context, job: Job): boolean {
 const RESTARTED = "a person started it again on a board since its last session";
 
 /**
+ * Why the result of the job's session is not taken, if a person put the Item back in To do or Triage on another board while it ran: its
+ * log has more restarts than when the session started (`Job.restarts`). A To do move here is carried out by the tick (`dropAsked`).
+ */
+export function restartedMeanwhile(ctx: Context, job: Job): string | undefined {
+  if (job.restarts === undefined || pickedFor(job, "todo") !== undefined) return undefined;
+  const item = ctx.deps.store.get<WorkItem>(job.item);
+  return item && restartLines(item) > job.restarts ? "a person started it again on a board while its session ran" : undefined;
+}
+
+/**
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
  * questions another machine's Scope Soup posted on the Item are open (meta branch, where a question names its machine), so that machine
  * went on with the Item since this job last waited and now waits for a person's answers itself (#271); or, past triage, a person started

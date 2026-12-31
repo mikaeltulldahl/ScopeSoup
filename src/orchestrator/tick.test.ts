@@ -4061,12 +4061,48 @@ describe("a restart and this machine's own session line (#277, #337 step 3)", ()
     const after = (read.log ?? []).filter((line) => line.kind === "session" && line.by.who === "scopesoup").length;
     w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after, via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
     // The merge queue is paused, so the approved change owes its hand-over when the tick looks at it.
+    // The session started before the upgrade: its job kept no count of restarts, and its result is taken as before.
+    const jobs = loadJobs(w.store);
+    delete jobs[refKey(ref("1"))]!.restarts;
+    saveJobs(w.store, jobs);
     w.logFails = { kind: "session", error: fullLog(), tries: 0 };
     w.store.setValue(KEYS.mergeQueue, "paused");
     await step(w, "1", "succeeded", REVIEW_OK);
     assert.equal(parkedOf(w.job("1")), undefined);
     assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
   });
+
+  for (const during of ["triage", "implement", "review"] as const) {
+    test(`put back in To do on another board while its ${during} runs: the result is not taken, work only here is pushed, and it starts again at triage (#651)`, async () => {
+      const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+      w.claims = true;
+      w.claimant = "scopesoup@laptop-a";
+      w.queue = fakeQueue();
+      w.store.addUsageSample(usage(0.1, 0.1));
+      const pushed: string[] = [];
+      w.runner.unpushed = async (branch) => during !== "triage" && !pushed.includes(branch);
+      w.runner.pushBranch = async (branch) => void pushed.push(branch);
+      await w.run();
+      const outcomes = { triage: TRIAGE_OK, implement: IMPLEMENT_OK, review: REVIEW_OK };
+      const order = ["triage", "implement", "review"] as const;
+      for (const role of order.slice(0, order.indexOf(during))) await step(w, "1", "succeeded", outcomes[role]);
+      assert.equal(roles(w).at(-1), during);
+      pushed.length = 0;
+      const read = w.store.get<WorkItem>(ref("1"))!;
+      const after = (read.log ?? []).filter((line) => line.kind === "session" && line.by.who === "scopesoup").length;
+      w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after, via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
+      const before = roles(w).length;
+      await step(w, "1", "succeeded", outcomes[during]);
+      for (let n = 0; n < 3 && roles(w).length === before; n++) {
+        w.clock.ms += 1000;
+        await w.run();
+      }
+      assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board while its session ran/);
+      assert.deepEqual(roles(w).slice(before), ["triage"]);
+      assert.deepEqual(pushed, during === "triage" ? [] : ["scopesoup/1"]);
+      assert.equal(w.job("1")?.restarts, 1);
+    });
+  }
 });
 
 test("claims across machines: a slot freed by a lost claim's stopped session is used in the same tick (#277)", async () => {

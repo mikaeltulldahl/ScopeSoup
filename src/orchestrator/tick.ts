@@ -30,8 +30,8 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
+import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, restartLines, withOutbox } from "./outbox.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, restartedMeanwhile, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -858,7 +858,8 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   const lapsed = !!item && !over && claimLapsed(ctx, job);
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
-  const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
+  // A person's restart on another board while the session ran holds too: the Item starts again, and not from this result.
+  const elsewhere = (lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined) ?? (item && !over ? restartedMeanwhile(ctx, job) : undefined);
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";
@@ -1689,6 +1690,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.forget("orchestrator.resource_wait", key);
     let session!: Session;
     let started = false;
+    // As the session is given the Item: a restart that comes from here on is not in it.
+    let restarts = 0;
     let chosen: ImplementModel | undefined;
     let startedAs: { level: number; mayMerge: boolean } | undefined;
     try {
@@ -1803,6 +1806,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // The Item as the store has it now: the claim read it from the host, maybe with a person's edit there since this tick's read
         // (#486). The session is given that text, and a triage keeps it, so the edit does not make it out of date as soon as it settles.
         const current = store.get<WorkItem>(entry.item.ref) ?? entry.item;
+        restarts = restartLines(current);
         // The texts as this triage finds them, kept with its answer.
         if (step === "triage") job.triaging = triagingOn(current, store.list<WorkItem>("work"));
         // Checked again with no await before the start: a chat turn a person began meanwhile keeps the item.
@@ -1880,6 +1884,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     jobs[key] = target;
     startSession(target, session.ref.id);
+    target.restarts = restarts;
     // Where main is once the session's branch is cut: a branch head already in it is not taken for a merge, and one new in it is (a
     // session that merged, told or not). `roundBase` is this round's; `base` the work's first. The runner read it before the agent
     // started; main read here, with the session running, may already hold the session's own merge, which then looks like no work at
