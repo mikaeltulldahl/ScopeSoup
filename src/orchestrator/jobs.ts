@@ -423,6 +423,8 @@ export interface Job {
   apart?: string;
   /** The hand-over's question is about those commits: an answer has the implementor merge them in (`releaseIn`). */
   apartAsked?: true;
+  /** The pushed head a person left out with their Merge queue pick on that question: not asked about again. */
+  leftOut?: string;
   /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
   movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
@@ -971,6 +973,7 @@ export function release(job: Job, then: "step" | "hand-over" = "step"): void {
 export function nextStep(job: Job, step: JobStep, notBefore?: string, told: { merge?: true; shouldRound?: true } = {}): void {
   const at = waitingStep(job.at, "nextStep");
   delete job.apartAsked;
+  delete job.leftOut;
   job.at = stepCase(step, waitingRun(at.run.writing, notBefore), at, told);
 }
 
@@ -996,7 +999,10 @@ export function toTriage(job: Job, recheck?: Recheck): void {
 export function toReview(job: Job, owe: boolean): void {
   const at = job.at;
   if (at.kind === "merged") impossible("toReview", at);
-  delete job.apartAsked;
+  if (!owe) {
+    delete job.apartAsked;
+    delete job.leftOut;
+  }
   if (isStepCase(at) && at.run.is === "running") {
     const writing = at.run.writing;
     job.at = { kind: "review", run: { is: "running", session: at.run.session, ...(owe ? { owes: "hand-over" as const } : {}), ...(writing ? { writing } : {}) } };
@@ -1377,8 +1383,14 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     job.answerArrived = was.at;
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
+  if (pickedFor(job, "merge-queue") !== undefined) leaveOut(job);
   delete job.apartAsked;
   return was;
+}
+
+/** A Merge queue pick on the question about pushed commits leaves out the ones the person was told of (#619). */
+export function leaveOut(job: Job): void {
+  if (job.apartAsked && job.apart !== undefined) job.leftOut = job.apart;
 }
 
 /** What the implementor is told when a person answered that commits pushed to the branch are to be kept (#619). */

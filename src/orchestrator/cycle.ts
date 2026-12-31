@@ -5,6 +5,7 @@
 // reviewed change through the merge queue; no change waits for a person's approval.
 // Every other end parks the Item with a reason: needs a decision, not ready, escalated.
 
+import { basename } from "node:path";
 import { plainText } from "./hostText.ts";
 import { asksForSplit, jobScope, logOf, SET_LARGE, TOO_LARGE } from "./scope.ts";
 import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
@@ -27,7 +28,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { leaveOut, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -1122,6 +1123,7 @@ export async function afterBuild(ctx: Context, job: Job, item: WorkItem | null):
 async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?: string): Promise<void> {
   // This is the hand-over that was owed, if one was: whatever happens now, it is not owed any more unless said again below.
   handOverTaken(job);
+  if (pickedFor(job, "merge-queue") !== undefined) leaveOut(job);
   delete job.apartAsked;
   if (ctx.config.level < 4) return sessionMerged(ctx, job, item, askedBy);
   if (await reviewedOnMain(ctx, job)) return;
@@ -1149,6 +1151,8 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
       return ctx.say("orchestrator.remote_wait", `The hand-over of ${job.item.id} waits: ${held.wait}.`, refKey(job.item));
     }
     if (held) return parkToRepeat(ctx, job, held.ask);
+    // A review that was to check that nothing is left did not run (a failed setup, say): it runs now.
+    if (job.nothingLeft) return next(ctx, job, "review", `${job.branch} has nothing committed, and no review has checked that nothing is left. Next: review.`);
     return backToImplement(ctx, job, empty);
   }
   let paths: string[];
@@ -1186,11 +1190,12 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     return next(ctx, job, "review", `${goes}, but ${unapproved}. Next: review.`);
   }
   // Commits pushed to the branch that it lacks here would be left out of the merge without a word (#619): newer ones are brought in by the
-  // next review's start, and for those it could not merge in a person is asked. Their Merge queue pick or Approve leaves them out.
-  const pushed = job.personApproved === now ? null : await pushedAhead(ctx, job);
+  // next review's start, and for those it could not merge in a person is asked. Only their Merge queue pick on that question leaves
+  // them out; an Approve is for the revision they were shown.
+  const pushed = await pushedAhead(ctx, job);
   if (changedSince(ctx, job)) return;
   if (pushed?.since) return next(ctx, job, "review", `${ctx.config.remote}/${job.branch} has commits, up to ${pushed.head.slice(0, 7)}, that no reviewer has seen. Next: review.`);
-  if (pushed) {
+  if (pushed && pushed.head !== job.leftOut) {
     const theirs = `${ctx.config.remote}/${job.branch}`;
     job.apartAsked = true;
     return park(ctx, job, { as: "escalated", retry: "hand-over" }, `The reviewer approved ${job.branch} at ${now.slice(0, 7)}, but ${theirs} (at ${pushed.head.slice(0, 7)}) has commits that this branch lacks. They were not merged in when the review started (most likely they conflict, or ${ctx.config.remote} could not be read then), so the merge would leave them out. Answer here to keep them: the implementor merges them in, and the result is reviewed again. To leave them out, pick Merge queue.`);
@@ -2844,12 +2849,12 @@ export async function workNotMoved(ctx: Context, job: Job): Promise<{ ask: strin
 
 /**
  * The Item's work is on the remote and no clone of the pool can be taken for it until a person cleans one up (#618). What stands in the
- * way of each is said in the log here; the question, which goes to the host, names only the clones. The answer repeats what waited: a
- * review, or an owed hand-over, whose approval stays.
+ * way of each is said in the log here; the question, which goes to the host, has only the clones' folder names. The answer
+ * repeats what waited: a review, or an owed hand-over, whose approval stays.
  */
 export function parkClones(ctx: Context, job: Job, refused: ClonesRefused): Promise<void> {
   ctx.say("orchestrator.workspace_wait", `${job.item.id} waits for a person: ${refused.message}.`, refKey(job.item));
-  const reason = `The work of ${job.item.id} (revision ${(job.head ?? "").slice(0, 7)}) is on ${ctx.config.remote}, but no clone of the pool on ${ctx.config.machineName} can be taken to go on with it: ${refused.clones.join(", ")}. Each has something that is not Scope Soup's, and it is left as it is; the event log there says what (git status in the clone shows uncommitted changes and leftover files). Clean up one of them, then answer here to go on.`;
+  const reason = `The work of ${job.item.id} (revision ${(job.head ?? "").slice(0, 7)}) is on ${ctx.config.remote}, but no clone of the pool on ${ctx.config.machineName} can be taken to go on with it: ${refused.clones.map((clone) => basename(clone)).join(", ")}. Each has something that is not Scope Soup's, and it is left as it is; the event log there says where they are and what it is (git status in the clone shows uncommitted changes and leftover files). Clean up one of them, then answer here to go on.`;
   if (job.at.kind !== "hand-over") return parkToRepeat(ctx, job, reason);
   handOverTaken(job);
   return park(ctx, job, { as: "escalated", retry: "hand-over" }, reason);

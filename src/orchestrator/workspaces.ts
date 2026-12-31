@@ -364,6 +364,8 @@ export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, br
     `${item.id} took the clone ${clone}; its sessions work in ${repo} on ${branch}.${own ? ` The clone holds ${item.id}'s newest revision ${seek?.slice(0, 12)} (from the item's log), so it is the item's own.` : ""}${refused.length > 0 ? ` Passed over: ${refused.join("; ")}.` : ""}`,
     { workspace, clone, branch });
     if (taken) return null;
+    // Another Item took the clone meanwhile: the branch made for this one is not left there, or only that clone would count as its own.
+    if (seek && !own && bring) await git(["branch", "-D", branch], repo);
   }
   const held = busy.length;
   const why = `no clone of the pool is free (${held} of ${paths.length} held by items under way${refused.length > 0 ? `; ${refused.join("; ")}` : ""})`;

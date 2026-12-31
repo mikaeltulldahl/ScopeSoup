@@ -1000,15 +1000,17 @@ for (const [level, byRoles] of [[4, false], [4, true], [3, false]] as const) {
 }
 
 for (const [why, extra, times] of [["left by restarts", { orphaned: true }, 3], ["whose setup failed", { setupFailed: true, setupOutcome: "exit 1" }, 1]] as const) {
-  for (const at of ["review", "implement"] as const) {
+  for (const at of ["review", "review of nothing", "implement"] as const) {
     test(`an answer after a session ${why} runs the same step again, not the triage: ${at}`, async () => {
       const w = world(config({ level: 4, ...MERGES }), [item("1")]);
       w.queue = fakeQueue();
       w.store.addUsageSample(usage(0.1, 0.1));
       await w.run();
       await step(w, "1", "succeeded", TRIAGE_OK);
-      if (at === "review") await step(w, "1", "succeeded", IMPLEMENT_OK);
-      assert.equal(roles(w).at(-1), at);
+      if (at === "review of nothing") w.runner.commitsAhead = async () => 0;
+      if (at !== "implement") await step(w, "1", "succeeded", IMPLEMENT_OK);
+      const role = at === "implement" ? "implement" : "review";
+      assert.equal(roles(w).at(-1), role);
       for (let n = 0; n < times && !parkedOf(w.job("1")); n++) {
         await step(w, "1", "failed", undefined, { endReason: "It ended.", ...extra });
         w.clock.ms += 1000;
@@ -1021,7 +1023,7 @@ for (const [why, extra, times] of [["left by restarts", { orphaned: true }, 3], 
         w.clock.ms += 5000;
         await w.run();
       }
-      assert.deepEqual(roles(w).slice(before), [at]);
+      assert.deepEqual(roles(w).slice(before), [role]);
     });
   }
 }
@@ -8995,8 +8997,8 @@ for (const at of ["review", "hand-over"] as const) {
       w.clock.ms += 5000;
     }
     assert.deepEqual(roles(w), []);
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", /\(revision 3333333\) is on origin, but no clone .* can be taken .*: \/srv\/clones\/a\./);
-    assert.ok(!w.hostWrites.join("\n").includes("left.txt"), "what is in the clone stays here");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /\(revision 3333333\) is on origin, but no clone .* can be taken .*: a\. /);
+    assert.ok(!/left\.txt|\/srv\/clones/.test(w.hostWrites.join("\n")), "what is in the clone, and its path, stay here");
     clean = true;
     assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "Clean."));
     for (let n = 0; n < 3; n++) {

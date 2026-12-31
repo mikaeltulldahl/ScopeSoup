@@ -1,7 +1,9 @@
 // Only a revision the reviewer approved goes to the merge queue, whatever asked for its hand-over (#591): played by hand on whole
 // machines (`multi.ts`), with the real tick and server, a person's answers and picks going through the server.
 
-import { MOVE_ANSWERS } from "../core/personReview.ts";
+import { KEYS } from "../store/keys.ts";
+import { parkedOf } from "../orchestrator/jobs.ts";
+import { APPROVE, MOVE_ANSWERS } from "../core/personReview.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MultiWorld } from "./multi.ts";
@@ -35,8 +37,8 @@ interface Play {
 }
 
 /** Two machines at `level`, both up, with one Item in To do that laptop-a takes. */
-async function play(level: number): Promise<Play> {
-  const world = new MultiWorld(1, { machines: 2, items: 1, level, slots: 1, steps: 0, profile: "calm", long: false });
+async function play(level: number, personReviews = false): Promise<Play> {
+  const world = new MultiWorld(1, { machines: 2, items: 1, level, slots: 1, steps: 0, profile: "calm", long: false, ...(personReviews ? { personReviews } : {}) });
   for (const m of world.machines) m.skew = 0;
   await world.init(1);
   const [a, b] = world.machines as [Machine, Machine];
@@ -260,4 +262,37 @@ for (const on of ["a", "b"] as const) {
     assert.deepEqual(p.roles(p.a), ["triage", "implement", "review"]);
     assert.equal(p.queued(p.a), approved);
   });
+}
+
+for (const paused of [false, true]) {
+  for (const conflicts of [false, true]) {
+    it(`commits pushed ${paused ? "after a person's Approve, while the merge queue is paused" : "while the change waits for a person's review"}, are reviewed or asked about${conflicts ? ", also when they conflict" : ""} (#619)`, async () => {
+      const p = await play(4, true);
+      await p.end(p.a, READY);
+      await p.end(p.a, BUILT, true);
+      await p.end(p.a, APPROVED);
+      const { git } = p.a.world;
+      const job = () => p.a.world.jobs()[p.a.world.key(ID)]!;
+      assert.equal(parkedOf(job())?.as, "needs-review");
+      const push = (): void => {
+        if (conflicts) git.conflicting.add(BRANCH);
+        git.remoteBranches.set(BRANCH, git.commit([conflicts ? git.main : p.head(p.a)!], ["src/b.ts"], "elsewhere", "person"));
+      };
+      if (paused) p.a.world.store.setValue(KEYS.mergeQueue, "paused");
+      else push();
+      await p.answer(p.a, APPROVE);
+      await p.look(p.a);
+      if (paused) {
+        push();
+        p.a.world.store.setValue(KEYS.mergeQueue, "started");
+      }
+      for (let n = 0; n < 3; n++) await p.look(p.a);
+      assert.equal(p.queued(p.a), undefined);
+      assert.deepEqual(p.roles(p.a), ["triage", "implement", "review", "review"]);
+      if (!conflicts) return;
+      await p.end(p.a, APPROVED);
+      assert.equal(p.queued(p.a), undefined);
+      assert.match(parkedOf(job())?.reason ?? "", /has commits that this branch lacks/);
+    });
+  }
 }
