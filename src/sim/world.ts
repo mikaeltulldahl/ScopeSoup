@@ -180,6 +180,11 @@ export interface WorldOptions {
   raises?: true;
   /** Now and then someone commits on an Item's branch while its reviewer works, here or on another machine that pushes it (#612). A profile of its own. */
   intrudes?: true;
+  /**
+   * While an Item is parked at its implement step with no answer yet, half of the drawn steps are a person's Start over on it, also while its
+   * implementor holds for a quick answer (#634).
+   */
+  startsOver?: true;
 }
 
 /** The review roles of a world that has them (#463). */
@@ -918,8 +923,10 @@ export class SimWorld {
       case "start-over": {
         const page = await this.page(action.item);
         if (!page?.parked?.canStartOver) return this.skip();
+        const kept = keepsOf(this.jobs()[this.key(action.item)])?.is;
         const got = await this.request("POST", "/api/start-over", { ref: this.key(action.item) }, action.item);
         if (got.status === 200) this.count("start-over");
+        if (got.status === 200 && kept === "holding") this.count("start-over-in-hold");
         return;
       }
       case "new-item": {

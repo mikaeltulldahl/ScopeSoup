@@ -60,6 +60,8 @@ export interface Snapshot {
   changes: Change[];
   runs: Run[];
   batches: Batch[];
+  /** The batch whose check on this machine was cut off (Stop, or Scope Soup stopped) and has not run again: its id. */
+  cutCheck?: string;
   sessions: Session[];
   runners: RunnerState[];
   usage: UsageSample | null;
@@ -107,7 +109,7 @@ export interface Snapshot {
   queue?: QueueHealth;
   /** Work of jobs that went that this machine could not push yet (#271), not while a job here owns the branch: a notice each. Absent when none. */
   /** `letGo`: a person's start over let go of the claim kept for it (#344). */
-  owedPushes?: { id: string; branch: string; error: string; since: string; letGo?: true }[];
+  owedPushes?: { id: string; branch: string; error: string; since: string; letGo?: true; heldBy?: string }[];
   /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (#171). Absent when none. */
   proposedRewrites?: ProposedRewriteView[];
 }
