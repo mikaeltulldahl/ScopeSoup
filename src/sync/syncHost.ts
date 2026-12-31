@@ -112,7 +112,7 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     const page = !since ? listing : {
       items: [...listing.items.filter((item) => !since.items.some((each) => each.ref.id === item.ref.id)), ...since.items],
       cursor: since.cursor,
-      removed: [...(listing.removed ?? []), ...(since.removed ?? [])],
+      removed: [...(listing.removed ?? []).filter((ref) => !since.items.some((each) => each.ref.id === ref.id)), ...(since.removed ?? [])],
       movedTo: { ...listing.movedTo, ...since.movedTo },
     };
     const refetched: Again<T>[] = [];

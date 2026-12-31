@@ -120,3 +120,46 @@ test("from drafts only to all of the meta branch: a cursor from the drafts' list
   assert.deepEqual(ids(store), ["M-1", "M-3"]);
   store.close();
 });
+
+test("another repository on the same host: the first pass reads all of the new one, and nothing of the old one stays (#617)", async () => {
+  const store = openStore(":memory:");
+  const from = (place: string) => keepCurrentHosts(store, new Map([["github", "all" as const]]), isDraftRow, AT, new Map([["github", place]]));
+  const old = fakeHost("github");
+  for (const id of ["1", "2", "3"]) old.put(work("github", id));
+  old.put(work("github", "4", { state: "done", hostState: "closed" }));
+  old.put(work("github", "5", { state: "abandoned", hostState: "closed" }));
+  from("harbour/tides");
+  await pass(store, old.host);
+  store.put({ ref: { host: "github", kind: "run", id: "9" }, pipeline: "ci" } as never, "sync", AT);
+  assert.deepEqual(ids(store), ["1", "2", "3", "4", "5"]);
+
+  // The same one at the next start: nothing goes, and the pass goes on from the cursor.
+  assert.equal(from("harbour/tides").rows, 0);
+  assert.notEqual(store.getValue(cursorKey("github", "work")), null);
+
+  // Issue 1 of the new one was changed before the old one's cursor.
+  const other = fakeHost("github");
+  other.put(work("github", "1", { title: "Lights" }));
+  other.put(work("github", "7"));
+  assert.deepEqual(from("harbour/lights"), { hosts: ["github"], rows: 3 }, "the two closed Items and the run");
+  // The open ones stay until the pass has read them: a job whose Item is not in the store is closed.
+  assert.deepEqual(ids(store), ["1", "2", "3"]);
+  await pass(store, other.host);
+  assert.deepEqual(ids(store), ["1", "7"]);
+  assert.equal(store.get<WorkItem>({ host: "github", kind: "work", id: "1" })?.title, "Lights");
+  assert.equal(from("harbour/lights").rows, 0);
+  assert.notEqual(store.getValue(cursorKey("github", "work")), null);
+});
+
+test("a store from before the repository was remembered loses nothing at the first start (#617)", async () => {
+  const store = openStore(":memory:");
+  const github = fakeHost("github");
+  github.put(work("github", "1"));
+  github.put(work("github", "2", { state: "done", hostState: "closed" }));
+  keep(store, { github: "all" });
+  await pass(store, github.host);
+  const cursor = store.getValue(cursorKey("github", "work"));
+  assert.equal(keepCurrentHosts(store, new Map([["github", "all" as const]]), isDraftRow, AT, new Map([["github", "harbour/tides"]])).rows, 0);
+  assert.deepEqual(ids(store), ["1", "2"]);
+  assert.equal(store.getValue(cursorKey("github", "work")), cursor);
+});

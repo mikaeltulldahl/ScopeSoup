@@ -6,8 +6,12 @@ import { uptime } from "node:os";
 import { endGroup, isWindows, ownProcessGroup } from "../hosts/platform.ts";
 import { endWindowsTree, trackSpawn, trackedWindow, windowAround } from "../hosts/processTree.ts";
 import { retryGitOnce } from "../hosts/gitRetry.ts";
+import { gitIn } from "../hosts/metaBranch/git.ts";
+import type { Reach } from "../hosts/reach.ts";
+import { longestMs, remoteAsked } from "../hosts/reach.ts";
 import { isSpawnRefused, retrySpawn, retrySpawnSync } from "../hosts/spawnRetry.ts";
 import { resolveExecutable } from "./executable.ts";
+import type { Session } from "../model/types.ts";
 
 export interface SpawnOptions {
   cwd: string;
@@ -115,6 +119,41 @@ export const realProcesses: ProcessControl = {
   },
 };
 
+/** How far a process's creation time may differ from the recorded session start and still be that session's. */
+const SPAWN_BEFORE_MS = 5 * 60_000;
+const SPAWN_AFTER_MS = 10_000;
+
+export type SessionProcess =
+  | { state: "gone" }
+  /** The session's own process, created at `createdMs`, is still there. */
+  | { state: "own"; createdMs: number }
+  /** Its pid belongs to another program now. */
+  | { state: "another"; why: string }
+  /** A process with its pid is there, but when it was created cannot be read: it may be the session's. */
+  | { state: "unknown" };
+
+/**
+ * What became of the process of a recorded session. A pid alone does not tell: pids are reused (Windows does it quickly,
+ * and a shutdown that hibernates does not reset the boot time), so the process must also have been created when the
+ * session started (at most SPAWN_BEFORE_MS before it was recorded) and not after the session ended.
+ */
+export async function sessionProcess(processes: Pick<ProcessControl, "isAlive" | "bootTimeMs" | "startTimeMs">, session: Pick<Session, "pid" | "startedAt" | "finishedAt">): Promise<SessionProcess> {
+  const { pid } = session;
+  if (pid === undefined || !processes.isAlive(pid)) return { state: "gone" };
+  const startedMs = Date.parse(session.startedAt);
+  if (startedMs < processes.bootTimeMs()) return { state: "another", why: `the machine restarted since, so process ${pid} is another program` };
+  const createdMs = await processes.startTimeMs(pid);
+  if (createdMs === null) return { state: "unknown" };
+  const created = new Date(createdMs).toISOString();
+  if (createdMs > startedMs + SPAWN_AFTER_MS || createdMs < startedMs - SPAWN_BEFORE_MS) {
+    return { state: "another", why: `process ${pid} was created at ${created}, not when the session started, so it is another program` };
+  }
+  if (session.finishedAt && createdMs > Date.parse(session.finishedAt)) {
+    return { state: "another", why: `process ${pid} was created at ${created}, after the session ended, so it is another program` };
+  }
+  return { state: "own", createdMs };
+}
+
 export interface GitResult {
   code: number;
   stdout: string;
@@ -149,3 +188,19 @@ const realGitOnce = (args: string[], cwd: string, input?: string, env?: Record<s
     if (!isSpawnRefused(error)) throw error;
     return { code: 1, stdout: "", stderr: (error as Error).message, failure: "" };
   });
+
+/**
+ * `realGit`, whose fetch, push, ls-remote and clone do not wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or
+ * are not run, with code 1 as when the remote refuses. As `realGit`, nothing ends them when Scope Soup stops: a push finishes.
+ */
+export function reachingGit(reach: Reach, limitMs: (command: string) => number = longestMs): Git {
+  return async (args, cwd, input, env) => {
+    if (remoteAsked(args) === null) return realGit(args, cwd, input, env);
+    try {
+      const { code, stdout, stderr } = await gitIn(cwd, { timeoutMs: limitMs, reach, env: process.env, terminal: true })(args, input, env);
+      return { code, stdout: stdout.toString("utf8"), stderr: stderr || (code === 0 ? "" : `git ${args.join(" ")} exited with code ${code}`) };
+    } catch (error) {
+      return { code: 1, stdout: "", stderr: (error as Error).message };
+    }
+  };
+}
