@@ -38,14 +38,14 @@ function origin(): TestRepo {
   return repo;
 }
 
-function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, network?: { reach: Reach; networkTimeoutMs: number }): Laptop {
+function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, network?: { reach: Reach; timeoutMs: () => number }): Laptop {
   const clone = cloneTestRepo(remote);
   cleanups.push(() => clone.cleanup());
   const clock = { ms: Date.parse(start) };
   // Fetching is done on every read, so that a laptop sees what the other one wrote.
   const host = createMetaBranchHost({
     repoDir: clone.dir, ref: REF, allowWrites: true, person: { name: machine, email: `${machine}@example.invalid` }, machine, idPrefix: prefix,
-    now: () => new Date((clock.ms += tickMs)).toISOString(), fetchIntervalMs: 0, ...network,
+    now: () => new Date((clock.ms += tickMs)).toISOString(), fetchIntervalMs: 0, ...(network ? { network: gitIn(clone.dir, network) } : {}),
     ...(beforePush ? { network: async (args, input, env) => (args.includes("push") && (await beforePush()), gitIn(clone.dir)(args, input, env)) } : {}),
   });
   cleanups.push(() => void host.stop?.());
@@ -146,11 +146,14 @@ test("while the remote hangs, the first try of a renewal waits for it and those 
   const silent = await silentRemote();
   cleanups.push(silent.close);
   let ms = 0;
-  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, { reach: createReach({ now: () => ms, answerMs: 900, pauseMs: 120_000 }), networkTimeoutMs: 1000 });
+  // Short only while the remote is silent: a slow computer must not end an honest push.
+  let timeoutMs = 60_000;
+  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, { reach: createReach({ now: () => ms, answerMs: 900, pauseMs: 120_000 }), timeoutMs: () => timeoutMs });
   for (const title of ["First", "Second"]) await (a.host.write?.createWork?.({ title, state: "todo", lane: "todo" }) as Promise<unknown>);
   assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
   const tip = a.clone.git(["rev-parse", REF]);
   a.clone.git(["remote", "set-url", "origin", silent.url]);
+  timeoutMs = 1000;
   a.clock.ms += 61 * 60_000;
   const attempt = (id: string, says: RegExp): Promise<void> => assert.rejects(a.actions.claim(ref(id), untilFrom(a, 120), at(a)), (error: Error) => error instanceof WriteLater && says.test(error.message));
   await attempt("A-1", /did not (finish|answer)/);
@@ -168,6 +171,7 @@ test("while the remote hangs, the first try of a renewal waits for it and those 
   assert.equal(silent.asked(), asked + 1, "only the question, which no claim waits for");
   assert.equal(a.clone.git(["rev-parse", REF]), tip, "nothing waits for a later push");
   a.clone.git(["remote", "set-url", "origin", remote.dir]);
+  timeoutMs = 60_000;
   ms = 240_000;
   for (const id of ["A-1", "A-2"]) assert.deepEqual(await a.actions.claim(ref(id), untilFrom(a, 120), at(a)), { won: true });
 });
