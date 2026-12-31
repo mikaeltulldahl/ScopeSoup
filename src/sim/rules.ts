@@ -1086,7 +1086,9 @@ export const RULES: Rule[] = [
       // Escalated once is handled: what a person answers to the escalation is theirs to decide.
       const escalated = (memo.escalated ??= {}) as Record<string, true>;
       return first(o.git.mainMoves.filter((m) => m.how === "session untold"), (m) => {
-        // Judged by the machine whose implementor merged (multiplayer: another machine's session is that machine's to escalate).
+        // Judged by the machine whose implementor merged (multiplayer: another machine's session is that machine's to escalate, also when
+        // one ran on the Item here).
+        if (o.machine && m.machine && m.machine !== o.machine) return null;
         if (!o.sessions.some((s) => s.role === "implement" && `${s.subject.host}:${s.subject.kind}:${s.subject.id}` === m.item)) return null;
         const i = o.items.find((each) => each.key === m.item);
         // Escalated here, or by another machine (multiplayer): its question line in the Item's shared log says so.

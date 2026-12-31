@@ -664,6 +664,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const elsewhere = obs({ action: tick, git: gitObs(g), items: [item("A-1", SLOT)] });
     assert.equal(fires("E4", elsewhere, elsewhere, elsewhere, elsewhere), null);
   });
+  it("E4", "with several machines the one that made the untold merge is judged, also when another ran a session on the Item (#543)", () => {
+    const g = new FakeGit();
+    g.machine = "laptop-b";
+    g.mergeToMain(g.commit([g.main], ["src/a.ts"], "work", "agent"), "session untold", key("A-1"));
+    const session = { ref: { host: "scopesoup", kind: "session" as const, id: "s1" }, role: "implement" as const, subject: { host: "metaBranch", kind: "work" as const, id: "A-1" }, status: "cancelled" as const, attempt: 1, startedAt: AT };
+    const on = (machine: string) => obs({ machine, action: tick, git: gitObs(g), items: [item("A-1", SLOT)], sessions: [session] });
+    const [a, b] = [on("laptop-a"), on("laptop-b")];
+    assert.equal(fires("E4", a, a, a, a), null);
+    assert.match(fires("E4", b, b, b, b) ?? "", /without being told/);
+  });
   it("E5", "the queue merged an Item's change and its implementor merges it again (#238)", () => {
     const g = new FakeGit();
     g.mergeToMain(g.commit([g.main], ["src/a.ts"], "work", "agent"), "queue", key("A-1"));

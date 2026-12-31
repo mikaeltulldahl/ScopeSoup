@@ -427,12 +427,25 @@ describe("on GitHub, the rules across machines read what a person did there, and
   });
 });
 
+const on = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
+
 it("G1: seed 930003, shrunk: another machine took an Item whose claim here had run out, asked a person and let go, before this one restarted (#543)", async () => {
-  const on = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
   const result = await playMulti(930003, { machines: 3, items: 4, level: 3, slots: 2, steps: 150, profile: "normal" }, undefined, [
     on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 10_800_000 }),
     on(2, { kind: "tick" }), on(2, { kind: "end", item: "A-1", v: 837869 }), on(2, { kind: "tick" }),
     on(0, { kind: "restart" }), on(0, { kind: "tick" }),
   ], "G1");
   assert.deepEqual(result.failures.filter((f) => f.rule === "G1").map((f) => f.message), []);
+});
+
+it("E4: seed 7010 at level 4, shrunk: the other machine's implementor merged untold, and this machine had run a session on the Item (#543)", async () => {
+  const result = await playMulti(7010, { machines: 2, items: 4, level: 4, slots: 2, steps: 150, profile: "calm", long: false, personReviews: true, reviewers: "parallel" }, undefined, [
+    on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-1", v: 981999 }), on(1, { kind: "tick" }), on(1, { kind: "end", item: "A-4", v: 192707 }),
+    on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 1860000 }), on(0, { kind: "tick" }), on(1, { kind: "sync" }),
+    on(0, { kind: "clock", ms: 10800000 }), on(1, { kind: "tick" }), on(1, { kind: "end", item: "A-1", v: 407599 }), on(0, { kind: "sync" }),
+    on(0, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "tick" }),
+    // The machine that merged says so.
+    on(1, { kind: "tick" }), on(1, { kind: "tick" }), on(1, { kind: "tick" }),
+  ], "E4");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "E4").map((f) => f.message), []);
 });

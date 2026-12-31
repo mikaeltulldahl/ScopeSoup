@@ -68,7 +68,7 @@ export interface GitObs {
   deleted: { ref: string; madeBy?: { item?: string; scopesoup: boolean }; unmerged: boolean }[];
   /** The remote's branches this machine deleted, with whether their head was not on main then (#342). */
   remoteDeleted: { branch: string; sha: string; unmerged: boolean }[];
-  mainMoves: { sha: string; how: string; item?: string }[];
+  mainMoves: { sha: string; how: string; item?: string; machine?: string }[];
   contains(ancestor: string, descendant: string): boolean | null;
   commit(sha: string): Commit | undefined;
   /** How many commits on `until` since `since` touch any of `paths` (as `git log since..until -- paths` counts them); an unknown `since` counts as one. */
