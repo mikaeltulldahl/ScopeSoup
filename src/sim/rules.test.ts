@@ -298,6 +298,23 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A5", obs({ items: left })), null);
     assert.equal(fires("A5", obs({ action: tick, draining: true, items: left })), null);
   });
+  it("A6", "the level raised inside the tick: only an Item the line names at a step above the level it had read may wait for a slot (#543)", () => {
+    const says = (level: number, named: string) => `Nothing was started because 2 items wait at a step above level ${level} (Triage) (${named}); no item is ready.`;
+    const waiting = (cause: "level" | "slot", role: "triage" | "implement") => item("A-1", { kind: "start", role, cause });
+    const inside: Action = { kind: "inside-tick", inner: { kind: "level", to: 3 }, after: 4 };
+    const before = obs({ level: 1, items: [waiting("level", "implement")] });
+    const at = (idle: string, over: Partial<Observation> = {}) => obs({ action: inside, level: 3, items: [waiting("slot", "implement")], tick: report({ idle }), ...over });
+    for (const named of ["A-1 at implement, A-3 at implement", "A-3 at implement, A-1 at implement"]) assert.equal(fires("A6", before, at(says(1, named))), null, named);
+    const wrong: [string, Observation][] = [
+      ["another Item is named", at(says(1, "A-11 at implement, DA-1 at implement"))],
+      ["the line gives another reason", at("Nothing was started because no item is ready.")],
+      ["the line names a level the tick had not read", at(says(2, "A-1 at implement"))],
+      ["the step needed no higher level", at(says(1, "A-1 at triage"), { items: [waiting("slot", "triage")] })],
+      ["the next tick still says so", at(says(1, "A-1 at implement"), { action: tick })],
+    ];
+    for (const [why, o] of wrong) assert.match(fires("A6", before, o) ?? "", /yet A-1 waits only for a slot/, why);
+    assert.match(fires("A6", obs({ level: 3 }), at(says(1, "A-1 at implement"))) ?? "", /yet A-1 waits only for a slot/, "the level was not raised");
+  });
   it("A6", "idle with no session while an Item waits only for a slot", () => {
     assert.match(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [item("A-1", SLOT)] })) ?? "", /waits only for a slot/);
     // A hand-over this tick's settle left owed needs no slot: the next tick makes it (#282). One owed since before the tick does not wait.
@@ -1493,6 +1510,26 @@ test("B4: seed 3028 with a raised level, shrunk: a person holds the Item whose t
     { kind: "close", item: "A-4", state: "done" },
     { kind: "tick" },
     { kind: "release", item: "A-2" },
+    { kind: "tick" },
+  ]);
+});
+
+test("A6: seed 930006, shrunk: the level is raised inside a tick that had read the lower one (#543)", async () => {
+  await holdsOn("A6", { items: 3, level: 4, slots: 3, steps: 250, profile: "rough", personReviews: true, meanwhile: true }, [
+    { kind: "tick" },
+    { kind: "end", item: "A-1", v: 962940 },
+    { kind: "inside-tick", inner: { kind: "answer", item: "A-1", v: 468772 }, after: 11 },
+    { kind: "answer", item: "A-1", v: 755788 },
+    { kind: "tick" },
+    { kind: "clock", ms: 10800000 },
+    { kind: "tick" },
+    { kind: "end", item: "A-1", v: 905237 },
+    { kind: "level", to: 1 },
+    { kind: "inside-tick", inner: { kind: "edit", item: "A-3", v: 797933 }, after: 2 },
+    { kind: "clock", ms: 10800000 },
+    { kind: "end", item: "A-3", v: 859818 },
+    { kind: "end", item: "A-2", v: 87328 },
+    { kind: "inside-tick", inner: { kind: "level", to: 3 }, after: 4 },
     { kind: "tick" },
   ]);
 });

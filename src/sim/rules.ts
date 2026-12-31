@@ -16,7 +16,7 @@ import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { W } from "./waits.ts";
-import { implementBegun, isBusy, newWork, personHolds, stageLane, unreadChildKey, wText } from "./waits.ts";
+import { implementBegun, isBusy, newWork, personHolds, stageLane, STEP_LEVEL, unreadChildKey, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { actorParts } from "../core/holdings.ts";
 import { personScope } from "../core/scope.ts";
@@ -474,7 +474,10 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      // The level was raised inside the tick: the line names the level the tick had read, and the Item among those at a step above it.
+      const raised = (i: ItemObs): boolean => !!prev && meanwhile(o) && i.w.kind === "start" && prev.level < STEP_LEVEL[i.w.role] && STEP_LEVEL[i.w.role] <= o.level
+        && new RegExp(`above level ${prev.level} \\([^)]*\\) \\((?:[^)]*, )?${i.id} at ${i.w.role}\\b`).test(o.tick!.idle!);
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !raised(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
