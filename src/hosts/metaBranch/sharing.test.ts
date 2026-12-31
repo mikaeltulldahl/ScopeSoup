@@ -83,7 +83,7 @@ interface Laptop {
 /** A machine with a clone. `wrapped`: its network can be switched off; without it the adapter runs its own git (and `stop()` ends it). */
 function laptop(origin: TestRepo, machine: string, prefix: string, more: Partial<MetaBranchConfig> = {}, clone = cloneTestRepo(origin), wrapped = true): Laptop {
   cleanups.push(() => clone.cleanup());
-  const offline = { on: false, timeoutMs: more.networkTimeoutMs ?? 60_000 };
+  const offline = { on: false, timeoutMs: typeof more.networkTimeoutMs === "number" ? more.networkTimeoutMs : 60_000 };
   // The time limit can change during a test: a short one while a hook hangs, a long one after, so a slow machine does not end an honest push.
   const network: RunGit = async (args, input, env) => (offline.on ? { code: 128, stdout: Buffer.alloc(0), stderr: "fatal: the network is down (test)" } : gitIn(clone.dir, { timeoutMs: offline.timeoutMs })(args, input, env));
   const host = createMetaBranchHost({ repoDir: clone.dir, ref: REF, allowWrites: true, person: { name: `Person ${machine}`, email: `${machine}@example.invalid` }, machine, idPrefix: prefix, now: clock(), ...(wrapped ? { network } : {}), ...more });
