@@ -6,7 +6,7 @@ import type { Actor, Change, Ref, WorkItem } from "../../model/types.ts";
 import { FETCH_WITHIN_MS } from "../../ports/host.ts";
 import type { Reach } from "../reach.ts";
 import type { Capability, ChangePort, Cursor, Host, HostInfo, Page, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../../ports/host.ts";
-import type { RunGit } from "./git.ts";
+import type { GitInOptions, RunGit } from "./git.ts";
 import { checkRepoRoot, gitIn, readMetaTree, resolveRef } from "./git.ts";
 import type { MetaFormat } from "./format.ts";
 import { META_FORMAT, writeProblem } from "./format.ts";
@@ -66,7 +66,7 @@ export interface MetaBranchConfig {
   /** With writes: the most a log may hold after one of this machine's appends. Default 768 KB. */
   maxAppendLogBytes?: number;
   /** The time limit of fetch, push and ls-remote (a pre-push hook may be slow). Default 5 minutes. */
-  networkTimeoutMs?: number;
+  networkTimeoutMs?: GitInOptions["timeoutMs"];
   /** The time limit of each git call of `work.fetch`, which a person waits for. Default `FETCH_WITHIN_MS`. */
   fetchWithinMs?: number;
   /** What is known of whether the remote answers, shared with this process's other git (#589). */
@@ -279,6 +279,10 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
       // Also when it fails: the sync after it must not wait for the same remote with the long time limit.
       lastFetch = Date.parse(now());
       await writer?.fetch();
+    },
+    async share() {
+      await ready();
+      return fetchWhenDue(true);
     },
   };
 

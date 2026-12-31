@@ -32,7 +32,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -45,12 +45,12 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { logsRead, othersLines, recoverFromLogs } from "./recover.ts";
+import { headIsChange, logsRead, othersLines, recoverFromLogs, restartedSince } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
 import { driveQueue, settleQueueBelowLevel4 } from "./queueMerge.ts";
-import { checkHoldings, readHoldings, WorkNotFound } from "./workspaces.ts";
+import { checkHoldings, ClonesRefused, readHoldings, WorkNotFound } from "./workspaces.ts";
 import { awaitsImplement, retriageCandidate, triagingOn, recheckPromptText, staleTriage, startRecheck } from "./recheck.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { clock } from "../core/forecast.ts";
@@ -210,7 +210,7 @@ function endStepSession(ctx: Context, key: string, job: Job, item: WorkItem | nu
  * counts too: the host shows it until it is let go. It is released, again on each tick until that works.
  */
 async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkItem[]): Promise<void> {
-  const { actions, store } = ctx.deps;
+  const { actions, runner, store } = ctx.deps;
   if (!actions.claims || !actions.claimant) return;
   const live = new Set(store.list<Session>("session").filter(isLive).map((each) => refKey(each.subject)));
   // A push a person's To do or Triage move here let go of keeps no claim (`letGoOwedClaim`).
@@ -236,6 +236,23 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     const owes = item.state !== "done" && item.state !== "abandoned" && owed.has(key) && !othersAsk(ctx, item);
     if (owes) continue;
     if (!claim || holds || live.has(key)) continue;
+    // The store was lost with a job whose work is only here, and the Item's log starts it as new: owed as any other push, so the claim
+    // stays and the board shows it, and no other machine starts the Item without that work. When a person's To do, Triage or Start over is
+    // the log's last word, no claim is kept for it (`letGoOwedClaim`).
+    if (!job && item.state !== "done" && item.state !== "abandoned" && !readOwedPushes(store).some((each) => each.item === key)) {
+      const branch = workBranch(item.ref);
+      let local: boolean;
+      try {
+        local = (await runner.unpushed?.(branch, undefined, true)) ?? false;
+      } catch {
+        continue; // Not known now: asked again at the next tick. The claim is not renewed for it, so it lapses if this lasts.
+      }
+      if (ctx.jobs[key]) continue;
+      if (local) {
+        owePush(ctx, { item: item.ref, branch }, "Not tried yet.", `${item.ref.id} has work on ${branch} found only here, and no job`, restartedSince(item) ? true : undefined);
+        if (!restartedSince(item)) continue;
+      }
+    }
     // A wait names its park (`parkSet`): the meta log's fold drops a line identical to an earlier one, so the release after a second
     // park in the same second as the first must not be the first park's line again.
     const reason = job && waitsForAnswer(job)
@@ -256,10 +273,12 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
  * pushed it before its notice was taken, then the store was lost). It is merged, whoever put it there (#238): the merge is
  * written and the Item closed, rather than built and merged again.
  */
-async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
+async function mergedMeanwhile(ctx: Context, key: string, item: WorkItem | undefined): Promise<void> {
   const { actions, runner } = ctx.deps;
   const rebuilt = ctx.jobs[key];
   if (!rebuilt?.head || !actions.closesItself || parkedOf(rebuilt) || rebuilt.at.kind === "merged") return;
+  // A review of nothing committed names main's own commit: main holds it, and nothing merged (#668).
+  if (!headIsChange(rebuilt, logOf(item))) return;
   const { head, branch } = rebuilt;
   let tip: string;
   try {
@@ -895,8 +914,13 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
   if (config.workspaces.kind === "pool" && !readHoldings(store).holdings[job.workspace]?.held) {
     let wait: string | null;
     try {
-      wait = await runner.takeWorkspace(job.item, job.workspace, job.branch, job.head);
+      wait = await runner.takeWorkspace(job.item, job.workspace, job.branch, job.head, true);
     } catch (error) {
+      if (error instanceof ClonesRefused) {
+        // A person is asked only by the machine that holds the Item, as below.
+        if (await holdFor(ctx, job)) await parkClones(ctx, job, error);
+        return;
+      }
       if (error instanceof WorkNotFound) {
         backToImplement(ctx, job, `The hand-over of ${item.ref.id} is not done: ${error.message}.`);
         return;
@@ -907,6 +931,18 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
       ctx.say("orchestrator.workspace_wait", `The hand-over of ${item.ref.id} waits: ${wait}. It goes on when a clone is free.`, key);
       return;
     }
+  }
+  // Where work is shared, an approved change is not handed to the queue before the remote can be read, as commits may have been pushed to its branch (#619): it
+  // stays owed, said once.
+  if (readsBeforeQueue(ctx, job)) {
+    try {
+      await runner.pushedHead?.(job.branch);
+    } catch (error) {
+      if (jobNow(store, ctx.jobs, key) !== job) return;
+      if (error instanceof RemoteUnread) return waitForRemote(ctx, job, errorText(error));
+    }
+    if (jobNow(store, ctx.jobs, key) !== job) return;
+    remoteRead(ctx, job);
   }
   // An answer to a failed hand-over came from a wait that held no claim (#271): the Item is claimed before the hand-over again.
   if (await claimHere(job)) await retryHandOver(ctx, job, item);
@@ -1235,7 +1271,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // A new store (data/ deleted): jobs and answers come back from the items' logs (meta branch). One whose change main holds already
   // merged while nothing here knew (the merge queue pushed it before its notice was taken, then the store was lost).
   for (const key of recoverFromLogs(ctx, items)) {
-    await mergedMeanwhile(ctx, key);
+    await mergedMeanwhile(ctx, key, itemByKey.get(key));
     // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
     const local = jobs[key] && parkedOf(jobs[key]) ? await hasLocalWork(ctx, jobs[key]) : false;
     const rebuilt = jobNow(store, jobs, key);
@@ -1736,8 +1772,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const head = step === "review" || (step === "implement" && job.resumeWith !== undefined) ? job.head : undefined;
       let noWorkspace: string | null;
       try {
-        noWorkspace = await runner.takeWorkspace(job.item, job.workspace, job.branch, head);
+        noWorkspace = await runner.takeWorkspace(job.item, job.workspace, job.branch, head, step === "review");
       } catch (error) {
+        if (error instanceof ClonesRefused) {
+          // Only the machine that holds the Item asks a person: another may be at work on it, by its own clock.
+          if (await holdFor(ctx, job)) await parkClones(ctx, job, error);
+          continue;
+        }
         if (error instanceof WorkNotFound) {
           backToImplement(ctx, job, `${label} does not start: ${error.message}.`);
           continue;
@@ -1755,6 +1796,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (step === "review" && !job.nothingLeft) {
         const empty = await emptyBranch(ctx, job);
         if (empty) {
+          // On the remote, and the branch here could not be moved to it (#618): a person frees it, nothing is implemented again.
+          const held = await workNotMoved(ctx, job);
+          if (held) {
+            if ("ask" in held) {
+              if (await holdFor(ctx, job)) await parkToRepeat(ctx, job, held.ask);
+            } else ctx.say("orchestrator.remote_wait", `${label} waits: ${held.wait}.`, key);
+            continue;
+          }
           backToImplement(ctx, job, `${label} does not start: ${empty}`);
           continue;
         }
