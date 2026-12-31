@@ -189,7 +189,7 @@ function cardWait(situation: Situation, ctx: TurnContext): Wait {
   // `paused` is every role's.
   const on = (state: string): string => (snapshot.paused && state === "started" ? "paused" : state);
   // Without a job the change says which step is next. With no project configuration the divider says whether a triage is still to come.
-  const next = job || !change || startsOver(situation, ctx) ? undefined : lane === "in-review" && !currentVerdicts(change).some((verdict) => verdict.value === "fail") ? "review" : "implement";
+  const next = job || !change || startsOver(situation, ctx) || startedAgain(situation, ctx) ? undefined : lane === "in-review" && !currentVerdicts(change).some((verdict) => verdict.value === "fail") ? "review" : "implement";
   return boardWait(item, ctx.index, {
     now: ctx.now.toISOString(),
     switches: { triage: on(triage), implement: on(implement), review: on(review), mergeQueue },
@@ -402,13 +402,9 @@ function progressTurn(situation: Situation, w: Wait, ctx: TurnContext): Draft {
 function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnContext): Draft {
   const { session } = situation;
   const since = change.updatedAt;
-  // A pull request that is not an item branch and was not handed back is not Scope Soup's to review.
-  if (change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL)) {
-    const again = !ctx.index.jobByWork.has(refKey(situation.item.ref)) && restartedSince(situation.item) !== undefined;
-    return { actor: "nobody", tone: "waiting", since, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it${again ? ", and starts the Item again once it is closed" : ""}` };
-  }
+  if (isPersons(change)) return personsTurn(situation, change, ctx);
   if (w.kind !== "start") return { actor: "agent", tone: "waiting", since, reason: "the next tick goes on with it" };
-  const idle = noJobTurn(situation, change, ctx);
+  const idle = noJobTurn(situation, change, w, ctx);
   if (idle) return idle;
   const { level } = ctx.index.snapshot;
   // What only the host's change says goes before the causes that are Scope Soup's own, but not before a wait of the job itself.
@@ -430,14 +426,35 @@ function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnCont
   return startTurn(w, w.role === "implement" ? { lead: "its implement step is next", free: "waiting for an implementor session", since } : { lead: "its review is next", free: "waiting for a reviewer session", since }, situation, ctx);
 }
 
+/** A pull request that is not an item branch and was not handed back is not Scope Soup's to review. */
+const isPersons = (change: Change): boolean => change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL);
+
+/** The card of an Item that a person's own pull request covers: it holds the Item until it is closed. */
+function personsTurn({ item }: Situation, change: Change, ctx: TurnContext): Draft {
+  const again = !ctx.index.jobByWork.has(refKey(item.ref)) && restartedSince(item) !== undefined;
+  return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it${again ? ", and starts the Item again once it is closed" : ""}` };
+}
+
 /**
- * Scope Soup's own open pull request with no job on its Item (a person started it again, or the store was lost): no reviewer comes (#655).
- * Not on the meta branch, where a change is its Item's own; nor one handed back, or that a hold or an approval speaks for.
+ * Whether the Item's change is Scope Soup's own open pull request and no job here goes on with it (a person started the Item again, or
+ * the store was lost): no reviewer comes then (#655). Not on the meta branch, where a change is its Item's own; nor one handed back, or
+ * that a hold or an approval speaks for.
  */
-function noJobTurn({ item, approved }: Situation, change: Change, ctx: TurnContext): Draft | undefined {
-  if (change.branch === undefined || change.ref.id === item.ref.id || (change.labels ?? []).includes(HANDBACK_LABEL)) return undefined;
-  if (approved || item.holder || item.handedBack || ctx.index.jobByWork.has(refKey(item.ref))) return undefined;
-  if (!item.backlog && restartedSince(item)) return { actor: "agent", tone: "waiting", since: change.updatedAt, reason: "a person started it again; its triage is next" };
+function ownWithNoJob({ item, change, approved }: Situation, ctx: TurnContext): boolean {
+  if (!change || change.state !== "open" || !change.branch?.startsWith(ITEM_BRANCH_PREFIX) || change.ref.id === item.ref.id || (change.labels ?? []).includes(HANDBACK_LABEL)) return false;
+  return !approved && !item.holder && !item.handedBack && !ctx.index.jobByWork.has(refKey(item.ref));
+}
+
+/** Such an Item that a person started again: its triage is next. */
+const startedAgain = (situation: Situation, ctx: TurnContext): boolean => ownWithNoJob(situation, ctx) && !situation.item.backlog && restartedSince(situation.item) !== undefined;
+
+function noJobTurn(situation: Situation, change: Change, w: Extract<Wait, { kind: "start" }>, ctx: TurnContext): Draft | undefined {
+  const { item } = situation;
+  if (!ownWithNoJob(situation, ctx)) return undefined;
+  // A person's pull request beside it holds the Item all the same.
+  const persons = (ctx.index.changesByWork.get(refKey(item.ref)) ?? []).find((each) => each.state === "open" && isPersons(each));
+  if (persons) return personsTurn(situation, persons, ctx);
+  if (startedAgain(situation, ctx)) return startTurn(w, { lead: "a person started it again: triage next", since: change.updatedAt }, situation, ctx);
   return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `its pull request is open and no agent works on it; to start it again, move it to ${item.backlog ? "To do" : "Backlog and back to To do"}` };
 }
 

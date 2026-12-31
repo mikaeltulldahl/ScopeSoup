@@ -1475,8 +1475,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   async function logRestart(work: WorkItem, restart: "todo" | "triage", via: string): Promise<string | undefined> {
     if (options.hostEdit?.restart && work.ref.host === options.hostEdit.host) {
-      // A machine whose first session runs has no line there yet: its claim, or the job here, says there is work.
-      if (!logOf(work).some((line) => line.by.agent) && !loadJobs(store)[refKey(work.ref)] && !work.holder?.actor.bot) return undefined;
+      // A machine whose first session runs has no line there yet: its claim, or the job here, says there is work. So does an open pull
+      // request from the Item's branch, which holds the Item without a restart (#655).
+      const key = refKey(work.ref);
+      const own = store.list<Change>("change").some((change) => change.state === "open" && change.branch === workBranch(work.ref) && change.works.some((each) => refKey(each) === key));
+      if (!own && !logOf(work).some((line) => line.by.agent) && !loadJobs(store)[key] && !work.holder?.actor.bot) return undefined;
       try {
         await options.hostEdit.restart(work.ref, by(), restart, via);
       } catch (error) {

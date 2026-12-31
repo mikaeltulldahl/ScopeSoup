@@ -10,7 +10,7 @@ import { SimWorld } from "./world.ts";
 
 const ID = "1001";
 type Way = "backlog" | "move" | "start-over" | "lost";
-type Whose = "own" | "person";
+type Whose = "own" | "person" | "both";
 
 async function tick(w: SimWorld, sync = false): Promise<void> {
   w.step++;
@@ -32,19 +32,20 @@ async function parked(way: Way): Promise<SimWorld> {
   return w;
 }
 
-const pull = (w: SimWorld, whose: Whose): Change => ({
-  ref: { host: "github", kind: "change", id: "2001" }, title: "Tide table", author: { id: "robin", name: "robin" }, state: "open", draft: false, target: "main",
+const pull = (w: SimWorld, whose: "own" | "person", id = "2001"): Change => ({
+  ref: { host: "github", kind: "change", id }, title: "Tide table", author: { id: "robin", name: "robin" }, state: "open", draft: false, target: "main",
   branch: whose === "own" ? `scopesoup/${ID}` : "robin/fix", revisions: [{ id: "a".repeat(40), sha: "a".repeat(40), createdAt: "2026-01-01T00:00:00Z" }], verdicts: [], labels: [], works: [w.ref(ID)], updatedAt: "2026-01-01T00:00:00Z",
 });
 
 /** What the board shows four minutes after the person's move, and what the move said. */
 async function played(way: Way, whose: Whose) {
   const w = await parked(way);
-  const open = pull(w, whose);
+  const open = pull(w, whose === "own" ? "own" : "person");
+  const beside = whose === "both" ? [pull(w, "own", "2002")] : [];
   const lists = (items: Change[]): void => {
     w.host.changes!.listChanges = async () => ({ items, cursor: "x" });
   };
-  lists([open]);
+  lists([...beside, open]);
   await tick(w, true);
   assert.ok(parkedOf(w.jobs()[w.key(ID)]!), "the job is parked");
   const post = async (path: string, body: object): Promise<void> => {
@@ -68,7 +69,7 @@ async function played(way: Way, whose: Whose) {
     for (let n = 0; n < 4; n++) await tick(w, true);
     return { live: w.liveFor(ID) !== undefined && w.liveFor(ID) !== null, reason: ((await w.page(ID)) as unknown as { reason: string }).reason };
   };
-  return { said, open: await settle(), closed: async () => { lists([{ ...open, state: "closed" }]); return settle(); } };
+  return { said, open: await settle(), closed: async () => { lists([...beside, { ...open, state: "closed" }]); return settle(); } };
 }
 
 describe("a person starts an Item again while its pull request is open", { concurrency: 1 }, () => {
@@ -88,6 +89,30 @@ describe("a person starts an Item again while its pull request is open", { concu
       assert.ok(after.live, after.reason);
     });
   }
+
+  test("with both open it waits for the person's, says so, and starts once that is closed", async () => {
+    const { open, closed } = await played("move", "both");
+    assert.equal(open.live, false);
+    assert.equal(open.reason, "open pull request by robin; Scope Soup does not review it, and starts the Item again once it is closed");
+    const after = await closed();
+    assert.ok(after.live, after.reason);
+  });
+
+  test("an Item with no line in its record: the way the card names starts it", async () => {
+    const w = new SimWorld({ items: 1, level: 3, slots: 1, on: "github" });
+    await w.init(1);
+    w.host.changes!.listChanges = async () => ({ items: [pull(w, "own")], cursor: "x" });
+    await tick(w, true);
+    await tick(w, true);
+    assert.ok(!w.liveFor(ID));
+    assert.match(((await w.page(ID)) as unknown as { reason: string }).reason, /^its pull request is open and no agent works on it; to start it again, move it to Backlog and back/);
+    for (const lane of ["backlog", "todo"]) {
+      assert.equal((await w.request("POST", "/api/item/edit", { ref: w.key(ID), lane }, ID)).status, 200);
+      await tick(w, true);
+    }
+    for (let n = 0; n < 3; n++) await tick(w, true);
+    assert.ok(w.liveFor(ID), ((await w.page(ID)) as unknown as { reason: string }).reason);
+  });
 
   test("a machine that lost its store starts nothing on the Item, and the card does not wait for a reviewer", async () => {
     const { open } = await played("lost", "own");
