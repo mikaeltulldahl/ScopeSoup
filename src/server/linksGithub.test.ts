@@ -14,6 +14,7 @@ import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.
 import { type Job, loadJobs, saveJobs, settledOf } from "../orchestrator/jobs.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
+import { arrives, signal } from "../testing/arrives.ts";
 import { createServer } from "./server.ts";
 
 test("Related and Conflicts with on GitHub are a links line in the issue's record, with no comment: shown as kept there, read by another machine, removed from either Item", async () => {
@@ -61,7 +62,7 @@ test("Related and Conflicts with on GitHub are a links line in the issue's recor
 });
 
 // One machine of a board on a shared fake GitHub, its store synced once at the start.
-async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change?: (host: ReturnType<typeof createGitHubHost>) => void, syncMs = 0) {
+async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change?: (host: ReturnType<typeof createGitHubHost>) => void, slow: { edited?: () => void; beforeSync?: () => Promise<void> } = {}) {
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine(name), login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
@@ -71,9 +72,14 @@ async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change
   change?.(host);
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
   let syncs = 0;
-  const server = createServer({ store, port: 0, hostEdit: { host: "github", edit: actions.editItem!, logsLinks: loggedLinkTypes(host.write) }, syncNow: async () => {
+  const edit: NonNullable<typeof actions.editItem> = async (...args) => {
+    const done = await actions.editItem!(...args);
+    slow.edited?.();
+    return done;
+  };
+  const server = createServer({ store, port: 0, hostEdit: { host: "github", edit, logsLinks: loggedLinkTypes(host.write) }, syncNow: async () => {
     syncs++;
-    if (syncMs > 0) await new Promise((resolve) => setTimeout(resolve, syncMs));
+    await slow.beforeSync?.();
     await sync.refreshNow();
   } });
   const base = (await server.start()).url;
@@ -170,12 +176,20 @@ test("the Edit endpoint's blockers from a store that is behind add to GitHub's a
 
 test("link requests share the syncs after them: each waits for one that began after its write, and those that end while one runs share the next", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5]);
-  // A sync that takes longer than a link write, so the later writes end while one runs.
-  const a = await machine(fake, "laptop-a", undefined, 300);
+  // The first sync goes on once the four links are written, so the later writes end while it runs.
+  const written = signal();
+  let edits = 0;
+  const a = await machine(fake, "laptop-a", undefined, {
+    edited: () => {
+      if (++edits === 4) written.come();
+    },
+    beforeSync: () => arrives("the four links", written.came),
+  });
   try {
     const before = a.syncs();
     const answers = await Promise.all(["2", "3", "4", "5"].map((id) => a.post("/api/item/link", { ref: "github:work:1", add: { type: "related", item: id } })));
     assert.deepEqual(answers, [200, 200, 200, 200]);
+    assert.equal(edits, 4);
     assert.ok(a.syncs() - before < 4, `${a.syncs() - before} syncs`);
     assert.deepEqual(await a.links("1"), ["related 2", "related 3", "related 4", "related 5"]);
   } finally {

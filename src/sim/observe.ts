@@ -156,8 +156,6 @@ export interface Observation {
   retriageShare: number;
   /** The waiting caps the configuration holds. */
   caps: { triage: number; work: number };
-  /** The snapshot's caps are the last tick's, and the configuration's were changed since (inside this tick): its cards are a tick behind. */
-  capsBehind?: boolean;
   fair: boolean;
   items: ItemObs[];
   sessions: Session[];
@@ -323,9 +321,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const holds = (sha: string | undefined): boolean => sha !== undefined && world.git.contains(job.head!, sha) === true;
     return !holds(world.git.branches.get(job.branch)) && !holds(world.git.remoteBranches.get(job.branch)) && !holds(world.git.main);
   };
-  // The Items a change is open or merged for: another's holds the Item back, and with its own (work from before, its job gone) the card
-  // is at the change's stage, whose words are not a To do card's.
-  const covered = new Set(store.list<Change>("change").filter((change) => change.state === "open" || change.state === "merged").flatMap((change) => change.works.map(refKey)));
+  // The Items a change that is not their own work is open or merged for.
+  const covered = new Set(store.list<Change>("change").filter((change) => change.state === "open" || change.state === "merged").flatMap((change) => change.works.filter((work) => !(work.host === change.ref.host && work.id === change.ref.id)).map(refKey)));
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
@@ -356,7 +353,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(job ? { phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}) } : {}),
       facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item), ...(clearWithoutTriage(item) ? { skipsTriage: true } : {}) },
       world: {
-        now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
+        now: at, switches, level: world.configNow.level, usageHolds: () => usageReserve, paceHolds: () => live.length === 0 && kickBlocked, waiting: { count: waiting, caps },
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
         claimedElsewhere: !!holder && holder.actor.bot === true && (!job || holder.actor.id !== claimant) && (!holder.until || holder.until > at),
         workElsewhere: workElsewhere(job, item),
@@ -383,7 +380,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, ...(snapshot.waiting && (snapshot.waiting.caps.triage !== caps.triage || snapshot.waiting.caps.work !== caps.work) ? { capsBehind: true } : {}), retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
