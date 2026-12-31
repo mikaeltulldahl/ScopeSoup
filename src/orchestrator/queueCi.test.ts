@@ -14,6 +14,8 @@ import { CHECKS_API, fakeChecks } from "../hosts/github/fakeChecks.ts";
 import type { FakeChecks } from "../hosts/github/fakeChecks.ts";
 import type { RestCheckRun } from "../hosts/github/rest.ts";
 import type { Ref } from "../model/types.ts";
+import { checkCut, checkStarted, cutCheckOf } from "../store/queueCheck.ts";
+import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { git, isolateGitConfig } from "./fixtures/git-env.ts";
 import { realGit } from "./process.ts";
@@ -38,6 +40,7 @@ git(seed, "add", ".");
 git(seed, "commit", "-q", "-m", "first");
 
 interface World {
+  store: Store;
   remote: string;
   work: string;
   driver: QueueDriver;
@@ -106,7 +109,7 @@ function world(timeout?: number): World {
   const notes: string[] = [];
   const notices: Notice[] = [];
   const sink: QueueSink = { note: (kind, reason) => void notes.push(`${kind}: ${reason}`), deliver: async (notice) => void notices.push(notice) };
-  return { remote, work, driver, github, notes, notices, sink, switches, clock };
+  return { store, remote, work, driver, github, notes, notices, sink, switches, clock };
 }
 
 const item = (id: string): Ref => ({ host: "github", kind: "work", id });
@@ -165,6 +168,17 @@ describe("queue with CI on GitHub", { concurrency: 4 }, () => {
     assert.equal(w.github.pull(pull.number)?.merged, true, "GitHub shows the pull request as merged");
     // The GitHub writes are the pull request only: no merge call, no comment, no label. The rest went by git push.
     assert.deepEqual(w.github.writes(), [`POST /repos/${REPO}/pulls`]);
+  });
+
+  test("a batch whose check here was cut off, checked on GitHub since the setting changed, is cut off no more", async () => {
+    const w = world();
+    await ready(w, "1", "f1.txt");
+    checkStarted(w.store, "1");
+    checkCut(w.store);
+    assert.equal(cutCheckOf(w.store), "1");
+    await w.driver.drain(w.sink);
+    lastPull(w);
+    assert.equal(cutCheckOf(w.store), undefined);
   });
 
   test("red: the change is sent back with the failing check's name, conclusion and the end of its log; nothing merges", async () => {

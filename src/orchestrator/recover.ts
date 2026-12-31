@@ -30,7 +30,7 @@ import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
-import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
+import { atStep, editParked, mergeApproved, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
@@ -50,7 +50,11 @@ export function jobFromLog(item: WorkItem): Job | null {
   const { job, of, sessions, approved } = fromLines(item, log, log[0]!.at);
 
   // 1. Waits for the answer.
-  const open = (item.openQuestions ?? []).filter(isScopeSoup);
+  const every = (item.openQuestions ?? []).filter(isScopeSoup);
+  // A late question (`OpenQuestion.late`) is left out while another is open: the machine that asked it withdraws it (#628). When it is the
+  // only one it is waited for: the machine that claimed the Item may be gone.
+  const inTime = every.filter((question) => !question.late);
+  const open = inTime.length > 0 ? inTime : every;
   const asked = open[open.length - 1];
   if (asked) {
     // A question's own line: of one instant, the line of its set and text, as another park of that instant may have asked before it
@@ -115,6 +119,18 @@ function toImplement(job: Job, line: LogRecord | undefined, approved: boolean): 
 export function headInLog(job: Pick<Job, "head">, log: readonly LogRecord[]): boolean {
   const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && job.head !== undefined && line.fields.sha === job.head);
   return named >= 0 && !log.slice(named + 1).some(resetsWork);
+}
+
+/**
+ * Whether the head of a job rebuilt from `log` is a change of its Item's, so that main holding it means that it merged. A `revision` line
+ * says so. Without one the head is what the review read: a revision whose line an outage lost (#268), or, when the implementor committed
+ * nothing (#386), main's own commit. Only a change goes on to its merge once it is approved; after a review of nothing the next step is
+ * the implement step, or the review step again. Where the lines do not tell (an outage lost the review's session line too), it is not
+ * one: the Item is looked at again rather than closed. Nor is a revision that a later restart, close or reopen set aside. Pure.
+ */
+export function headIsChange(job: Job, log: readonly LogRecord[]): boolean {
+  const work = log.slice(log.findLastIndex(resetsWork) + 1);
+  return work.some((line) => line.kind === "revision" && line.fields.sha === job.head) || owesHandOver(job) || mergeApproved(job);
 }
 
 /** A question that is over in a way that its Item goes on past triage (`answeredPastTriage`), and who answered it. */
@@ -517,6 +533,26 @@ function readSeen(store: Store): Record<string, number> {
 export function readAgain(store: Store, key: string): void {
   const { [key]: read, ...seen } = readSeen(store);
   if (read !== undefined) store.setValue(SEEN_KEY, JSON.stringify(seen));
+}
+
+/** Whether no tick read the Items' logs in this store yet: it is new, or the one before it was lost. */
+export const isNewStore = (store: Store): boolean => (store.getValue(SEEN_KEY) ?? null) === null;
+
+/**
+ * Whose the commits are that the Item's branch has on this machine only, by what the Item's log says after this machine's agents last
+ * claimed the Item or ended a session on it. `"ours"`: no person claimed the Item or set the work aside since, so they are those agents'
+ * and may be pushed. "a person had it since": a person claimed it, and the commits may be theirs. "a person set that work aside since": a
+ * person's To do, Triage or Start over, or a close. Null: this machine's agents never worked on it, or it is on an issue host, whose
+ * record does not show a person's claim. Pure.
+ */
+export function workFoundHere(claimant: string | undefined, item: WorkItem): "ours" | "a person had it since" | "a person set that work aside since" | null {
+  const log = item.log ?? [];
+  // Not a release: it is written after a To do too.
+  const last = log.findLastIndex((line) => (line.kind === "claimed" || line.kind === "session") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
+  if (last < 0) return null;
+  const since = log.slice(last + 1);
+  if (since.some((line) => line.kind === "claimed" && !line.by.agent)) return "a person had it since";
+  return since.some(resetsWork) ? "a person set that work aside since" : "ours";
 }
 
 /** Whether an Item's log was read for a job already: one whose job was dropped in this tick (`readAgain`) is read by the next, and not started as new before. */

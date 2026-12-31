@@ -38,7 +38,7 @@ function origin(): TestRepo {
   return repo;
 }
 
-function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, network?: Pick<MetaBranchConfig, "reach" | "networkTimeoutMs">): Laptop {
+function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, network?: Pick<MetaBranchConfig, "reach" | "networkTimeoutMs" | "fetchIntervalMs">): Laptop {
   const clone = cloneTestRepo(remote);
   cleanups.push(() => clone.cleanup());
   const clock = { ms: Date.parse(start) };
@@ -180,9 +180,9 @@ test("a claim whose every push lost to the machine that has the Item names it, a
   const remote = origin();
   const a = laptop(remote, "laptop-a", "A");
   let writes = 0;
-  // Laptop-a claims the Item, then writes on: one line before each push of laptop-b, whose clock is ten minutes behind.
+  // One line of laptop-a before each push of laptop-b, whose clock is ten minutes behind; its claim before the last, after which laptop-b gives up.
   const b = laptop(remote, "laptop-b", "B", "2026-11-18T08:50:00Z", 1000, async () => {
-    if (writes++ === 0) assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), { won: true });
+    if (++writes === 5) assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), { won: true });
     else await a.host.write!.appendLog!(ref("A-1"), { kind: "comment", by: { who: "Mira", agent: false }, fields: { text: `Note ${writes}` } });
   });
   await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
@@ -192,6 +192,69 @@ test("a claim whose every push lost to the machine that has the Item names it, a
   await b.host.writer!.share();
   for (const each of [b, a]) assert.equal((await listed(each))[0]?.holder?.actor.id, "scopesoup@laptop-a");
 });
+
+// `ago`: how long before the second claim its machine last fetched, by its own clock.
+for (const [behind, ago] of [[40, 20], [40, 70], [0, 20], [-40, 20]] as const) {
+  test(`two machines claim one Item 10 s apart, the second with its clock ${behind} s behind and its last fetch ${ago} s ago: only the first wins (#674)`, async () => {
+    const remote = origin();
+    const start = Date.parse("2026-11-18T09:00:00Z");
+    const minute = { fetchIntervalMs: 60_000 };
+    const a = laptop(remote, "laptop-a", "A", "2026-11-18T09:00:00Z", 0, undefined, minute);
+    const b = laptop(remote, "laptop-b", "B", "2026-11-18T09:00:00Z", 0, undefined, minute);
+    await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
+    const now = start + 10 * 60_000;
+    b.clock.ms = now - (behind + ago) * 1000;
+    assert.deepEqual((await listed(b)).map((item) => item.holder), [undefined]);
+    a.clock.ms = now - 10_000;
+    assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
+    b.clock.ms = now - behind * 1000;
+    assert.deepEqual(await b.actions.claim(ref("A-1"), untilFrom(b, 120), at(b)), { won: false, why: "held by scopesoup on laptop-a" });
+    for (const each of [a, b]) {
+      each.clock.ms += 61_000;
+      assert.equal((await listed(each))[0]?.holder?.actor.id, "scopesoup@laptop-a");
+    }
+    // The renewal of the claim that stands is won, and so is a claim once it was let go.
+    assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
+    await a.actions.release(ref("A-1"), "done");
+    b.clock.ms = Math.max(b.clock.ms, a.clock.ms) + 1000;
+    assert.deepEqual(await b.actions.claim(ref("A-1"), untilFrom(b, 120), at(b)), { won: true });
+  });
+}
+
+test("only a first claim asks the remote before it is written: a renewal of one that stands is one push (#674)", async () => {
+  const { reach, commands } = counted(createReach());
+  const a = laptop(origin(), "laptop-a", "A", undefined, 0, undefined, { reach, fetchIntervalMs: 60_000 });
+  await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
+  const asked = async (): Promise<number> => {
+    const before = commands();
+    a.clock.ms += 1000;
+    assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
+    return commands() - before;
+  };
+  assert.deepEqual([await asked(), await asked()], [2, 1]);
+});
+
+for (const taker of ["another machine", "a person"] as const) {
+  test(`a claim of ${taker} that comes between the look and the push counts as first, whatever the clocks say (#674)`, async () => {
+    const remote = origin();
+    const a = laptop(remote, "laptop-a", "A");
+    let pushes = 0;
+    const b = laptop(remote, "laptop-b", "B", "2026-11-18T08:50:00Z", 1000, async () => {
+      if (pushes++ > 0) return;
+      if (taker === "another machine") assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 60), at(a)), { won: true });
+      else await a.host.write!.appendLog!(ref("A-1"), { kind: "claimed", by: { who: "Mira", agent: false }, fields: { until: untilFrom(a, 60) } });
+    });
+    await (a.host.write?.createWork?.({ title: "Work", state: "todo", lane: "todo" }) as Promise<unknown>);
+    await listed(b);
+    const lost = await b.actions.claim(ref("A-1"), untilFrom(b, 60), at(b));
+    assert.equal(lost.won, false);
+    assert.equal(pushes, 1, "not pushed again");
+    await b.host.writer!.share();
+    const holders = [(await listed(a))[0]?.holder?.actor.id, (await listed(b))[0]?.holder?.actor.id];
+    assert.equal(holders[0], holders[1]);
+    assert.doesNotMatch(holders[0]!, /laptop-b/);
+  });
+}
 
 test("a renewal made offline does not take the Item back from the machine that claimed it once the shared claim had run out (#565)", async () => {
   const remote = origin();

@@ -319,9 +319,9 @@ async function main(): Promise<void> {
   // Set below: the orchestrator's writable host, which a restructuring accepted on the board may make new Items on.
   let restructureHost: Host | undefined;
   // Set below: where an accepted triage rewrite replaces the issue's description (GitHub with writes on and the right remote).
-  let description: { host: string; replace(item: Ref, text: string): Promise<boolean> } | undefined;
+  let description: { host: string; replace(item: Ref, text: string, madeFrom?: (body: string) => boolean): Promise<boolean> } | undefined;
   // Set below: where the board's edits of a GitHub Item are written through (GitHub with writes on and the right remote).
-  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[]; scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean> } | undefined;
+  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch, madeFrom?: (body: string) => boolean): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[]; scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean> } | undefined;
   // Set below: where the answers are answer comments (GitHub with writes on and the right remote).
   let questions: { host: string; answer(item: Ref, to: string | null, answer: AnswerWrite): Promise<{ open: number } | null>; answerMany?(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number } | null>; checkRewrite?(item: Ref, rewrite: string): Promise<void> } | undefined;
   // Set below: where a triage rewrite's label changes are written at Accept (GitHub with writes on and the right remote).
