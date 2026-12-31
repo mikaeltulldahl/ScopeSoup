@@ -383,6 +383,8 @@ test("a rebuilt wait is for the question that stands, not for a later one of a m
   const open = [asked, late].map(({ at, by, fields }) => ({ at, by, set: String(fields.set), question: String(fields.question), options: [], ...(by.machine === "laptop-b" ? { late: true as const } : {}) }));
   const job = jobFromLog({ ...workItem([asked, late]), openQuestions: open });
   assert.equal(parkedOf(job)?.reason, "How big?");
+  const alone = jobFromLog({ ...workItem([late]), openQuestions: open.slice(1) });
+  assert.equal(parkedOf(alone)?.reason, "Metres or feet?", "the machine that took the Item asks nothing, and may be gone");
 });
 
 test("a log whose last review sent the change back to the implementor is read back with the findings for it", () => {
