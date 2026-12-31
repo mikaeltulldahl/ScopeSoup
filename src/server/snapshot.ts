@@ -23,6 +23,7 @@ import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { readPacing, waitingForPerson } from "../orchestrator/pacing.ts";
 import { readControl } from "../store/control.ts";
+import { cutCheckOf } from "../store/queueCheck.ts";
 import { reviewQuestion } from "../core/personReview.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
@@ -48,6 +49,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
   const idle = store.getValue(KEYS.idle);
   const pacing = readPacing(store);
   const paced = pacing?.held;
+  const cutCheck = cutCheckOf(store);
   const proposedRewrites = openProposedRewrites(store);
   const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store));
   const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
@@ -76,6 +78,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),
+    ...(cutCheck !== undefined ? { cutCheck } : {}),
     sessions: store.list<Session>("session"),
     runners: parse<RunnerState[]>(store.getValue(KEYS.runners), [], Array.isArray),
     usage: store.latestUsageSample(),

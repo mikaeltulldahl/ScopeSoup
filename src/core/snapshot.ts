@@ -60,6 +60,8 @@ export interface Snapshot {
   changes: Change[];
   runs: Run[];
   batches: Batch[];
+  /** The batch whose check on this machine was cut off (Stop, or Scope Soup stopped) and has not run again: its id. */
+  cutCheck?: string;
   sessions: Session[];
   runners: RunnerState[];
   usage: UsageSample | null;
