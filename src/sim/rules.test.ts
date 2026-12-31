@@ -193,6 +193,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", at("triage next, but the usage limit is reached; the window resets in 2 h")) ?? "", /held by scopesoup on laptop-b, but the card says/);
     assert.match(fires("A1", at("triage next, but agents are paused (press Resume all)")) ?? "", /held by scopesoup on laptop-b/);
     assert.equal(fires("A1", at("held by scopesoup on laptop-b; no session is running here")), null);
+    // So too for a hand-over owed here below level 4, whatever the implementors' switch says.
+    const switches = { triage: "started", implement: "stopped", review: "started", mergeQueue: "started" } as Observation["switches"];
+    const owed = item("A-1", { kind: "start", role: "review", cause: "claim" }, { job: job("A-1", { at: { kind: "hand-over", step: "review" } as JobAt }), card: card("A-1", { reason: "held by scopesoup on laptop-b; no session is running here" }) });
+    assert.equal(fires("A1", obs({ action: { kind: "tick" }, switches, items: [owed] })), null);
   });
   it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
     const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
