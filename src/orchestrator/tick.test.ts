@@ -6840,6 +6840,57 @@ test("a card rebuilt from a rewrite comment before its questions were posted sho
   }
 });
 
+test("questions posted with the description as it is: one deleted is not asked again, and one answered keeps its card (#637)", async () => {
+  for (const answered of [false, true]) {
+    const { w, fake, host, deps, sync } = await questionWorld(true);
+    const { rewriteThere, answerQuestion, answerQuestions } = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+    Object.assign(deps.actions, { rewriteThere, answerQuestion, answerQuestions });
+    const again = async () => {
+      w.clock.ms += 60_000;
+      await sync();
+      await tick(deps);
+      return loadJobs(w.store)[ghKey("1")];
+    };
+    w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [QUESTION], rewrite: "Show the tides." });
+    await tick(deps);
+    const [id] = rewritePosted(loadJobs(w.store)[ghKey("1")])!.questions;
+    if (answered) {
+      fake.reply(1, "robin", "OWNER", `A1: ${QUESTION.recommendation}`);
+      assert.equal(rewritePosted(await again())?.answered, true);
+    }
+    fake.deleteComment(Number(id));
+    const job = await again();
+    if (answered) assert.equal(parkedOf(job)?.as, "needs-decision", "the card still waits for Accept");
+    else {
+      assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^A question comment of the triage's rewrite \(round 1\) was deleted/);
+      await sync();
+      assert.deepEqual(w.store.get<WorkItem>(ghRef("1"))?.hostRecord?.deletedQuestions, [QUESTION.question]);
+    }
+  }
+});
+
+test("a rewrite left without its questions is ended when triage ran again: a later edit of the description brings no card back (#637)", async () => {
+  // GitHub gets the text with invisible characters in the keyword and the mention.
+  const body = "Show the tides. Fixes #3, says @robin.";
+  const { w, fake, host, deps, sync } = await questionWorld(true, [1], body);
+  const { rewriteThere, answerQuestion, answerQuestions } = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  Object.assign(deps.actions, { rewriteThere, answerQuestion, answerQuestions });
+  saveJobs(w.store, {});
+  const posted = await deps.actions.postRewrite!(ghRef("1"), { round: 1, text: body, original: body });
+  await sync();
+  await tick(deps);
+  assert.deepEqual(roles(w), ["triage", "triage"], "nothing waits for a person");
+  w.runner.end("1", "succeeded", TRIAGE_OK);
+  await tick(deps);
+  assert.deepEqual(labelsOn(fake).filter((name) => name === "scopesoup:needs-decision"), []);
+  fake.issues.get("1")!.body = "Show the tides and the moon.";
+  w.clock.ms += 60_000;
+  await sync();
+  const item = w.store.get<WorkItem>(ghRef("1"));
+  assert.equal(item?.needsDecision, undefined);
+  assert.equal(item?.answers?.find((answer) => answer.to === posted!.id)?.proposal, "rejected");
+});
+
 test("a triage round posts its rewrite as a comment with the hash of the body it read, and its questions as question comments naming it", async () => {
   const { w, fake, deps } = await questionWorld();
   w.runner.end("1", "succeeded", TRIAGE);

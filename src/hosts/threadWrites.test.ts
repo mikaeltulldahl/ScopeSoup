@@ -744,7 +744,7 @@ export const SITUATIONS: Situation[] = [
     gives: [
       "the description as it is: {\"id\":\"c1\"}",
       "  label on, read comments, post",
-      "shows 1 comments, labelled",
+      "shows 1 comments, labelled; rewrite c1, round 1",
       "its question: {\"ids\":[\"c2\"],\"numbers\":[1]}",
       "  read comments, post, read comments",
       "shows 2 comments, labelled, waits; open c2; rewrite c1, round 1",

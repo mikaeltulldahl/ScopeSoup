@@ -500,7 +500,8 @@ export function answersBody(entries: readonly { to: number | null; n?: number; g
  * Nothing waits for a person then: else the Item shows an empty rewrite, and never starts again when that machine stays away (#637).
  */
 function proposesNothing(rewrite: ThreadRewrite, body: string, bodyKnown: (sha: string) => boolean): boolean {
-  const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
+  // The comment has zero-width spaces that keep a closing keyword or a mention from acting.
+  const squash = (text: string): string => text.replaceAll("\u200b", "").replace(/\s+/g, " ").trim();
   return rewrite.questions.length === 0 && !rewrite.labels && bodyKnown(rewrite.bodySha) && squash(rewrite.text) === squash(body);
 }
 
@@ -510,7 +511,8 @@ function proposesNothing(rewrite: ThreadRewrite, body: string, bodyKnown: (sha: 
  */
 export function applyThread(item: WorkItem, read: Thread, record: ItemRecord, open: boolean, now: number, bodyKnown: (sha: string) => boolean = () => false): WorkItem {
   const kept = keepAnswered(item.ref, read, record.answered);
-  const thread = kept.waiting && proposesNothing(kept.waiting, item.body ?? "", bodyKnown) ? { ...kept, waiting: null } : kept;
+  const unasked = kept.waiting !== null && proposesNothing(kept.waiting, item.body ?? "", bodyKnown);
+  const thread = unasked ? { ...kept, waiting: null } : kept;
   // The question whether to delete a closed Item's branch (#342) asks only while the Item is closed, and only for its latest close: it
   // asks nothing on the issue opened again, nor after a later close (the issue keeps the comment, and the label, until it is answered).
   const closed = item.state === "done" || item.state === "abandoned";
@@ -519,7 +521,8 @@ export function applyThread(item: WorkItem, read: Thread, record: ItemRecord, op
   // The label's rule: an open question, or a triage rewrite waiting for Accept, Edit or Reject.
   if (waitsForAnswer({ ...thread, openQuestions: asks })) item.needsDecision = true;
   if (thread.answers.length > 0) item.answers = thread.answers;
-  if (record.log.length > 0 || record.deleted.length > 0 || thread.rewrites.length > 0) item.hostRecord = hostRecordOf(thread, record, bodyKnown);
+  if (record.log.length > 0 || record.deleted.length > 0 || thread.rewrites.length > 0) item.hostRecord = hostRecordOf(kept, record, bodyKnown);
+  if (unasked && item.hostRecord?.rewrite) item.hostRecord.rewrite.unasked = true;
   if (thread.merged) item.merged = { ...thread.merged };
   if (thread.assumptions.length > 0) item.assumptions = thread.assumptions;
   return applyRecord(item, record, open, now);

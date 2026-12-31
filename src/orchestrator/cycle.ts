@@ -1812,6 +1812,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? [], job.triaging?.blockers);
     delete job.triaging;
     toTriage(job);
+    await endUnasked(ctx, job);
     // An answer with a rewrite goes through the rewrite loop. One without (from earlier) is settled as before.
     if (answer.rewrite !== undefined) return triage(ctx, job, answer, item);
     const [decision, ...more] = answer.decisions ?? [];
@@ -2262,6 +2263,18 @@ async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], sai
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   delete ctx.jobs[key];
   ctx.commit("orchestrator.blocked", said, key, { blockedBy: blockers.map(refKey) });
+}
+
+/**
+ * A rewrite comment whose questions are not on the host (#637) is over once triage ran again. Left without an answer, it would wait for
+ * a person when the description changes, and the needs-decision label would stay.
+ */
+async function endUnasked(ctx: Context, job: Job): Promise<void> {
+  const left = ctx.deps.store.get<WorkItem>(job.item)?.hostRecord?.rewrite;
+  const { answerQuestion } = ctx.deps.actions;
+  if (!left?.unasked || !answerQuestion) return;
+  const answer = `The questions of the triage's rewrite (round ${left.round}) are not on ${job.item.host}, and triage ran again.`;
+  await ctx.act("end the rewrite without its questions", refKey(job.item), () => answerQuestion(job.item, left.id, { answer, proposal: "rejected" }));
 }
 
 /**
