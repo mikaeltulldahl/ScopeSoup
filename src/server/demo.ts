@@ -1057,7 +1057,7 @@ export function demoUpgrader(now: () => Date = () => new Date(), stepMs = 2500):
     }, at * stepMs));
   };
   const switching = (kind: UpgradeTask["kind"], to: string): [UpgradeTask["state"], string][] => [
-    ["waiting", "Waiting until nothing runs: 1 session still running. Agents and merging are paused, so nothing new starts."],
+    ["waiting", "Waiting until nothing runs: 1 session still running. Agents and merging were paused for this; if they are resumed, their new sessions and batches are waited for too."],
     ["switching", `Switching to ${to}.`],
     ["restarting", `Restarting on ${to}. The board comes back in a moment.`],
     ["done", `Scope Soup ${to} runs now${kind === "upgrade" ? `; ${version} stays for Go back` : ""}. Agents and the merge queue start again as they were.`],

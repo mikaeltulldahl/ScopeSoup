@@ -237,7 +237,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       if (mine !== current) return resolve();
       const busy = deps.busy();
       if (busy) {
-        setTask("waiting", `Waiting until nothing runs: ${busy}. Agents and merging are paused, so nothing new starts.`);
+        setTask("waiting", `Waiting until nothing runs: ${busy}. Agents and merging were paused for this; if they are resumed, their new sessions and batches are waited for too.`);
         waitTimer = setTimer(look, pollMs);
         return;
       }

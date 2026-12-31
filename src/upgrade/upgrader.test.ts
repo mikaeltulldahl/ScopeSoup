@@ -360,6 +360,8 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     r.busy.why = "1 queue batch still running";
     upgrader.getLatest();
     for (let at = 0; at < 50 && upgrader.view().task?.state !== "waiting"; at++) await new Promise((resolve) => setTimeout(resolve, 20));
+    // Agents may be resumed during the wait: the text claims no pause that may be over (#694).
+    assert.equal(upgrader.view().task?.text, "Waiting until nothing runs: 1 queue batch still running. Agents and merging were paused for this; if they are resumed, their new sessions and batches are waited for too.");
     const { task } = upgrader.cancel();
     assert.equal(task?.state, "failed");
     // True before and after Resume all: the text stays until the next upgrade (#694).
