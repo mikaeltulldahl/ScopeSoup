@@ -381,14 +381,14 @@ test("an answer that goes on with the implementor here does not wait for a perso
   // conflict its answer takes to the implementor is not (its question is the turn); any other failure after 10 minutes.
   const soon = "2026-11-18T10:01:00.000Z";
   const late = "2026-11-18T10:11:00.000Z";
-  assert.deepEqual(pushNotice(job({ as: "escalated", reason: "Failed.", at, retry: "hand-over" }, "implement"), soon), { since: at, error: conflicting.lastError });
-  assert.ok(pushNotice(review({ unpushed: { since: at, lastError: `${CHECKED_OUT} w2` } }), soon));
-  assert.equal(pushNotice(review(), soon), undefined);
-  assert.equal(pushNotice(review(), late), undefined);
-  assert.equal(pushNotice(review({ unpushed: { since: at, lastError: "no network" } }), soon), undefined);
-  assert.ok(pushNotice(review({ unpushed: { since: at, lastError: "no network" } }), late));
+  assert.deepEqual(pushNotice(job({ as: "escalated", reason: "Failed.", at, retry: "hand-over" }, "implement"), soon, null), { since: at, error: conflicting.lastError });
+  assert.ok(pushNotice(review({ unpushed: { since: at, lastError: `${CHECKED_OUT} w2` } }), soon, null));
+  assert.equal(pushNotice(review(), soon, null), undefined);
+  assert.equal(pushNotice(review(), late, null), undefined);
+  assert.equal(pushNotice(review({ unpushed: { since: at, lastError: "no network" } }), soon, null), undefined);
+  assert.ok(pushNotice(review({ unpushed: { since: at, lastError: "no network" } }), late, null));
   // Not parked, a step's next session merges it: shown after 10 minutes, as before.
-  assert.equal(pushNotice({ ...review(), at: atStep("implement") }, soon), undefined);
+  assert.equal(pushNotice({ ...review(), at: atStep("implement") }, soon, null), undefined);
 });
 
 test("a parked state has only the fields of its case (#444 part 3)", () => {

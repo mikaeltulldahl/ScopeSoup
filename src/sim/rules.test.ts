@@ -1592,6 +1592,16 @@ describe("the checker's own mistakes on long seeds 22 and 90 (#482)", { concurre
     // Merged and not reopened (its close is owed, say): nothing waits.
     assert.equal(wText(waitsFor(input(workItem("A-1", { merged: { sha, target: "main", at: AT } })))), "nothing");
   });
+
+  test("A1, A2: GitHub long seed 57: a deleted question asks nobody, also while its machine cannot claim the Item to start it again", () => {
+    const parked = job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", byStep: true, reason: "Which?", at: AT, questions: ["c1", "c2"] } } });
+    const input = (item: WorkItem) => ({
+      item, job: parked, live: [], open: new Map(), switches: { triage: "started", implement: "started", review: "started" }, level: 3, usageReserve: false, now: AT, liveCount: 0, slots: 1, busy: [], claimant: "scopesoup@laptop-a",
+    });
+    const asked = (...ids: string[]) => workItem("A-1", { openQuestions: ids.map((id) => ({ id, at: AT, by: { id: "scopesoup", name: "scopesoup", bot: true }, question: "Which?" })) as unknown as WorkItem["openQuestions"] });
+    assert.equal(waitsFor(input(asked("c1", "c2"))).kind, "person");
+    assert.equal(waitsFor(input(asked("c2"))).kind, "answered");
+  });
 });
 
 describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, () => {

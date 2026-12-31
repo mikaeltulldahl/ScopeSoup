@@ -3,6 +3,7 @@
 // could be picked up again. When writes are off, the board says it is to be closed by hand. Scope Soup's own claim is
 // released first: a merged Item is nobody's work any more (a person's claim is theirs, and `release` leaves it).
 
+import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Context } from "./context.ts";
 import type { Job } from "./jobs.ts";
@@ -14,7 +15,7 @@ export async function closeMerged(ctx: Context, job: Job, sha: string, batch?: n
   const key = refKey(job.item);
   // Its head is on main: a push that was owed for it (it failed, and a person merged the branch by hand) is owed no more (#304).
   if (job.unpushed) {
-    const told = pushNotice(job, ctx.at) !== undefined;
+    const told = pushNotice(job, ctx.at, ctx.deps.store.get<WorkItem>(job.item)) !== undefined;
     delete job.unpushed;
     ctx.forget("orchestrator.push_stuck", key);
     ctx.commit("orchestrator.pushed", `${job.item.id} merged on ${ctx.config.mainBranch} as ${sha.slice(0, 7)}: its work is on main, so no push of ${job.branch} is owed.${told ? " The push failure the board showed is over." : ""}`, key, { sha });

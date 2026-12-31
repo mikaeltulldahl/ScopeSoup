@@ -255,7 +255,7 @@ export async function saveWork(ctx: Context, job: Job, message: string, note?: s
   const over = (why: string): null => {
     all.delete(key);
     if (!job.unpushed) return null;
-    const told = pushNotice(job, ctx.at) !== undefined;
+    const told = pushNotice(job, ctx.at, ctx.deps.store.get<WorkItem>(job.item)) !== undefined;
     delete job.unpushed;
     ctx.forget("orchestrator.push_stuck", key);
     ctx.commit("orchestrator.pushed", `${why}${told ? " The push failure the board showed is over." : ""}`, key);
@@ -271,7 +271,7 @@ export async function saveWork(ctx: Context, job: Job, message: string, note?: s
     job.unpushed = { since, lastError: failed.text };
     ctx.commit("orchestrator.push_failed", `The work on ${job.branch} could not be pushed where another machine can go on with it: ${failed.text}${note ? ` ${note}` : ` The job keeps its worktree here, and the push is tried again on its own.`}`, key);
   }
-  if (pushNotice(job, ctx.at)) ctx.say("orchestrator.push_stuck", `The work on ${job.branch} has not been pushed since ${since}, and the board shows it as a person's turn. Scope Soup tries again every few minutes and goes on once it is through.`, key);
+  if (pushNotice(job, ctx.at, ctx.deps.store.get<WorkItem>(job.item))) ctx.say("orchestrator.push_stuck", `The work on ${job.branch} has not been pushed since ${since}, and the board shows it as a person's turn. Scope Soup tries again every few minutes and goes on once it is through.`, key);
   return failed;
 }
 
@@ -691,26 +691,17 @@ async function rewriteOnHost(ctx: Context, job: Job, rewrite: Rewrite): Promise<
  */
 export async function followQuestions(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
   const settled = questionsSettled(job, item);
-  if (!settled) return false;
-  const key = refKey(job.item);
-  // Said once while the job stays (its push fails, say): nothing is asked any more, so a push a person must mend is their turn (#634).
-  const asked = parkedOf(job);
-  const goneNow = settled.withdrawn && !asked?.gone && (asked?.as === "needs-decision" || asked?.as === "needs-review");
-  if (goneNow) editParked(job, { ...asked, gone: true });
-  const stays = (): false => {
-    if (goneNow && ctx.jobs[key] === job && !changedSince(ctx, job)) ctx.commit("orchestrator.question_withdrawn", `The question ${job.item.id} waits on was deleted on ${job.item.host}: it starts again at its triage once this machine holds it and its work here is pushed.`, key, { questions: settled.gone });
-    return false;
-  };
   // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
-  if (!(await holdFor(ctx, job))) return stays();
+  if (!settled || !(await holdFor(ctx, job))) return false;
+  const key = refKey(job.item);
   const ids = parkedOf(job)?.questions ?? [];
   const texts = parkedOf(job)?.texts ?? [];
   // A person's review is approved or answered with findings by the answer's text (#462).
   const answer = ids.flatMap((id) => (item.answers ?? []).filter((given) => given.to === id).map((given) => given.answer)).join("\n");
   // The Item starts again and the job goes: what an implementor that held for a quick answer left only here is pushed first (#271).
-  if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return stays();
+  if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return false;
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
-  if (!was) return stays();
+  if (!was) return false;
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
   const settle = ctx.deps.actions.settleQuestions;
   if (settled.withdrawn) await questionsDeleted(ctx, job.item, settled.gone.flatMap((id) => texts[ids.indexOf(id)] ?? []));

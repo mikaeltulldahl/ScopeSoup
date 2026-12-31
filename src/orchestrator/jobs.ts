@@ -274,7 +274,7 @@ export type ParkedCase =
    * A person's review of the approved change (#462). On an issue host (GitHub, Jira) it is a question comment, as a question is
    * (#482): `questions`, `texts` and `askedAt` as for a question.
    */
-  | Only<"needs-review", { questions?: string[]; texts?: AskedText[]; askedAt?: string; gone?: true }>
+  | Only<"needs-review", { questions?: string[]; texts?: AskedText[]; askedAt?: string }>
   /** `verdict`: parked by triage's verdict (not ready, or too large): a person may overrule it with Implement anyway. */
   | Only<"not-ready", { verdict?: true }>
   /**
@@ -282,10 +282,9 @@ export type ParkedCase =
    * hand-over, merging or a person closing the change; only such a parked Item is resumed by an answer. `questions`: the question
    * comments on the host (GitHub) it waits on, in the order asked, their answers read from the host; `texts` the text and number of each,
    * in the same order, so a deleted one can be named and its number kept; `askedAt` the host's time of the last one, so an older read of
-   * the item is not taken for a deletion. `gone`: one of them was deleted, so no answer is waited for: the Item starts again at its
-   * triage once what is only here is pushed (#634).
+   * the item is not taken for a deletion.
    */
-  | Only<"needs-decision", { byStep?: true; questions?: string[]; texts?: AskedText[]; askedAt?: string; gone?: true }>
+  | Only<"needs-decision", { byStep?: true; questions?: string[]; texts?: AskedText[]; askedAt?: string }>
   /** Stuck for a person; `byStep` as for a question. */
   | Only<"escalated", { byStep?: true }>
   /** The work is finished; only the hand-over failed, and it is tried again when a person answers. */
@@ -315,7 +314,6 @@ interface ParkedFields {
   questions: string[];
   texts: AskedText[];
   askedAt: string;
-  gone: true;
   review: true;
 }
 
@@ -1302,14 +1300,15 @@ export const PUSH_BACKOFF_MS = 10 * 60_000;
  * What the board shows as a person's turn while the job's push fails: since when, and the last error. Derived, not stored. A push that
  * fails for a while (`PUSH_PATIENCE_MS`) is shown then. A parked job whose push cannot go through by trying again waits for a person to
  * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (#490). Not shown is a conflict that
- * the park's answer takes back to the implementor here, who merges it (#490): its question is the person's turn. A question that was
- * deleted gets no answer, so its conflict is shown (#634).
+ * the park's answer takes back to the implementor here, who merges it (#490): its question is the person's turn. A question that `item`
+ * shows deleted gets no answer, so its conflict is shown (#634).
  */
-export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
+export function pushNotice(job: Job, at: string, item: SettledOn | null): { since: string; error: string } | undefined {
   const failing = pushFailing(job);
   if (!failing) return undefined;
   const parked = !!parkedOf(job);
-  if (parked && !parkedOf(job)!.gone && pushConflicts(failing.lastError) && implementsHere(job, "go-on")) return undefined;
+  const deleted = !!item && questionsSettled(job, item)?.withdrawn === true;
+  if (parked && !deleted && pushConflicts(failing.lastError) && implementsHere(job, "go-on")) return undefined;
   if (!(parked && pushStuck(failing.lastError)) && Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
   return { since: failing.since, error: failing.lastError };
 }
@@ -1405,12 +1404,15 @@ function personReviewed(job: Job, answer: string | undefined): void {
   job.resumeWith = approves(answer) ? PERSON_APPROVED_CONFLICTS : personFindings(answer);
 }
 
+/** What of an Item says whether a park's question comments are settled. */
+type SettledOn = Pick<WorkItem, "openQuestions" | "answers" | "updatedAt">;
+
 /**
  * What the host says of the question comments a parked job waits on. `withdrawn`: one was deleted, so the parking is
  * released and the Item starts again at the triage. `answered`: each has its answer. Null while one is still open, for a
  * parked Item without question comments, and for a read of the item older than the questions.
  */
-export function questionsSettled(job: Job, item: Pick<WorkItem, "openQuestions" | "answers" | "updatedAt">): { withdrawn: boolean; reason: string; gone: string[] } | null {
+export function questionsSettled(job: Job, item: SettledOn): { withdrawn: boolean; reason: string; gone: string[] } | null {
   const ids = parkedOf(job)?.questions;
   if (!ids || ids.length === 0) return null;
   const askedAt = parkedOf(job)?.askedAt;

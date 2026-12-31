@@ -9,7 +9,7 @@ import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } fr
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
-import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
+import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, questionsSettled, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { jobFromLog } from "../orchestrator/recover.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
@@ -81,7 +81,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     parked: Object.values(loadJobs(store)).flatMap((job) => parkedView(job, byKey.get(refKey(job.item)) ?? null, self) ?? []),
     // Absent with no job at all (a board with no orchestrator): the lanes are read from the host alone.
     ...(() => {
-      const jobs = Object.values(loadJobs(store)).map((job) => jobStage(job, now));
+      const jobs = Object.values(loadJobs(store)).map((job) => jobStage(job, now, store.get<WorkItem>(job.item)));
       return jobs.length > 0 ? { jobs } : {};
     })(),
     // The links people made or accepted, for the Item page (#368).
@@ -121,7 +121,7 @@ export function pastSnapshot(works: WorkItem[], changes: Change[], at: string): 
     return job && phaseOf(job).at !== "hand-over" ? [{ job, item }] : [];
   });
   if (found.length === 0) return read;
-  return { ...read, jobs: found.map(({ job }) => jobStage(job, at)), parked: found.flatMap(({ job, item }) => parkedView(job, item, undefined) ?? []) };
+  return { ...read, jobs: found.map(({ job, item }) => jobStage(job, at, item)), parked: found.flatMap(({ job, item }) => parkedView(job, item, undefined) ?? []) };
 }
 
 /** The job's parked state for the board, if it is parked. */
@@ -136,7 +136,7 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
     if (of.is !== "answered-elsewhere" && of.is !== "posting") return { subject: job.item, as: "needs-decision", reason: postingWords(job, of, parked.reason), at, ask: { is: "posting", of } };
   }
   // Deleted on the host: nothing to answer. The job stays until its work is pushed (#634).
-  if (parked.gone) return { subject: job.item, as, reason: `Its question was deleted on ${job.item.host}: it starts again at its triage once its work here is pushed`, at, ask: { is: "answered-elsewhere", deleted: true } };
+  if (item && questionsSettled(job, item)?.withdrawn) return { subject: job.item, as, reason: `Its question was deleted on ${job.item.host}: it starts again at its triage once this machine holds it and its work here is pushed`, at, ask: { is: "answered-elsewhere", deleted: true } };
   const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
   if (elsewhere) return { subject: job.item, as, reason: elsewhere, at, ask: { is: "answered-elsewhere" } };
   const base = { subject: job.item, reason, at, ...(resumesStep(job) ? { canStartOver: true } : {}) };
@@ -201,9 +201,9 @@ function parkedAsk(job: Job, item: WorkItem | null): ParkedAsk {
 }
 
 /** Where a job is, for the board (#211: a person's wait shows in the lane of the stage its work is at). */
-export function jobStage(job: Job, now: string): JobStage {
+export function jobStage(job: Job, now: string, item: WorkItem | null): JobStage {
   const phase = phaseOf(job);
   const stage: JobStage["stage"] = phase.at === "queued" ? "queue" : stepAt(job) === "review" || job.reviewedHead ? "review" : job.head || (stepAt(job) === "implement" && job.implement) ? "implement" : "start";
-  const push = pushNotice(job, now);
+  const push = pushNotice(job, now, item);
   return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}) };
 }

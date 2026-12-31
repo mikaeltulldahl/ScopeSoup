@@ -6820,17 +6820,18 @@ test("a deleted question whose work conflicts with what another machine pushed i
       setKeeps(job, undefined);
       job.unpushed = { since: new Date(w.clock.ms).toISOString(), lastError: `${MERGE_CONFLICTS} merging origin's scopesoup/1 conflicts` };
       saveJobs(w.store, { ...loadJobs(w.store), [ghKey("1")]: job });
-      assert.equal(pushNotice(job, new Date(w.clock.ms + 60 * 60_000).toISOString()), undefined);
+      assert.equal(pushNotice(job, new Date(w.clock.ms + 60 * 60_000).toISOString(), w.store.get<WorkItem>(job.item)), undefined);
     });
     await w.run();
     const card = () => buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards)[0];
     assert.ok(parkedOf(ghJob()), `held ${held}: the job stays with its work`);
     assert.equal(card()?.actor, "anyone");
     assert.match(card()?.reason ?? "", /^Its work could not be pushed .* Merge the remote's scopesoup\/1 into it by hand, then Scope Soup pushes, and goes on once it is through\.$/);
-    assert.equal(w.reasons("orchestrator.question_withdrawn").length, 1);
-    w.clock.ms += 20 * 60_000;
-    await w.run();
-    assert.equal(w.reasons("orchestrator.question_withdrawn").length, 1, "said once");
+    // An older read of the issue, which still has the question: it asks again, as nothing of the deletion is kept.
+    const read = w.store.get<WorkItem>(ghJob()!.item)!;
+    const older = { ...read, openQuestions: [{ id: parkedOf(ghJob())!.questions![0]!, at: read.updatedAt, by: { id: "scopesoup", name: "scopesoup", bot: true }, question: "Metres or feet?", options: [] }] as unknown as WorkItem["openQuestions"] };
+    assert.equal(pushNotice(ghJob()!, new Date(w.clock.ms).toISOString(), older), undefined);
+    assert.ok(pushNotice(ghJob()!, new Date(w.clock.ms).toISOString(), read));
     // A person merged and pushed by hand.
     w.runner.aheadOfRemote = false;
     w.clock.ms += 20 * 60_000;

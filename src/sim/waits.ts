@@ -142,7 +142,7 @@ export function settledInLog(item: WorkItem, job: Job, claimant: string): boolea
 
 /**
  * On GitHub a question is a comment, and so is its answer: nothing the job asked there is open any more once each question it waits on has an
- * answer in the Item as this store has it, or the rewrite it waits on has its decision. A read older than the questions says nothing.
+ * answer in the Item as this store has it, or one was deleted, or the rewrite it waits on has its decision. A read older than the questions says nothing.
  */
 export function settledInComments(item: WorkItem, job: Job): boolean {
   const parked = parkedOf(job);
@@ -150,7 +150,10 @@ export function settledInComments(item: WorkItem, job: Job): boolean {
   const rewrite = rewritePosted(job);
   if (rewrite) return given(rewrite.id);
   const ids = parked?.questions ?? [];
-  return ids.length > 0 && !(parked?.askedAt && Date.parse(item.updatedAt) < Date.parse(parked.askedAt)) && ids.every((id) => given(id) && !(item.openQuestions ?? []).some((q) => q.id === id));
+  if (ids.length === 0 || (parked?.askedAt && Date.parse(item.updatedAt) < Date.parse(parked.askedAt))) return false;
+  const open = (id: string): boolean => (item.openQuestions ?? []).some((q) => q.id === id);
+  // One that is neither open nor answered was deleted there: the Item starts again, whatever the others get (#634).
+  return ids.some((id) => !open(id) && !given(id)) || ids.every((id) => given(id) && !open(id));
 }
 
 export function waitsFor(input: WaitInput): W {
