@@ -1361,6 +1361,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const trial = structuredClone(loadJobs(store));
     const tried = applyMove(trial, ref, to, { ...moveInput(work, lane), job: trial[ref] }, who, at);
     if (!tried.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${tried.why}.`);
+    const before = loadJobs(store)[ref];
     if (offered && !offered.why) {
       const problem = await answerByMove(work, MOVE_ANSWERS[to]);
       if (problem) return sendError(response, 502, "WRITE_REFUSED", `${work.ref.id} is not moved: its open question could not be answered in its log (${problem}). Try again.`);
@@ -1375,9 +1376,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const triageWords = to === "triage" ? { ...(triagedBefore ? {} : { first: true }), ...(work.backlog ? { backlog: true } : {}) } : {};
     const done = store.tx(() => {
       const jobs = loadJobs(store);
-      const result = applyMove(jobs, ref, to, { ...moveInput(work, lane), job: jobs[ref] }, who, at);
+      // With no job left, Triage makes its own below: a rebuilt one is not made in Backlog.
+      const followed = (to === "todo" || (to === "triage" && jobs[ref] !== undefined)) && restartFollowed(ref, before);
+      const result = followed ? tried : applyMove(jobs, ref, to, { ...moveInput(work, lane), job: jobs[ref] }, who, at);
       if (!result.ok) return result;
-      saveJobs(store, jobs);
+      if (!followed) saveJobs(store, jobs);
       store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to, reason: result.reason, via: "board", ...triageWords } }, at);
       return result;
     });
@@ -1453,6 +1456,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
+   * Whether the tick followed a restart that was just written, before the move could drop the job itself: the Item's job from `before` is
+   * gone, or a new one stands there. The move is made then.
+   */
+  function restartFollowed(ref: string, before: Job | undefined): boolean {
+    const work = workByKey(ref);
+    return before !== undefined && work !== undefined && restartedSince(work) !== undefined && loadJobs(store)[ref]?.startedAt !== before.startedAt;
+  }
+
+  /**
    * A person's To do or Triage move, or Start over, in the Item's log (meta branch) or its record (GitHub, Jira): the work so far is dropped and the Item starts
    * again as new (`todo`) or at triage, so a machine that reads the log again (a lost store, or another machine went on with the Item,
    * #271) starts it there, not at the step its last session named (#277). It carries how many work lines the log has (`workLines`),
@@ -1468,7 +1480,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
       }
-      await options.syncNow?.();
       return undefined;
     }
     const write = metaOf(work.ref)?.write;
@@ -1805,10 +1816,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // so no question stays open there for a job that is gone (#230, #253).
     const answered = await answerByMove(item, "Start over from triage");
     if (answered) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: its open question could not be answered in its log (${answered}). Try again.`);
+    const before = loadJobs(store)[refKey(item.ref)];
     const restarted = await logRestart(item, "todo", "Start over from triage");
     if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
     const started = store.tx(() => {
+      if (restartFollowed(refKey(item.ref), before)) return true;
       const job = loadJobs(store)[refKey(item.ref)];
       return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
     });

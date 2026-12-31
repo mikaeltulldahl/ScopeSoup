@@ -99,6 +99,36 @@ for (const [name, make] of [["GitHub", github], ["Jira", jira]] as const) {
       }
     });
 
+    for (const to of ["todo", "triage"]) {
+      test(`a ${to} move whose restart the tick followed at once is made, and the new job stays`, async () => {
+        const made = make();
+        const b = await board(made);
+        try {
+          await made.own.append([session(made.ref, "triage", "implement")]);
+          await b.read();
+          // The tick reads the restart while the move is still under way, and drops the job; the next one starts the Item.
+          const written = made.host.write!.logLine!;
+          let fresh = false;
+          made.host.write!.logLine = async (item, line) => {
+            const outcome = await written(item, line);
+            await b.read();
+            saveJobs(b.store, fresh ? { [b.key]: { ...loadJobs(b.store)[b.key]!, startedAt: "2026-11-18T10:00:00Z", at: atStep("triage", { is: "running", session: "s2" }) } } : {});
+            return outcome;
+          };
+          for (fresh of [false, true]) {
+            b.withJob();
+            const moved = await b.move(to);
+            assert.equal(moved.status, 200, moved.text);
+            const job = loadJobs(b.store)[b.key];
+            if (fresh) assert.deepEqual([job?.startedAt, job?.pick], ["2026-11-18T10:00:00Z", undefined]);
+            else assert.equal(job?.pick?.to, to === "triage" ? "triage" : undefined);
+          }
+        } finally {
+          await b.stop();
+        }
+      });
+    }
+
     test("a restart the record does not take is not made, and the board says so", async () => {
       const made = make();
       const b = await board(made);
