@@ -1323,6 +1323,13 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const inTodo = obs({ items: [item("A-1", NOTHING, { card: card("A-1", { lane: "todo" as never }), job: job("A-1", { at: atStep("implement") }) })] });
     assert.equal(fires("J1", inTodo, obs({ events: [chose] })), null);
   });
+  it("J6", "a session starts on an Item while two versions of its text wait for a person (#589)", () => {
+    const at = (conflict: boolean, over: Partial<ItemObs> = {}, starts = false) => obs({ items: [item("A-1", SLOT, { item: workItem("A-1", conflict ? { hostState: "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-ab12.md" } : {}), ...over })], ...(starts ? { action: tick, started: [started("A-1", "triage")] } : {}) });
+    assert.match(fires("J6", at(true), at(true, {}, true)) ?? "", /a triage session started on A-1, whose text two machines changed/);
+    assert.match(fires("J6", at(false), at(true, {}, true)) ?? "", /a triage session started on A-1/, "its claim brought the other version");
+    assert.equal(fires("J6", at(true), at(false, {}, true)), null, "a person settled it");
+    assert.equal(fires("J6", at(true, { job: job("A-1") }), at(true, { job: job("A-1") }, true)), null, "work under way goes on");
+  });
   it("J5", "a parent's move leaves an open child behind (#362)", () => {
     const parent = (lane: string) => item("P-1", NOTHING, { card: card("P-1", { lane: lane as never }) });
     const child = (id: string, lane: string, over: Partial<WorkItem> = {}) => item(id, NOTHING, { item: workItem(id, { parent: { host: "metaBranch", kind: "work", id: "P-1" }, ...over }), card: card(id, { lane: lane as never }) });

@@ -1643,7 +1643,7 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== "todo" || before !== "backlog") return null;
-        // The text that says Backlog may be put aside, with another machine's in its place: nothing starts until a person chooses (#589).
+        // The text that says Backlog may be put aside, with another machine's in its place: work that has not begun waits until a person chooses (J6, #589).
         if (hasConflict(i.item)) return null;
         // Or a person moved its parent, and the answer says it came along (#362).
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
@@ -1667,6 +1667,19 @@ export const RULES: Rule[] = [
           // A new Item of a restructuring a person accepted, on any machine's board, lands where the Item they restructured is.
           || [...(o.ledger.restructured?.values() ?? [])].some((each) => each.writes.some((write) => write.id === i.id && !write.before));
         return filed ? null : `${i.id} is new and landed in To do`;
+      });
+    },
+  },
+  {
+    id: "J6",
+    why: "Two versions of an Item's text wait for a person to choose (#589): no session starts on it while it has no job here. Work under way goes on.",
+    check(o, prev) {
+      if (!prev) return null;
+      return first(o.started, (s) => {
+        const before = prevOf(prev, s.item);
+        const now = o.items.find((each) => each.key === s.item);
+        // The start's own claim may be what brings the other version here.
+        return before && now && !before.job && hasConflict(now.item) ? `a ${s.role} session started on ${before.id}, whose text two machines changed and no person settled` : null;
       });
     },
   },
