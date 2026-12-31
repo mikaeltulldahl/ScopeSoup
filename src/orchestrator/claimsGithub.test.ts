@@ -31,13 +31,19 @@ function instance(fake: FakeIssues, machine: string) {
   return { host, store, actions, records };
 }
 
+/** The repository, with issue 1 in To do. */
+function inTodo(): FakeIssues {
+  const fake = fakeIssues("harbour/tides", [1]);
+  fake.issues.get("1")!.labels.push({ name: "scopesoup:todo" });
+  return fake;
+}
 const at = (fake: FakeIssues): string => fake.clock;
 const inMinutes = (fake: FakeIssues, minutes: number): string => new Date(Date.parse(fake.clock) + minutes * 60_000).toISOString().replace(".000Z", "Z");
 const writes = (fake: FakeIssues): string[] => fake.calls.filter((call) => !call.startsWith("GET"));
 const claimedBy = (fake: FakeIssues): (string | undefined)[] => fake.records.of(ONE).filter((line) => line.kind === "claimed").map((line) => line.by.machine);
 
 test("two machines claim at once: exactly one has the Item, both read the same, and nothing is written on GitHub", async () => {
-  const fake = fakeIssues("harbour/tides", [1]);
+  const fake = inTodo();
   const a = instance(fake, "laptop-a");
   const b = instance(fake, "laptop-b");
   assert.equal(a.actions.claimant, "scopesoup@laptop-a");
@@ -50,13 +56,13 @@ test("two machines claim at once: exactly one has the Item, both read the same, 
   assert.deepEqual(writes(fake), []);
   for (const each of [a, b]) {
     const item = (await each.host.work.listWork()).items[0]!;
-    assert.deepEqual([item.state, item.labels], ["doing", []]);
+    assert.deepEqual([item.state, item.labels], ["doing", ["scopesoup:todo"]]);
     assert.deepEqual(item.holder, { actor: { id: `scopesoup@${winner}`, name: `scopesoup on ${winner}`, bot: true }, until });
   }
 });
 
 test("an expired claim counts as no claim: the other machine can claim the Item then, and not before", async () => {
-  const fake = fakeIssues("harbour/tides", [1]);
+  const fake = inTodo();
   const a = instance(fake, "laptop-a");
   const b = instance(fake, "laptop-b");
   const until = inMinutes(fake, 30);

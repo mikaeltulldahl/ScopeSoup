@@ -59,6 +59,18 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(fake.issues.get(backlog.work.id)!.fields.status?.name, "To Do");
     });
 
+    test("a claim on an issue in the Backlog status leaves it in Backlog; in To do it makes it doing (#543)", async () => {
+      const { host, write } = writable(deployment);
+      const read = async (lane: "backlog" | "todo") => {
+        const { work } = await write.createWork!({ title: "Tide graph", lane });
+        assert.deepEqual(await write.claim!(work, { until: "2100-01-01T00:00:00Z" }), { won: true });
+        const item = await host.work.getWork(work);
+        return [item?.state, item?.backlog, item?.holder?.actor.id];
+      };
+      assert.deepEqual(await read("backlog"), ["todo", true, "scopesoup@laptop-a"]);
+      assert.deepEqual(await read("todo"), ["doing", undefined, "scopesoup@laptop-a"]);
+    });
+
     test("a project without the Backlog status: a new Item is refused before anything is made, To do still works", async () => {
       const { fake, write } = writable(deployment, { transitions: { backlog: "Icebox" } });
       const before = fake.issues.size;

@@ -212,9 +212,9 @@ export function applyRecord(item: WorkItem, record: ItemRecord, open: boolean, n
   if (claim && open) {
     // The same actor as a claim on the meta branch gives.
     if (!item.holder) item.holder = { actor: { id: `scopesoup@${claim.machine}`, name: `scopesoup on ${claim.machine}`, bot: true }, until: claim.until };
-    if (item.state === "todo") item.state = "doing";
-    // Backlog is only for an Item in state todo (#221).
-    delete item.backlog;
+    // One in Backlog stays there while a machine works on it (a person's Triage pick), as on the meta branch: Backlog is only for an Item
+    // in state todo (#221), and only a person takes it out.
+    if (item.state === "todo" && !item.backlog) item.state = "doing";
   }
   if (record.vote !== undefined) item.vote = record.vote;
   if (record.restructurings.length > 0) item.restructurings = record.restructurings;

@@ -809,4 +809,48 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "answer", item: "1001", v: 0 } },
     ]);
   });
+
+  test("J2: seed 39, two machines, shrunk (#543): a machine's claim for a triage a person picked leaves the Item in Backlog", async () => {
+    await holdsOnMachines("J2", 39, { machines: 2, items: 4, level: 4, slots: 2, steps: 120, profile: "rough", personReviews: true, on: "github" }, [
+      { m: 0, kind: "offline", steps: 12 },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1003", v: 226760 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1003", act: "label", v: 179254 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "restart" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "move", item: "1003", v: 253127 } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "reopen", v: 914865 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("P1: seed 61035, two machines, shrunk (#543): an Item in Backlog is read there while a claim of this machine stands", async () => {
+    await holdsOnMachines("P1", 61035, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "normal", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "pick", item: "1001", v: 885504 },
+      { m: 0, kind: "act", a: { kind: "claim", item: "1001" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "reopen", v: 79462 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1002", state: "abandoned" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 10800000 } },
+    ]);
+  });
+
+  test("G1: seed 39, two machines, shrunk (#543): an Item taken out of To do on GitHub while its session ran is dropped after a restart, as without one", async () => {
+    await holdsOnMachines("G1", 39, { machines: 2, items: 4, level: 4, slots: 2, steps: 120, profile: "rough", personReviews: true, on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "assign", v: 851781 } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1003", act: "label", v: 179254 } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "restart" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });
