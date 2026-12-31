@@ -8566,6 +8566,36 @@ test("an implementor that merged untold, its session over before a person's Tria
   assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
 });
 
+for (const when of ["runs", "holds for a quick answer"] as const) {
+  test(`an implementor that merged untold, put back in To do on another board while it ${when}, is escalated: the restart does not hide the merge (#651)`, async () => {
+    const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.queue = fakeQueue();
+    w.runner.commitsAhead = async () => 0;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+    if (when === "runs") w.runner.end("1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
+    else {
+      await step(w, "1", "succeeded", BLOCKED);
+      assert.equal(keepsOf(w.job("1"))?.is, "holding");
+      answerInLog(w, "1", "Put back in To do");
+    }
+    const read = w.store.get<WorkItem>(ref("1"))!;
+    w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(read.log ?? []), via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
+    for (let n = 0; n < 3; n++) {
+      await w.run();
+      w.clock.ms += 1000;
+    }
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.equal(keepsOf(w.job("1")), undefined);
+    assert.match(w.reasons("orchestrator.escalated").join(" "), /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*pick of To do or Triage on another board reached it/);
+    assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
+  });
+}
+
 test("meta branch: a handed-over change a person merged is logged as merged and the Item is closed", async () => {
   const w = await handedOver();
   w.closesItself = true;

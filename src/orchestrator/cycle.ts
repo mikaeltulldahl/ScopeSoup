@@ -1392,7 +1392,7 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
  * but not the merge, which a person is told of as any untold merge (#169). The head main holds, new since the round began; null
  * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
  */
-export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
+export async function mergedBeforePick(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
   // A Triage pick rebuilt the job: the session's own record says where main was when it began.
   const base = job.roundBase ?? session.mainAtStart ?? job.base;
   if (session.role !== "implement" || job.sessionStart?.mayMerge !== false || !base) return null;

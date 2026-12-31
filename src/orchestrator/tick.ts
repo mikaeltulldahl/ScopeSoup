@@ -841,6 +841,18 @@ function deletedText(item: WorkItem): string {
 }
 
 /**
+ * The job goes, for a person started the Item again on another board (`why`, `restartedMeanwhile`). What its implementor (`session`) merged
+ * untold is on main all the same: a person is told of it instead, as for a pick here (#485).
+ */
+async function dropRestarted(ctx: Context, key: string, job: Job, why: string, session: Pick<Session, "role" | "mainAtStart"> | null): Promise<void> {
+  const merged = session ? await mergedBeforePick(ctx, job, session) : null;
+  if (jobNow(ctx.deps.store, ctx.jobs, key) !== job) return;
+  if (!merged) return void (await dropForOther(ctx, job, `${job.item.id} is out of date here: ${why}`));
+  ctx.commit("orchestrator.result_dropped", `The result of the ${stepAt(job)} session of ${job.item.id} is not taken: ${why}.`, key, sessionIdOf(job) ? { session: sessionIdOf(job) } : {});
+  await escalateMergeBeforePick(ctx, job, merged, "a person", "To do or Triage on another board");
+}
+
+/**
  * Takes the result of the job's own session once that is over ("taken": the job moved on). "gone": another machine goes on with the Item,
  * settling the result closed the job, or a person changed the job first: the next tick takes the result, or not, as their change says.
  */
@@ -859,9 +871,14 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
   // A person's restart on another board while the session ran holds too: the Item starts again, and not from this result.
-  const elsewhere = (lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined) ?? (item && !over ? restartedMeanwhile(ctx, job) : undefined);
+  const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
+    return "gone";
+  }
+  const again = item && !over ? restartedMeanwhile(ctx, job) : undefined;
+  if (again) {
+    await dropRestarted(ctx, key, job, again, session);
     return "gone";
   }
   // Before the job moves on (and frees its clone): the remote's main moved only fast-forward, whoever pushed.
@@ -1062,7 +1079,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     const again = restartedMeanwhile(ctx, job);
     const wrapUp = sessionNamed(store, wrapUpOf(job));
     if (again && !(wrapUp && isLive(wrapUp))) {
-      await dropForOther(ctx, job, `${job.item.id} is out of date here: ${again}`);
+      await dropRestarted(ctx, key, job, again, wrapUp ?? { role: "implement" });
       return "not-running";
     }
     const held = await keepHold(ctx, key, job, item);
