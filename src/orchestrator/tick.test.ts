@@ -1044,7 +1044,23 @@ for (const shared of [false, true]) {
     await step(w, "1", "succeeded", REVIEW_OK);
     await w.run();
     assert.equal(parkedOf(w.job("1"))?.as, shared ? undefined : "queued");
-    assert.equal(w.job("1")?.handOverWaits, shared ? "origin could not be read" : undefined);
+    assert.equal(w.job("1")?.remoteUnread?.why, shared ? "origin could not be read" : undefined);
+    if (!shared) return;
+    // Said once however long it lasts; once the remote answers the card no longer says it, also when the hand-over then stops for another reason.
+    for (let n = 0; n < 3; n++) {
+      w.clock.ms += 1000;
+      await w.run();
+    }
+    assert.equal(w.events("orchestrator.remote_wait").length, 1);
+    assert.equal(w.events("orchestrator.remote_read").length, 0);
+    w.runner.pushedHead = async () => null;
+    w.runner.changedPaths = async () => {
+      throw new Error("the branch could not be read");
+    };
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.job("1")?.remoteUnread, undefined);
+    assert.equal(w.events("orchestrator.remote_read").length, 1);
   });
 }
 
@@ -1419,6 +1435,8 @@ test("the budget: at it nothing starts, and the event says until when", async ()
   assert.deepEqual([report.running, report.queued], [0, 1]);
   assert.match(report.idle ?? "", /5-hour window is at 85 %/);
   assert.match(w.reasons("orchestrator.budget_wait")[0] ?? "", /Waiting until the reset at 2026-11-18T12:00:00.000Z/);
+  // The board's cards say it for each role (#542).
+  assert.deepEqual(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()).budgetHeld?.triage, { resumeAt: "2026-11-18T12:00:00.000Z" });
   await w.run();
   assert.equal(w.events("orchestrator.budget_wait").length, 1);
 
@@ -9218,6 +9236,54 @@ test("a hand-over whose branch is nowhere waits and asks nobody, on every tick, 
   await w.run();
   assert.equal(w.events("orchestrator.merged").length, 1);
   assert.equal(w.events("orchestrator.work_arrived").length, 1);
+});
+
+test("a step whose work cannot be looked for, as the remote cannot be read, says so on its card, not that it waits for a slot (#542)", async () => {
+  const w = world(config(), [sentBackOnB()]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const remote = { has: true };
+  branchAway(w, remote);
+  const fetchWork = w.runner.fetchWork!;
+  w.runner.fetchWork = async () => {
+    throw new Error("origin could not be read");
+  };
+  const reason = () => buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
+  for (let n = 0; n < 2; n++) {
+    assert.match((await w.run()).idle ?? "", /1 waits: origin could not be read/);
+    assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/);
+    w.clock.ms += 60_000;
+  }
+  assert.equal(w.events("orchestrator.remote_wait").length, 1, "said once");
+  w.runner.fetchWork = fetchWork;
+  await w.run();
+  assert.deepEqual(w.runner.requests.map((request) => request.role), ["implement"]);
+  assert.equal(w.job("1")?.remoteUnread, undefined);
+  assert.equal(w.events("orchestrator.remote_read").length, 1);
+});
+
+test("an owed hand-over whose switch is off says so, not that the remote it could not read before is still away (#542)", async () => {
+  for (const level of [4, 2] as const) {
+    const w = world(config(level === 4 ? { level, ...MERGES } : { level }), [reviewedOnB()]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.main = MAIN_MERGED;
+    const looks = branchAway(w, { has: true });
+    const fetchWork = w.runner.fetchWork!;
+    w.runner.fetchWork = async () => {
+      throw new Error("origin could not be read");
+    };
+    const reason = () => buildBoard({ ...loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), level }, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
+    await w.run();
+    assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/, `level ${level}`);
+    // The remote is back, but nothing looks while the switch is off.
+    w.runner.fetchWork = fetchWork;
+    applyControl(w.store, level === 4 ? "mergeQueue.pause" : "implement.pause", new Date(w.clock.ms).toISOString(), "test");
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.deepEqual(looks, []);
+    assert.match(reason(), level === 4 ? /merge queue, which is paused \(Resume on Merge queue\)/ : /implementors are paused \(Resume on In progress\)/, `level ${level}`);
+  }
 });
 
 test("a step whose log revision the remote does not have does not start until it arrives, or a person moves it to To do (#344)", async () => {

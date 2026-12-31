@@ -31,7 +31,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -910,7 +910,7 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
   }
   // Where work is shared, an approved change is not handed to the queue before the remote can be read, as commits may have been pushed to its branch (#619): it
   // stays owed, said once.
-  if (config.level >= 4 && ctx.deps.actions.claims && job.review && passes(job.review)) {
+  if (readsBeforeQueue(ctx, job)) {
     try {
       await runner.pushedHead?.(job.branch);
     } catch (error) {
@@ -918,6 +918,7 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
       if (error instanceof RemoteUnread) return waitForRemote(ctx, job, errorText(error));
     }
     if (jobNow(store, ctx.jobs, key) !== job) return;
+    remoteRead(ctx, job);
   }
   // An answer to a failed hand-over came from a wait that held no claim (#271): the Item is claimed before the hand-over again.
   if (await claimHere(job)) await retryHandOver(ctx, job, item);
@@ -1353,7 +1354,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const ceiling = config.settings.maxParallelSessions.value;
     const fit = pace.fits(ceiling);
     const share = retriageShare ?? pace.retriage();
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
+    // A refusal with no time only waits for a reading of the sessions that run, unless it stops them too.
+    const held = ROLES.flatMap((role) => {
+      const { allow, resumeAt, stopRunning } = usageDecision(store, config, role, at, running, deps.machine);
+      return !allow && (resumeAt || stopRunning) ? [[role, resumeAt ? { resumeAt } : {}] as const] : [];
+    });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
     if (capWaits.size > 0) report.capped = [...capWaits];
     // A blocker this tick closed (the store has it at once) frees what waited for it in this tick.

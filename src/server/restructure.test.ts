@@ -16,6 +16,7 @@ import type { LogLineInput, NewWork, WorkPatch, WorkPort, WriteOutcome, WritePor
 import { loadAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
+import { arrives, signal } from "../testing/arrives.ts";
 import type { ServerOptions } from "./server.ts";
 import { createServer } from "./server.ts";
 
@@ -38,6 +39,8 @@ class FakeHost {
   /** Called before each read of an Item: a person writing at that moment. */
   onRead?: (id: string) => void;
   hold?: Promise<void>;
+  /** Called when a write begins, before it waits for `hold`. */
+  onWrite?: () => void;
   /** A person's decision cannot be written to the log. */
   failLog = false;
   readonly work: WorkPort = {
@@ -70,6 +73,7 @@ class FakeHost {
   }
 
   async #write(words: string, make: () => string): Promise<WriteOutcome> {
+    this.onWrite?.();
     if (this.hold) await this.hold;
     const fails = this.fail?.at === this.writes.length ? this.fail.how : undefined;
     this.writes.push(words);
@@ -324,18 +328,21 @@ describe("an accepted restructuring", { concurrency: 4 }, () => {
 
   test("a second press while it is carried out is refused", async () => {
     const host = hostWith();
-    let go = (): void => {};
-    host.hold = new Promise((resolve) => (go = resolve));
+    const held = signal();
+    const writing = signal();
+    host.hold = held.came;
+    host.onWrite = writing.come;
     const b = await board(host, jobOn([create("new-a", "Read the old format")]));
     try {
       const first = b.post({ action: "accept" });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      const second = await b.post({ action: "accept" });
+      await arrives("the first press's write", writing.came);
+      const second = await arrives("the second press's answer", b.post({ action: "accept" }));
       assert.equal(second.status, 409);
-      go();
+      held.come();
       assert.equal((await first).status, 200);
       assert.equal(host.made.length, 1);
     } finally {
+      held.come();
       await b.stop();
     }
   });

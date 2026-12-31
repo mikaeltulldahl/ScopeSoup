@@ -425,8 +425,6 @@ export interface Job {
   apartAsked?: true;
   /** The pushed head a person left out with their Merge queue pick on that question: not asked about again. */
   leftOut?: string;
-  /** Why the owed hand-over waits: the remote could not be read (#619). The board shows it; the next look tries again. */
-  handOverWaits?: string;
   /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
   movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
@@ -448,6 +446,11 @@ export interface Job {
    * machine, is on that machine and not pushed yet. Its next step or hand-over waits, and the board says so. Gone once the work is found.
    */
   elsewhere?: { head: string; since: string };
+  /**
+   * The tick's last look for that work, or for commits pushed to an approved change's branch (#619), could not read the remote: since when,
+   * and why. Its next step or hand-over waits, and the board says so.
+   */
+  remoteUnread?: { since: string; why: string };
   /**
    * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
    * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count

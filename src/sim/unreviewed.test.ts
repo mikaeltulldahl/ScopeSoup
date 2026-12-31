@@ -325,7 +325,7 @@ for (const from of ["a person's Approve", "the review"]) {
     for (let n = 0; n < 4; n++) await p.look(p.a);
     assert.equal(p.queued(p.a), undefined);
     assert.equal(p.a.world.jobs()[p.a.world.key(ID)]!.at.kind, "hand-over");
-    assert.equal(p.a.world.jobs()[p.a.world.key(ID)]!.handOverWaits, "the remote could not be read", "the card says why");
+    assert.equal(p.a.world.jobs()[p.a.world.key(ID)]!.remoteUnread?.why, "the remote could not be read", "the card says why");
     assert.ok(said <= 1, "not said again at every tick");
     runner.pushedHead = pushedHead!;
     for (let n = 0; n < 3; n++) await p.look(p.a);
