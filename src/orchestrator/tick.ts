@@ -1058,6 +1058,13 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // An implementor holding the Item for a quick answer (#5): it keeps its slot while it holds; once the hold is over it wraps up, and
   // the wrap-up's end pushes the work and ends the hold. Within the hold an answer releases it (its own session goes on).
   if (keepsOf(job) && item && !over) {
+    // Not ended by `endHold`: its session line would come after the person's restart, which would then count as carried out (#651).
+    const again = restartedMeanwhile(ctx, job);
+    const wrapUp = sessionNamed(store, wrapUpOf(job));
+    if (again && !(wrapUp && isLive(wrapUp))) {
+      await dropForOther(ctx, job, `${job.item.id} is out of date here: ${again}`);
+      return "not-running";
+    }
     const held = await keepHold(ctx, key, job, item);
     if (held === "wrapping") return "running";
     if (held === "changed" || !still()) return "not-running";

@@ -49,6 +49,7 @@ import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
 import { sessionResultKey } from "./runner.ts";
 import { readOwedLabels } from "./owedLabels.ts";
+import { workLines } from "./recover.ts";
 import { tick, WRAP_UP } from "./tick.ts";
 import { overturnIntoWork, overturnsFor, takesOverturn } from "./overturns.ts";
 import { syncHost } from "../sync/syncHost.ts";
@@ -4122,6 +4123,42 @@ describe("a restart and this machine's own session line (#277, #337 step 3)", ()
     });
   }
 });
+
+for (const during of ["holds for a quick answer", "wraps up"] as const) {
+  test(`put back in To do on another board while its implementor ${during}: the hold is over, its work is pushed, and it starts again at triage (#651)`, async () => {
+    const w = world(config(), [item("1")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", BLOCKED);
+    const hold = keepsOf(w.job("1"));
+    assert.ok(hold?.is === "holding");
+    if (during === "wraps up") {
+      w.clock.ms = Date.parse(hold.until) + 1000;
+      await w.run();
+      assert.equal(keepsOf(w.job("1"))?.is, "wrapping");
+    }
+    // As a board writes it: the move answers the open question first, then comes the restart.
+    answerInLog(w, "1", "Put back in To do");
+    const read = w.store.get<WorkItem>(ref("1"))!;
+    w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(read.log ?? []), via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
+    const before = roles(w).length;
+    await w.run();
+    if (during === "wraps up") {
+      assert.equal(keepsOf(w.job("1"))?.is, "wrapping", "a session under way is not cut off: it commits its work");
+      w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
+    }
+    for (let n = 0; n < 3 && roles(w).length === before; n++) {
+      w.clock.ms += 1000;
+      await w.run();
+    }
+    assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board while its session waited for an answer/);
+    assert.deepEqual(roles(w).slice(before), ["triage"]);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), "its work is pushed");
+    assert.equal(w.events("orchestrator.hold_ended").length, 0);
+  });
+}
 
 test("claims across machines: a slot freed by a lost claim's stopped session is used in the same tick (#277)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };

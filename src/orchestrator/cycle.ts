@@ -342,13 +342,13 @@ export function asksLate(ctx: Context, job: Job): boolean {
 const RESTARTED = "a person started it again on a board since its last session";
 
 /**
- * Why the result of the job's session is not taken, if a person put the Item back in To do or Triage on another board while it ran: its
- * log has more restarts than when the session started (`Job.restarts`). A To do move here is carried out by the tick (`dropAsked`).
+ * Why the result of the job's session is not taken, and an implementor's hold for a quick answer (#5) and its wrap-up are over, if a
+ * person put the Item back in To do or Triage on another board since that session started: its log has more restarts than then (`Job.restarts`). A To do move here is carried out by the tick (`dropAsked`).
  */
 export function restartedMeanwhile(ctx: Context, job: Job): string | undefined {
   if (job.restarts === undefined || pickedFor(job, "todo") !== undefined) return undefined;
   const item = ctx.deps.store.get<WorkItem>(job.item);
-  return item && restartLines(item) > job.restarts ? "a person started it again on a board while its session ran" : undefined;
+  return item && restartLines(item) > job.restarts ? `a person started it again on a board while its session ${keepsOf(job) ? "waited for an answer" : "ran"}` : undefined;
 }
 
 /**
