@@ -44,7 +44,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { logsRead, othersLines, recoverFromLogs } from "./recover.ts";
+import { headIsChange, logsRead, othersLines, recoverFromLogs } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -251,10 +251,12 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
  * pushed it before its notice was taken, then the store was lost). It is merged, whoever put it there (#238): the merge is
  * written and the Item closed, rather than built and merged again.
  */
-async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
+async function mergedMeanwhile(ctx: Context, key: string, item: WorkItem | undefined): Promise<void> {
   const { actions, runner } = ctx.deps;
   const rebuilt = ctx.jobs[key];
   if (!rebuilt?.head || !actions.closesItself || parkedOf(rebuilt) || rebuilt.at.kind === "merged") return;
+  // A review of nothing committed names main's own commit: main holds it, and nothing merged (#668).
+  if (!headIsChange(rebuilt, logOf(item))) return;
   const { head, branch } = rebuilt;
   let tip: string;
   try {
@@ -1230,7 +1232,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // A new store (data/ deleted): jobs and answers come back from the items' logs (meta branch). One whose change main holds already
   // merged while nothing here knew (the merge queue pushed it before its notice was taken, then the store was lost).
   for (const key of recoverFromLogs(ctx, items)) {
-    await mergedMeanwhile(ctx, key);
+    await mergedMeanwhile(ctx, key, itemByKey.get(key));
     // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
     const local = jobs[key] && parkedOf(jobs[key]) ? await hasLocalWork(ctx, jobs[key]) : false;
     const rebuilt = jobNow(store, jobs, key);
