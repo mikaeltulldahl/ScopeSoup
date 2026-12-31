@@ -47,7 +47,7 @@ export interface WaitInput {
   workCapped?: boolean;
   /** The same for the cap on new triage. */
   triageCapped?: boolean;
-  /** A change is open or merged for it: its card is not a To do card's (another's change holds it back; its own is work from before). */
+  /** A change that is not its own work is open or merged for it: no tick starts it as new. */
   covered?: boolean;
   now: string;
   /** Live sessions in all, and the limit. */
@@ -214,11 +214,12 @@ export function waitsFor(input: WaitInput): W {
     if (input.busy.some((other) => other.paths.some((p) => paths.includes(p)) || mine.includes(other.key.split(":").pop()!) || other.conflicts.includes(id))) return start("same-files");
   }
   const picked = pickedFor(job, STEP_PICK[role]);
+  // A switch the level does not show yet is not what holds it.
+  if (STEP_LEVEL[role] > input.level && !picked) return start("level");
   // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (#156); below it,
   // Stop (every role's switch stopped) holds the pick too (#482).
   const stopped = Object.values(input.switches).every((each) => each === "stopped");
   if (input.switches[role] !== "started" && (!picked || input.level >= STEP_LEVEL[role] || stopped)) return start("switch");
-  if (STEP_LEVEL[role] > input.level && !picked) return start("level");
   if (input.usageReserve) return start("usage");
   if (input.paceHolds) return start("pace");
   const notBefore = waitingOf(job)?.notBefore;
@@ -235,7 +236,7 @@ export function waitsFor(input: WaitInput): W {
 /**
  * Where W is `not-started` for an Item with no job that a tick takes as new: the step its job would start with, and the first cause in
  * #211's order that keeps it from starting (#542). Undefined for any other W, and when no tick takes the Item as new (a draft, a question
- * of its own, a change open or merged for it, a state that is not To do or a person's bare In progress mark). Every new Item starts with its
+ * of its own, a change that covers it, a state that is not To do or a person's bare In progress mark). Every new Item starts with its
  * triage, but for one that states its size (a `size:small` or `size:medium` label) from level 2. Rule A1 reads it for the card's words;
  * W itself, which the other rules read, is as before. The checker's own reading, apart from the product's (`readyItems`, the tick's
  * dispatch).
@@ -248,8 +249,8 @@ export function firstStep(input: WaitInput, w: W): FirstStep | undefined {
   const sized = item.labels.some((label) => ["size:small", "size:medium"].includes(label.trim().toLowerCase()));
   const role: Role = input.level >= 2 && sized ? "implement" : "triage";
   const cause = (): StartCause => {
-    if (input.switches[role] !== "started") return "switch";
     if (STEP_LEVEL[role] > input.level) return "level";
+    if (input.switches[role] !== "started") return "switch";
     if (input.usageReserve) return "usage";
     if (input.paceHolds) return "pace";
     // Any agent's claim that stands: with no job here, this machine's own left over holds it too.

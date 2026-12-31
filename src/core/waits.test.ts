@@ -48,8 +48,8 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     // Below the switch's level a pick runs while a switch is paused, but not after Stop, as the tick does (\`switchOnFor\`, #482).
     assert.deepEqual(w(waiting(), {}, { level: 1, switches: { triage: "started", implement: "paused", review: "stopped" } }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "slot" });
     assert.deepEqual(w(waiting(), {}, { level: 1, switches: { triage: "stopped", implement: "stopped", review: "stopped" } }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "switch" });
-    assert.deepEqual(w(waiting(), {}, { usageReserve: true }), { kind: "start", role: "implement", cause: "usage" });
-    assert.deepEqual(w(waiting(), {}, { paceHolds: true }), { kind: "start", role: "implement", cause: "pace" });
+    assert.deepEqual(w(waiting(), {}, { usageHolds: () => true }), { kind: "start", role: "implement", cause: "usage" });
+    assert.deepEqual(w(waiting(), {}, { paceHolds: () => true }), { kind: "start", role: "implement", cause: "pace" });
     const timer: Phase = { at: "review", run: { is: "waiting", timer: { time: "2026-01-01T13:00:00.000Z", failures: 1, limit: false } } };
     assert.deepEqual(w(timer), { kind: "start", role: "review", cause: "timer" });
     assert.deepEqual(w(waiting(), {}, { claimedElsewhere: true }), { kind: "start", role: "implement", cause: "claim" });
@@ -85,6 +85,6 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(waitsFor({ facts: { ...facts, skipsTriage: true }, world: { ...world, level: 2, ...capped } }), { kind: "start", role: "implement", cause: "slot" });
     assert.deepEqual(waitsFor({ facts: { ...facts, skipsTriage: true }, world: { ...world, level: 2, waiting: { count: 5, caps: { triage: 9, work: 5 } } } }), { kind: "start", role: "implement", cause: "cap" });
     // The causes before it in #211's order come first.
-    assert.deepEqual(waitsFor({ facts, world: { ...world, ...capped, usageReserve: true } }), { kind: "start", role: "triage", cause: "usage" });
+    assert.deepEqual(waitsFor({ facts, world: { ...world, ...capped, usageHolds: () => true } }), { kind: "start", role: "triage", cause: "usage" });
   });
 });
