@@ -405,8 +405,8 @@ export const RULES: Rule[] = [
         // that applies it sends it back to review, which may start in the same tick (#486).
         if (w.kind === "queue" && s.role === "review" && before.job !== undefined && before.job.queued === undefined) return null;
         // Multiplayer: closed as this store read it, and reopened on another machine; a write of this tick (a claim let go) read the
-        // reopen from the remote, and the Item, open again, is triaged in the same tick (#290).
-        if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && o.items.find((each) => each.key === s.item)?.item.state === "todo") return null;
+        // reopen from the remote, and the Item, open again, is triaged in the same tick (#290). On GitHub the triage's claim shows it as doing.
+        if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && ["todo", "doing"].includes(o.items.find((each) => each.key === s.item)?.item.state ?? "")) return null;
         // The pace line rises with the clock: another machine's clock step since this one's last step may have let it start (#223).
         if (w.kind === "start" && w.cause === "pace") return null;
         // Another machine's claim as this store last read it: the start's claim reads the host, and won when that claim was let go

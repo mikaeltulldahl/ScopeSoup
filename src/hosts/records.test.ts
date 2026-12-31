@@ -39,6 +39,10 @@ describe("the claim that stands", () => {
     assert.deepEqual(read(work("1", { backlog: true })), ["todo", true, holder]);
     assert.equal(applyRecord(work("1", { holder: { actor: { id: "kim", name: "Kim" } } }), record, true, Date.parse(T(5))).holder?.actor.id, "kim");
     assert.equal(applyRecord(work("1", { state: "done" }), record, false, Date.parse(T(5))).holder, undefined);
+    // Behind the person, or on a closed issue, its machine still reads it, to let it go (#543).
+    assert.deepEqual(applyRecord(work("1", { holder: { actor: { id: "kim", name: "Kim" } } }), record, true, Date.parse(T(5))).claimBehind, holder);
+    assert.deepEqual(applyRecord(work("1", { state: "done" }), record, false, Date.parse(T(5))).claimBehind, holder);
+    assert.deepEqual([applyRecord(work("1"), record, true, Date.parse(T(5))).claimBehind, applyRecord(work("1", { state: "done" }), record, false, Date.parse(T(100))).claimBehind], [undefined, undefined]);
   });
 });
 

@@ -853,4 +853,27 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("M9: seed 15, two machines, shrunk (#543): a machine's claim goes back behind the person who was assigned while its triage ran", async () => {
+    await holdsOnMachines("M9", 15, { machines: 2, items: 5, level: 4, slots: 1, steps: 120, profile: "calm", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "assign", v: 70921 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 550160 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("A1: seed 61037, two machines, shrunk (#543): once a person took the Item the claim of the machine behind them goes back, and the blocked Item is Blocked", async () => {
+    await holdsOnMachines("A1", 61037, { machines: 2, items: 4, level: 4, slots: 1, steps: 150, profile: "normal", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1001", v: 462934 },
+      { m: 1, kind: "act", a: { kind: "edit", item: "1002", v: 225191 } },
+      { m: 1, kind: "act", a: { kind: "claim", item: "1001" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "assign", v: 447354 } },
+    ]);
+  });
 });
