@@ -69,6 +69,8 @@ export interface JiraWriteDeps {
   self(): Promise<string>;
   /** The issue's comments as read now, through the trust rule. */
   read(ref: Ref): Promise<JiraRead>;
+  /** As `ThreadHost.missed`. */
+  missed(ref: Ref): void;
   /** Milliseconds since the epoch. */
   now(): number;
 }
@@ -278,6 +280,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     name: "Jira",
     nameOf: (subject) => subject.id,
     read: readOwn,
+    missed: deps.missed,
     description: async (subject) => {
       const { description } = (await issueOf(subject)).fields;
       return { sha: descriptionSha(description), text: splitBody(textOf(scope, description).markdown).description };

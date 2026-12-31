@@ -355,6 +355,14 @@ export class AlreadyAnswered extends Error {
   }
 }
 
+/** The question or rewrite comment to answer is not on the host: it may have been deleted. */
+export class AskGone extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AskGone";
+  }
+}
+
 /** The issue's body changed since the triage rewrite was written; accepting it would overwrite a person's edit. */
 export class BodyChanged extends Error {
   constructor(message: string) {

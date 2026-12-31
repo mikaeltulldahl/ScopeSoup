@@ -82,7 +82,7 @@ import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
 import { storeRead } from "../sync/storeRead.ts";
-import { AlreadyAnswered, BodyChanged, FETCH_WITHIN_MS, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, AskGone, BodyChanged, FETCH_WITHIN_MS, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { Row } from "../items/service.ts";
@@ -2011,8 +2011,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           if (posts.length > 1 && host.answerMany) await host.answerMany(subject, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
           else for (const post of posts) await host.answer(subject, post.to, { ...post.answer, by: by().who });
         } catch (error) {
-          // The board shows the issue as the host has it now: the new body next to the rewrite, or the description written already.
-          if (written || labelsDone || error instanceof BodyChanged) await options.syncNow?.();
+          // The board shows the issue as the host has it now: the new body next to the rewrite, the description written already, or no
+          // rewrite, as its comment is gone.
+          if (written || labelsDone || error instanceof BodyChanged || error instanceof AskGone) await options.syncNow?.();
           options.onRefresh?.();
           const reason = error instanceof Error ? error.message : String(error);
           const already = `${written ? " The description was written already." : ""}${labelsDone ? " The labels were changed already." : ""}`;

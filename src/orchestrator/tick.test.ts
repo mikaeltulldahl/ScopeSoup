@@ -6773,6 +6773,41 @@ test("reads soon after the post that lack the rewrite comment do not say it was 
   assert.deepEqual(roles(w), ["triage", "triage"]);
 });
 
+test("work of the Item that is only here is pushed before its job goes for a rewrite or a question of it deleted on GitHub (#543)", async () => {
+  for (const deleted of ["rewrite", "question"] as const) {
+    const { w, fake, host, deps, sync } = await questionWorld();
+    w.claims = true;
+    w.clock.ms = Date.parse(fake.clock);
+    const { rewriteThere, answerQuestion, answerQuestions } = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+    Object.assign(deps.actions, { rewriteThere, answerQuestion, answerQuestions });
+    // A person's Triage pick over work begun earlier: commits are on the branch, and no push goes through.
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = true;
+    w.runner.end("1", "succeeded", deleted === "rewrite" ? { ...TRIAGE, questions: [] } : TRIAGE);
+    await tick(deps);
+    const job = () => loadJobs(w.store)[ghKey("1")];
+    const posted = rewritePosted(job())!;
+    assert.equal(pushFailing(job()!)?.lastError, "The commit was refused: the pre-commit hook failed", deleted);
+    fake.deleteComment(Number(deleted === "rewrite" ? posted.id : posted.questions[0]));
+    for (let n = 0; n < 3; n++) {
+      w.clock.ms += 6 * 60_000;
+      await sync();
+      await tick(deps);
+      assert.ok(job()?.unpushed, `${deleted}: the job stays while its work is only here`);
+    }
+    assert.deepEqual(roles(w), ["triage"], deleted);
+    w.runner.saveFails = false;
+    for (let n = 0; n < 3; n++) {
+      w.clock.ms += 11 * 60_000;
+      await sync();
+      await tick(deps);
+    }
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), deleted);
+    assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github/, deleted);
+    assert.deepEqual(roles(w), ["triage", "triage"], deleted);
+  }
+});
+
 test("a triage round posts its rewrite as a comment with the hash of the body it read, and its questions as question comments naming it", async () => {
   const { w, fake, deps } = await questionWorld();
   w.runner.end("1", "succeeded", TRIAGE);
