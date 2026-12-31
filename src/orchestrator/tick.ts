@@ -1337,7 +1337,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const ceiling = config.settings.maxParallelSessions.value;
     const fit = pace.fits(ceiling);
     const share = retriageShare ?? pace.retriage();
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
+    // A refusal with no time only waits for a reading of the sessions that run, unless it stops them too.
+    const held = ROLES.flatMap((role) => {
+      const { allow, resumeAt, stopRunning } = usageDecision(store, config, role, at, running, deps.machine);
+      return !allow && (resumeAt || stopRunning) ? [[role, resumeAt ? { resumeAt } : {}] as const] : [];
+    });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
     if (capWaits.size > 0) report.capped = [...capWaits];
     // A blocker this tick closed (the store has it at once) frees what waited for it in this tick.
