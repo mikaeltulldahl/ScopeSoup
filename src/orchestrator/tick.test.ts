@@ -8609,8 +8609,8 @@ test("an implementor that merged untold, its session over before a person's Tria
   assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
 });
 
-for (const when of ["runs", "holds for a quick answer"] as const) {
-  test(`an implementor that merged untold, put back in To do on another board while it ${when}, is escalated: the restart does not hide the merge (#651)`, async () => {
+for (const [when, owed] of [["runs", false], ["runs", true], ["runs, with a Triage pick here", true], ["holds for a quick answer", false], ["holds for a quick answer", true]] as const) {
+  test(`an implementor that merged untold, put back in To do on another board while it ${when}, is escalated${owed ? ", also while the log does not take the question" : ""}: the restart does not hide the merge (#651)`, async () => {
     const w = world(config({ level: 4, ...MERGES }), [item("1")]);
     w.claims = true;
     w.claimant = "scopesoup@laptop-a";
@@ -8620,7 +8620,7 @@ for (const when of ["runs", "holds for a quick answer"] as const) {
     await w.run();
     await step(w, "1", "succeeded", TRIAGE_OK);
     w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
-    if (when === "runs") w.runner.end("1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
+    if (when !== "holds for a quick answer") w.runner.end("1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
     else {
       await step(w, "1", "succeeded", BLOCKED);
       assert.equal(keepsOf(w.job("1"))?.is, "holding");
@@ -8628,13 +8628,26 @@ for (const when of ["runs", "holds for a quick answer"] as const) {
     }
     const read = w.store.get<WorkItem>(ref("1"))!;
     w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(read.log ?? []), via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
-    for (let n = 0; n < 3; n++) {
+    if (when === "runs, with a Triage pick here") {
+      const jobs = loadJobs(w.store);
+      Object.assign(jobs[refKey(ref("1"))]!, { pick: { by: "Ada", to: "triage" as const, ending: new Date(w.clock.ms).toISOString() } });
+      saveJobs(w.store, jobs);
+    }
+    if (owed) w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    for (let n = 0; n < 6; n++) {
+      if (n === 3) {
+        if (owed) assert.ok(w.logFails!.tries > 0);
+        delete w.logFails;
+        // The claim renewed for the owed line, as the host shows it once it is read back.
+        w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+      }
       await w.run();
       w.clock.ms += 1000;
     }
     assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.ok(w.lines.some((line) => line.startsWith("1 question") && line.includes("although its instructions said to commit and stop")), "a person is asked in the log");
     assert.equal(keepsOf(w.job("1")), undefined);
-    assert.match(w.reasons("orchestrator.escalated").join(" "), /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*pick of To do or Triage on another board reached it/);
+    assert.match(w.reasons("orchestrator.escalated").join(" "), /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*pick of (To do or Triage on another board|Triage) reached it/);
     assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
   });
 }

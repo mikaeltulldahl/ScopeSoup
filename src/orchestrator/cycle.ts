@@ -378,7 +378,9 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
   // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
-  if ((posting || stepAt(job) !== "triage") && restartedSince(read)) return RESTARTED;
+  // One made since a restart, knowing it (`escalateMergeBeforePick`), stays.
+  const known = posting && job.restarts !== undefined && restartLines(read) <= job.restarts;
+  if ((posting || stepAt(job) !== "triage") && !known && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -1410,6 +1412,9 @@ export async function mergedBeforePick(ctx: Context, job: Job, session: Pick<Ses
 /** Parks the job as escalated for what its implementor merged untold (`mergedBeforePick`), in place of the pick that dropped its result. */
 export async function escalateMergeBeforePick(ctx: Context, job: Job, merged: string, by: string, to: string): Promise<void> {
   const main = ctx.config.mainBranch;
+  // A restart on another board that is in the log now does not end this park, also while its question is still owed (`outOfDate`, #651).
+  const item = ctx.deps.store.get<WorkItem>(job.item);
+  if (item) job.restarts = restartLines(item);
   await park(
     ctx, job, "escalated",
     `The implementor merged ${job.branch} to ${main} (${ctx.config.remote}/${main} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge, and its session was over before ${by}'s pick of ${to} reached it. The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, pick ${to} again, or answer here to have it looked at again.`,
