@@ -306,6 +306,16 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
     assert.match(firesOf("M11", obs([board(Infinity), other()], [], 2), obs([board(5), other()], [], 5), obs([board(5), other(7)], [], 7)) ?? "", /laptop-b started a implement session on it at step 7/);
   });
 
+  it("counts a move made offline at once on the machine it was made on, and a triage there since (#589)", () => {
+    const a = (at: number, ...starts: ReturnType<typeof start>[]) => machine("laptop-a", { ledger: moved(2), reachedAt: () => at, started: starts });
+    const first = obs([a(Infinity)], [], 2);
+    assert.match(firesOf("M11", first, obs([a(Infinity, start(4, "implement"))], [], 4)) ?? "", /laptop-a started a implement session on it at step 4/);
+    assert.equal(firesOf("M11", first, obs([a(Infinity, start(4, "triage"))], [], 4), obs([a(9, start(4, "triage"))], [], 9), obs([a(9, start(4, "triage"), start(10, "implement"))], [], 10)), null);
+    // A triage on a machine that could not know of the move is none since.
+    const b = (...starts: ReturnType<typeof start>[]) => machine("laptop-b", { started: starts });
+    assert.match(firesOf("M11", obs([a(Infinity), b()], [], 2), obs([a(Infinity), b(start(4, "triage"))], [], 4), obs([a(9), b(start(4, "triage"))], [], 9), obs([a(9), b(start(4, "triage"), start(10, "implement"))], [], 10)) ?? "", /laptop-b started a implement session on it at step 10/);
+  });
+
   it("fires for a Triage move too", () => {
     const toTriage = obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b", { started: [start(4, "implement")] })], [], 4);
     assert.match(firesOf("M11", obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b")], [], 2), toTriage) ?? "", /laptop-b started a implement session on it at step 4 with no triage since/);

@@ -504,37 +504,41 @@ export const MULTI_RULES: MultiRule[] = [
     check(o, memo) {
       const done = (memo.started ??= {}) as Record<string, number>;
       const read = (memo.requests ??= {}) as Record<string, number>;
-      // Per Item, the step of: the last restart (a To do move or a Start over carried out on some board), a person's last other input,
-      // and the last triage session started on any machine.
-      const waiting = (memo.waiting ??= {}) as Record<string, Request[]>;
-      const restarts = (memo.restarts ??= {}) as Record<string, number>;
-      const inputs = (memo.inputs ??= {}) as Record<string, number>;
-      const triaged = (memo.triaged ??= {}) as Record<string, number>;
+      // Per Item: the restarts (a To do move or a Start over carried out on some board) and a person's other inputs, and the triage
+      // sessions started on any machine.
+      interface Input { by: string; step: number; r?: Request; restart: boolean; heldThen: boolean; heldShared?: boolean }
+      const all = (memo.inputs ??= {}) as Record<string, Input[]>;
+      const triaged = (memo.triaged ??= {}) as Record<string, { machine: string; step: number }[]>;
       const keyOf = (m: MachineObs, id: string): string | undefined => {
         const item = m.items.find((each) => each.ref.id === id);
         return item ? refKey(item.ref) : undefined;
       };
+      // A move carried out while another machine's agent held the Item is not this rule's case (a board that read that claim asks that
+      // machine instead, M12; one that had not read it yet acts on its own copy only).
+      const heldBeside = (id: string, m: MachineObs): boolean => {
+        const holder = agentOn(o, id);
+        return !!holder && holder.machine !== m.name && holder.until > m.now;
+      };
       for (const m of o.machines) {
         const from = read[m.name] ?? 0;
         read[m.name] = m.ledger.requests.length;
-        // One made offline counts from when the other machines can read it (#589).
-        const shared = (r: Request): boolean => (m.reachedAt?.(r) ?? r.step) <= o.step;
-        const known = [...(waiting[m.name] ?? []), ...m.ledger.requests.slice(from)];
-        waiting[m.name] = known.filter((r) => !shared(r));
-        for (const r of known.filter(shared)) {
+        for (const r of m.ledger.requests.slice(from)) {
           if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/handback|start-over|rewrite|proposed-rewrite|answers?)$/.test(r.path)) continue;
           const key = keyOf(m, r.item);
           if (!key) continue;
-          // Read at the step it was made (the rules run after every step): a move carried out while another machine's agent held the
-          // Item is not this rule's case (a board that read that claim asks that machine instead, M12; one that had not read it yet acts
-          // on its own copy only).
-          const holder = agentOn(o, r.item);
-          const heldElsewhere = !!holder && holder.machine !== m.name && holder.until > m.now;
-          const restart = r.status === 200 && !heldElsewhere && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
-          const into = restart ? restarts : inputs;
-          into[key] = Math.max(into[key] ?? 0, m.reachedAt?.(r) ?? r.step);
+          const restart = r.status === 200 && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
+          (all[key] ??= []).push({ by: m.name, step: r.step, r, restart, heldThen: heldBeside(r.item, m) });
         }
-        for (const a of m.ledger.answers) inputs[a.item] = Math.max(inputs[a.item] ?? 0, a.step);
+        for (const a of m.ledger.answers) if (!(all[a.item] ??= []).some((each) => !each.r && each.by === m.name && each.step === a.step)) all[a.item]!.push({ by: m.name, step: a.step, restart: false, heldThen: false });
+      }
+      // When a machine can know of an input: its own at once, another's once it reached the remote (one made offline later, #589).
+      const at = (input: Input, machine: string): number => {
+        const maker = input.r && machine !== input.by ? o.machines.find((each) => each.name === input.by) : undefined;
+        return maker?.reachedAt?.(input.r!) ?? input.step;
+      };
+      // Read as it reaches the remote, for the other machines.
+      for (const [key, list] of Object.entries(all)) {
+        for (const each of list) if (each.restart && each.heldShared === undefined && at(each, "") <= o.step) each.heldShared = heldBeside(idOf(key), o.machines.find((m) => m.name === each.by)!);
       }
       const starts: { key: string; machine: string; role: string; step: number }[] = [];
       for (const m of o.machines) {
@@ -543,12 +547,17 @@ export const MULTI_RULES: MultiRule[] = [
         for (const s of m.started.slice(from)) starts.push({ key: refKey(s.request.subject), machine: m.name, role: s.request.role, step: s.step });
       }
       for (const s of starts.sort((x, y) => x.step - y.step)) {
-        if (s.role === "triage") triaged[s.key] = Math.max(triaged[s.key] ?? 0, s.step);
-        const restart = restarts[s.key];
-        if (restart === undefined || s.step <= restart || (s.role !== "implement" && s.role !== "review")) continue;
-        // A person's later input on the Item, or a triage since: the restart is behind it.
-        if ((inputs[s.key] ?? 0) > restart || (triaged[s.key] ?? 0) > restart) continue;
-        return `${idOf(s.key)} was put back in To do or Triage (or started over) by a person at step ${restart}, and ${s.machine} started a ${s.role} session on it at step ${s.step} with no triage since`;
+        if (s.role === "triage") (triaged[s.key] ??= []).push({ machine: s.machine, step: s.step });
+        if (s.role !== "implement" && s.role !== "review") continue;
+        const known = (all[s.key] ?? []).filter((each) => at(each, s.machine) < s.step);
+        const held = (each: Input): boolean => (each.by === s.machine ? each.heldThen : each.heldShared === true);
+        const last = known.filter((each) => each.restart && !held(each)).sort((x, y) => at(x, s.machine) - at(y, s.machine) || x.step - y.step).at(-1);
+        if (!last) continue;
+        const restart = at(last, s.machine);
+        // A person's later input on the Item, or a triage by a machine that knew of the restart: the restart is behind it.
+        if (known.some((each) => (!each.restart || held(each)) && (at(each, s.machine) > restart || (each.by === last.by && each.step > last.step)))) continue;
+        if ((triaged[s.key] ?? []).some((each) => each.step > at(last, each.machine))) continue;
+        return `${idOf(s.key)} was put back in To do or Triage (or started over) by a person at step ${last.step}, and ${s.machine} started a ${s.role} session on it at step ${s.step} with no triage since`;
       }
       return null;
     },
