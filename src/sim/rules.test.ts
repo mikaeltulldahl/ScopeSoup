@@ -775,6 +775,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Other machines' pushes got in first 5 times: the claim gave up ("the remote kept moving"), and the next tick tries again (#264).
     const raced = { refusedRewrites: 0, down: false, items: 0, retries: 5 };
     assert.equal(fires("H5", obs({ items: [item("A-1", SLOT)] }), obs({ action: tick, tick: report(), remote: raced, items: [item("A-1", SLOT)] })), null);
+    // Another machine let the Item go at `at`: this machine's claim, dated now, folds before a later release, and before one of the same
+    // instant by a machine whose name sorts later (multiplayer seed 3105).
+    const now = Date.parse(AT);
+    const released = (machine: string, by: string, at: number) => {
+      const log = [{ at: new Date(at).toISOString(), by: { who: "scopesoup", machine: by, agent: true }, kind: "released", fields: {} }];
+      return fires("H5", obs({ items: [item("A-1", SLOT)] }), obs({ action: tick, tick: report(), machine, items: [item("A-1", SLOT, { item: workItem("A-1", { log }) })] }));
+    };
+    assert.equal(released("laptop-a", "laptop-b", now + 1000), null);
+    assert.equal(released("laptop-a", "laptop-b", now), null);
+    assert.match(released("laptop-b", "laptop-a", now) ?? "", /did not start it/);
+    assert.match(released("laptop-a", "laptop-b", now - 1000) ?? "", /did not start it/);
   });
   it("H6", "a hold for a quick answer outlives its end, or its wrap-up, with nothing running (#5)", () => {
     const ask: W = { kind: "person", why: "answer", n: 1 };
