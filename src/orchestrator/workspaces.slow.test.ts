@@ -41,6 +41,7 @@ const openStore = (path: string): ReturnType<typeof openStoreAs> => {
 const FAKE = join(import.meta.dirname, "providers", "claude", "fake-claude.ts");
 const SUBDIR = join("modules", "project");
 const T0 = Date.parse("2026-11-18T10:00:00Z");
+const noProcesses: NonNullable<PoolDeps["processes"]> = { isAlive: () => false, bootTimeMs: () => T0 - 3600_000, startTimeMs: async () => null };
 
 // The tests' git, the code's git and the fake claude's git see none of this machine's git settings.
 const restoreGitConfig = isolateGitConfig();
@@ -685,13 +686,14 @@ test("a freed clone is left exactly as it was when no session ran in the hold, i
   const repo = r.repo(r.clones.a);
   const home = git(repo, "rev-parse", "HEAD");
   const config = poolConfig(r, { workspaces: { kind: "pool", paths: ["pool/a"], projectSubdir: "modules/project" }, streamsDir: "streams-34" });
-  const alive = new Set<number>();
+  // The pids that are there, with the creation time of each (null: it cannot be read).
+  const alive = new Map<number, number | null>();
   const free = async (sessions: Session[], extra: Partial<PoolDeps> = {}, cfg = config) => {
     const store = openStore(":memory:");
     store.setValue(HOLDINGS_KEY, holding("1", r.clones.a, true));
     for (const session of sessions) store.put(session, "test", session.startedAt);
     const before = exactly(r, r.clones.a);
-    await releaseClone({ store, config: cfg, git: realGit, at: new Date(T0 + 5000).toISOString(), processes: { isAlive: (pid) => alive.has(pid) }, ...extra }, workspaceKey(ref("1")));
+    await releaseClone({ store, config: cfg, git: realGit, at: new Date(T0 + 5000).toISOString(), processes: { ...noProcesses, isAlive: (pid) => alive.has(pid), startTimeMs: async (pid) => alive.get(pid) ?? null }, ...extra }, workspaceKey(ref("1")));
     assert.equal(exactly(r, r.clones.a), before, "left exactly as it was");
     assert.equal(loadHoldings(store)[workspaceKey(ref("1"))]?.held, false, "freed all the same");
     assert.equal(eventsOf(store, "orchestrator.workspace_discarded").length, 0);
@@ -724,8 +726,10 @@ test("a freed clone is left exactly as it was when no session ran in the hold, i
 
   // A session may still be running: by its record, or its root process is still there.
   assert.match(await free([...ran, sessionOf("s1", "running", T0 + 2000)]), /the session s1 of fake:work:1 is still running/);
-  alive.add(4242);
+  alive.set(4242, T0 + 1900);
   assert.match(await free([sessionOf("s2", "cancelled", T0 + 2000, 4242)]), /process 4242 of the session s2 is still there/);
+  alive.set(4242, null);
+  assert.match(await free([sessionOf("s2", "cancelled", T0 + 2000, 4242)]), /process 4242 is there, and whether it is the session s2's cannot be told/);
   assert.match(await free(ran, { processes: undefined }), /there is no way to check that the item's sessions have ended/);
 
   // The record cannot be written, or would be too large: nothing goes, and a person must clean the clone.
@@ -799,7 +803,7 @@ test("a discard that fails partway says exactly what was restored, removed and l
   writeFileSync(join(repo, "held-open.txt"), "a file another program holds open\n");
   writeFileSync(join(repo, "scratch.txt"), "scratch\n");
   await releaseClone({
-    store, config, git: realGit, at: new Date(T0 + 1000).toISOString(), processes: { isAlive: () => false },
+    store, config, git: realGit, at: new Date(T0 + 1000).toISOString(), processes: noProcesses,
     removeFile: (path) => {
       if (path.endsWith("held-open.txt")) throw new Error("EBUSY: resource busy or locked, unlink");
       rmSync(path);
@@ -919,6 +923,7 @@ test("a stopped session's leftovers go when its clone is freed, ignored and kept
 
   // Freed: its own changes are gone, the ignored file and the kept one are there with the same content.
   await runner.releaseWorkspace(workspaceKey(ref("1")), "The item parked.");
+  assert.deepEqual(eventsOf(store, "orchestrator.workspace_not_discarded"), []);
   assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "synthetic project\n");
   assert.equal(existsSync(join(repo, "notes", "new.txt")), false);
   assert.equal(readFileSync(join(repo, "out", "model.ignored"), "utf8"), "compiled\n");
@@ -955,6 +960,26 @@ test("a stopped session's leftovers go when its clone is freed, ignored and kept
   assert.equal(git(repo, "status", "--porcelain"), "");
 });
 
+test("a freed clone is cleaned and handed out again when the pid of its ended session belongs to another program now", async () => {
+  const r = fixture("b");
+  const repo = r.repo(r.clones.a);
+  const home = git(repo, "rev-parse", "HEAD");
+  const config = poolConfig(r, { workspaces: { kind: "pool", paths: ["pool/a"], projectSubdir: "modules/project" }, streamsDir: "streams-pid" });
+  const store = openStore(":memory:");
+  assert.equal(await prepare(config, store, "1"), realpathSync(repo));
+  store.put({ ...sessionOf("s0", "succeeded", T0, 1111), finishedAt: new Date(T0 + 3000).toISOString() }, "test", new Date(T0).toISOString());
+  writeFileSync(join(repo, "README.md"), "edited by the session\n");
+  // Created soon after the session started, but after it ended.
+  const processes = { ...noProcesses, isAlive: () => true, startTimeMs: async () => T0 + 4000 };
+  await releaseClone({ store, config, git: realGit, at: new Date(T0 + 5000).toISOString(), processes }, workspaceKey(ref("1")));
+  assert.deepEqual(eventsOf(store, "orchestrator.workspace_not_discarded"), []);
+  assert.equal(git(repo, "status", "--porcelain"), "");
+  assert.equal(await take(config, store, "2"), null, "the next item gets the clone");
+
+  git(repo, "checkout", "-q", "--detach", home);
+  git(repo, "branch", "-D", "scopesoup/1");
+});
+
 test("a changed tracked file that matches workspaces.keep is left as it is, the rest goes, and the clone is then passed over", async () => {
   const r = fixture("b");
   const repo = r.repo(r.clones.a);
@@ -966,7 +991,7 @@ test("a changed tracked file that matches workspaces.keep is left as it is, the 
   writeFileSync(join(repo, "README.md"), "rebuilt by the session\n");
   writeFileSync(join(repo, "scratch.txt"), "the session's scratch file\n");
   const outerBefore = outerState(r.clones.a);
-  await releaseClone({ store, config, git: realGit, at: new Date(T0 + 1000).toISOString(), processes: { isAlive: () => false } }, workspaceKey(ref("1")));
+  await releaseClone({ store, config, git: realGit, at: new Date(T0 + 1000).toISOString(), processes: noProcesses }, workspaceKey(ref("1")));
   assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "rebuilt by the session\n");
   assert.equal(existsSync(join(repo, "scratch.txt")), false);
   assert.equal(outerState(r.clones.a), outerBefore);
@@ -1106,6 +1131,7 @@ test("a person's edits in a held clone after a session ran are discarded too, an
   const before = content(repo);
 
   await runner.releaseWorkspace(workspaceKey(ref("1")));
+  assert.deepEqual(eventsOf(store, "orchestrator.workspace_not_discarded"), []);
   assert.equal(git(repo, "status", "--porcelain", "--untracked-files=all"), "", "discarded: the code cannot tell a person's edits from a session's");
   const [discarded] = eventsOf(store, "orchestrator.workspace_discarded");
   assert.deepEqual([discarded?.restored, discarded?.removed, discarded?.left], [2, 1, 0]);

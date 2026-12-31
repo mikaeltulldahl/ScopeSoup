@@ -79,8 +79,11 @@ if (mode === "hang") {
   emit({ type: "result", subtype: "success", is_error: false, result: "I forgot the schema", session_id: sessionId });
 } else {
   emit({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "README.md" } }] } });
-  // FAKE_CLAUDE_COMMIT names a file to add a line to and commit in the working directory, as an implementor would.
-  const commit = process.env.FAKE_CLAUDE_COMMIT;
+  // FAKE_CLAUDE_COMMIT names a file to add a line to and commit in the working directory, as an implementor would. A
+  // role that may not run every git command (triage, review) commits nothing, as the real one is refused it.
+  const toolsAt = process.argv.indexOf("--allowedTools");
+  const tools = toolsAt > 0 ? (process.argv[toolsAt + 1] ?? "") : "Bash(git *)";
+  const commit = tools.split(",").includes("Bash(git *)") ? process.env.FAKE_CLAUDE_COMMIT : undefined;
   if (commit) {
     appendFileSync(commit, `written by the fake in ${process.cwd()}\n`);
     const git = (...args: string[]) => execFileSyncRetrying("git", [...args], { stdio: "pipe" });

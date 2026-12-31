@@ -137,3 +137,106 @@ test("Jira: a deleted rewrite that a read outside the polls saw first, or that t
     assert.equal(shown(25), undefined, deployment);
   }
 });
+
+/** Two Items with an open question each, the second Item asked last. A full pass took them in, and a later poll found nothing new. */
+async function twoAsked(deployment: "cloud" | "datacenter") {
+  const jira = writable(deployment);
+  const store = openStore(":memory:");
+  const sync = (full = false) => syncHost(store, jira.host, { full, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => new Date(jira.clock.ms).toISOString());
+  const asked = [];
+  for (const title of ["Tide table", "Harbour list"]) {
+    const { work } = await jira.write.createWork!({ title, body: "", verification: "", lane: "todo" });
+    await jira.write.askQuestions!(work, [{ question: "Metric?", options: [{ label: "Yes", description: "Metres." }, { label: "No", description: "Feet." }], parked: "needs-decision", step: "triage" }]);
+    asked.push(work);
+  }
+  assert.deepEqual(await sync(true), []);
+  jira.clock.ms += 60 * 60_000;
+  await jira.write.createWork!({ title: "Buoy list", body: "", verification: "", lane: "todo" });
+  assert.deepEqual(await sync(), []);
+  const [first, second] = asked as [typeof asked[number], typeof asked[number]];
+  return { jira, store, sync, first, second, there: (id: string) => store.get<WorkItem>({ host: "jira", kind: "work", id }) !== null };
+}
+
+test("Jira: an issue deleted there leaves the board though the poll that saw it failed on another issue", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    // Failing at the other issue itself, and at its comments, which are read after every issue.
+    for (const at of [(id: string) => new RegExp(`/issue/${id}(?!/|\\d)`), (id: string) => new RegExp(`/issue/${id}/comment`)]) {
+      const { jira, sync, first, second, there } = await twoAsked(deployment);
+      jira.fake.issues.delete(first.id);
+      jira.fake.fail(at(second.id), 403, 1);
+      assert.equal((await sync()).length, 1);
+      assert.equal(there(first.id), true);
+      assert.deepEqual(await sync(), []);
+      assert.equal(there(first.id), false, deployment);
+      assert.equal(there(second.id), true);
+    }
+  }
+});
+
+test("Jira: a deleted issue with a waiting rewrite leaves the board though the poll that saw it failed on another issue (#543)", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const jira = writable(deployment);
+    const store = openStore(":memory:");
+    const sync = () => syncHost(store, jira.host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => new Date(jira.clock.ms).toISOString());
+    const there = (work: Ref) => store.get<WorkItem>(work) !== null;
+    const waiting: Ref[] = [];
+    for (const title of ["Tide table", "Harbour list"]) {
+      const { work } = await jira.write.createWork!({ title, body: "Show the tides.", verification: "", lane: "todo" });
+      await jira.write.postRewrite!(work, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+      waiting.push(work);
+    }
+    assert.deepEqual(await sync(), []);
+    jira.clock.ms += 60 * 60_000;
+    await jira.write.createWork!({ title: "Buoy list", body: "", verification: "", lane: "todo" });
+    assert.deepEqual(await sync(), []);
+    const [first, second] = waiting as [Ref, Ref];
+    jira.fake.issues.delete(first.id);
+    jira.fake.fail(new RegExp(`/issue/${second.id}/comment`), 403, 1);
+    assert.equal((await sync()).length, 1);
+    assert.equal(there(first), true);
+    assert.deepEqual(await sync(), []);
+    assert.deepEqual([there(first), there(second)], [false, true], deployment);
+  }
+});
+
+test("Jira: an issue that was gone and is there again is on the board again", async () => {
+  const { jira, sync, first, there } = await twoAsked("cloud");
+  const issue = jira.fake.issues.get(first.id)!;
+  jira.fake.issues.delete(first.id);
+  assert.deepEqual(await sync(), []);
+  assert.equal(there(first.id), false);
+  jira.fake.issues.set(first.id, issue);
+  assert.deepEqual(await sync(true), []);
+  for (let n = 0; n < 2; n++) assert.deepEqual(await sync(), []);
+  assert.equal(there(first.id), true);
+});
+
+test("Jira: an issue that is back without a change there is on the board at the next poll once its record changes", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const { jira, sync, first, there } = await twoAsked(deployment);
+    const issue = jira.fake.issues.get(first.id)!;
+    jira.fake.issues.delete(first.id);
+    assert.deepEqual(await sync(), []);
+    assert.equal(there(first.id), false);
+    // A person's permission to see it was taken away and given back, say.
+    jira.fake.issues.set(first.id, issue);
+    await jira.write.claim!(first, { until: new Date(jira.clock.ms + 60 * 60_000).toISOString() });
+    for (let n = 0; n < 2; n++) {
+      assert.deepEqual(await sync(), []);
+      assert.equal(there(first.id), true, deployment);
+    }
+  }
+});
+
+test("Jira: an issue that is back as done stays on the board through a full pass", async () => {
+  for (const deployment of ["cloud", "datacenter"] as const) {
+    const { jira, sync, first, there } = await twoAsked(deployment);
+    const issue = jira.fake.issues.get(first.id)!;
+    jira.fake.issues.delete(first.id);
+    assert.deepEqual(await sync(), []);
+    jira.fake.issues.set(first.id, issue);
+    await jira.write.closeWork!(first, "Not needed.");
+    assert.deepEqual(await sync(true), []);
+    assert.equal(there(first.id), true, deployment);
+  }
+});

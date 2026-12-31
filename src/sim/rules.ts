@@ -338,8 +338,12 @@ export const RULES: Rule[] = [
         // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine.
         if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level < 4) {
           const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
-          if (says && !says.test(card.reason) && !/not pushed yet|remote can be read/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
+          if (says && !says.test(card.reason) && !/not pushed yet/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
         }
+        // The tick looks for an owed hand-over's work only while the merge queue is on: a read that failed before says nothing now.
+        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level >= 4 && o.switches.mergeQueue !== "started" && /remote can be read/.test(card.reason)) return `${i.id} owes a hand-over and the merge queue is ${o.switches.mergeQueue}, but the card says "${card.reason}"`;
+        // No tick goes on with an Item in Backlog that has nothing under way: a person moves it to To do first.
+        if (i.w.kind === "not-started" && i.item.backlog && /the next tick/.test(card.reason)) return `${i.id} is in Backlog with nothing under way, but the card says "${card.reason}"`;
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
@@ -1551,6 +1555,14 @@ export const RULES: Rule[] = [
           if (isTick(o) && Date.parse(o.at) >= Date.parse(owedFrom[each.branch]!.since) + 31 * 60_000) owedFrom[each.branch]!.ticks++;
         }
       }
+      // No job goes with work only here (#271, #288), in a tick or by a person's request on the board (Start over): where claims are
+      // shared, a job that went whose branch is kept with commits neither main nor its pushed branch has leaves that branch on the owed
+      // list. A person's abandon is excused.
+      const lost = first(o.items, (i) => {
+        const gone = prevOf(prev, i.key)?.job;
+        return o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch) ? `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed` : null;
+      });
+      if (lost) return lost;
       if (!isTick(o) || !prev) return null;
       const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);
       if (stuckOwed) return `${stuckOwed[0]} owes its push, and ${stuckOwed[1].ticks} ticks after the remote would take it (since ${stuckOwed[1].since}) it is still not pushed`;
@@ -1562,10 +1574,6 @@ export const RULES: Rule[] = [
         if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
-        // No job goes with work only here (#271, #288): where claims are shared, a job the tick dropped whose branch is kept with
-        // commits neither main nor its pushed branch has leaves that branch on the owed list. A person's abandon is excused.
-        const gone = prevOf(prev, i.key)?.job;
-        if (o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch)) return `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed`;
         const failing = pushFailing(i.job);
         if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
           // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only
