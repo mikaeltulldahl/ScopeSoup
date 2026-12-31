@@ -460,8 +460,9 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      // One the tick could not start as the remote refused it is counted there, not named, and its own card says so (#646).
-      const saidRemote = (i: ItemObs): boolean => /the git remote could not be read or written/.test(o.tick!.idle!) && /until the git remote can be read and written/.test(i.card?.reason ?? "");
+      // The Items the tick could not start as the remote refused it are counted there, not named: these and no others (#646).
+      const counted = Number(/could not be read or written; (\d+) items? waits? for it/.exec(o.tick.idle)?.[1] ?? 0);
+      const saidRemote = (i: ItemObs): boolean => counted === o.remoteWaits?.length && o.remoteWaits.includes(i.key);
       const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !saidRemote(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },

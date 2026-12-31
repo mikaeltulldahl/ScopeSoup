@@ -145,6 +145,8 @@ export interface Observation {
   overPace: boolean;
   /** The product's snapshot says that pacing holds starts back: it knows more of it than `overPace` does. */
   paced?: boolean;
+  /** The Items (keys) the board counts as held back by the git remote, as the last tick wrote them (#646). */
+  remoteWaits?: string[];
   /**
    * Some window's use is over its pace line now and more than a fresh window's (about one session's worth): with nothing running, no
    * session may start either (the kick is for a fresh window, #223).
@@ -380,7 +382,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, ...(snapshot.paced ? { paced: true } : {}), ...(snapshot.remoteWaits ? { remoteWaits: snapshot.remoteWaits } : {}), kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
