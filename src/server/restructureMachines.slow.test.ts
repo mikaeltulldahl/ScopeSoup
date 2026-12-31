@@ -196,7 +196,8 @@ for (const name of Object.keys(SITES)) {
       assert.deepEqual(got.map((each) => each.status).sort(), [200, 409], JSON.stringify(got));
       const [won, lost] = got[0]!.status === 200 ? ["laptop-a", got[1]!] : ["laptop-b", got[0]!];
       assert.match(`${lost.code} ${lost.message}`, new RegExp(`^RESTRUCTURE_ELSEWHERE Ada .* on ${won}|^ALREADY_ANSWERED Ada `));
-      // The loser may have read the branch just before the winner's last line: its next fetch brings that.
+      // The laptop that was refused may have read the shared data just before the other wrote that the proposal is done. Without a new
+      // read it would still show the proposal, and the checks below would fail at random.
       for (const each of [a, b]) await each.fetch?.();
       const items = await a.items();
       assert.deepEqual(tides(items), BOTH);
