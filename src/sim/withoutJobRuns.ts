@@ -1,9 +1,10 @@
-// Plays random runs and counts what would differ without a job record (`withoutJob.ts`, #542):
+// Plays random runs and counts what a machine would forget without its own notes on an Item, the job (`withoutJob.ts`, #542):
 //
 //   node src/sim/withoutJobRuns.ts one|several|github <first seed> <last seed> [steps]
 //
-// prints one JSON object: per kind of difference in how many runs it was seen, how many times it began, how many of those outlived a
-// tick that had read everything of the Item (`stays`), and one example (the first that stays, if any does).
+// prints one JSON object with, for each kind of difference, the runs it was seen in, how often it began, and one example. Look at `stays`
+// first: how often it was still there after a tick with everything of the Item read, so forgotten for good. The program keeps the job today,
+// so this is no bug in it. The others may only be a machine not up to date.
 
 import { pathToFileURL } from "node:url";
 import { multiActionText, multiGithubOptionsFor, multiOptionsFor, playMulti } from "./multi.ts";
@@ -20,6 +21,7 @@ interface Example extends Difference {
 }
 
 export interface Kind {
+  /** The seeds of the runs it was seen in, and in `staysRuns` of those it stayed in. */
   runs: number[];
   times: number;
   stays: number;
@@ -29,15 +31,16 @@ export interface Kind {
 
 export interface Tally {
   runs: number;
-  /** Items looked at, one count per step: compared, or left as they are for what is only here. */
+  /** How many Items had their job taken away, added up over all steps. */
   compared: number;
+  /** The same for Items that kept their job, by what is only on the machine. */
   local: Record<string, number>;
-  /** Runs the comparison threw in, in words. */
+  /** Each step at which the comparison itself failed, with the error. Its differences are not counted. */
   threw: string[];
   kinds: Record<string, Kind>;
 }
 
-/** The rules are not checked here: the property tests play them. */
+/** No rule has this name, so `playMulti` checks none: a broken rule must not end a run that is only measured. */
 const NO_RULE = "none";
 
 export type Profile = "one" | "several" | "github";

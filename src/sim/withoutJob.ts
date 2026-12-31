@@ -1,9 +1,10 @@
-// A measurement, not a rule (#542, answer 3): what Scope Soup would say of an Item if its job record were not kept while this machine
-// holds nothing of it, against what it says today. It reads the world after a step, changes nothing in it, and fails no run.
+// Measures what this machine would forget if it threw away its own notes on an Item (the job) while nothing of that Item is only here
+// (#542, answer 3). This is a measurement, not a rule: a difference it finds is no failure of the run, and it does not say which side is
+// right.
 //
-// "Nothing local": no session, no hold for a quick answer, no work that is only here, no person's pick, and nothing owed to the host. The
-// jobs of such Items are left out of a copy of the store and built again by the program's own recovery (`recoverFromLogs`), as at first
-// sight; the board is then built from both and compared, and where both have the job in the same phase, the job's fields too.
+// After a step it takes a copy of the jobs without those of such Items, and lets the program build them again from the shared log
+// (`recoverFromLogs`), as a machine does that never saw the Item. Then it compares the board, and the jobs' fields, with today's.
+// `localOf` says what keeps a job out of this: an agent at work, say, or work not pushed yet.
 
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
@@ -23,13 +24,14 @@ import type { SimWorld } from "./world.ts";
 
 export interface Difference {
   item: string;
-  /** Where the job is today and where it would be. */
+  /** What sort of difference, to count by: "<step today> -> <step without the job>", "<step>: <cause>" or "job.<field>". */
   kind: string;
-  /** The parts of the card, or the fields of the job (`job.<field>`), that differ. */
+  /** The parts of the card that differ; for a "job.<field>", the step the job is at instead. */
   parts: string[];
+  /** What those parts, or that field, say today and what they would say without the job. */
   today: string;
   without: string;
-  /** The host has something of the Item that this machine's store has not read yet, so a sync may end the difference. */
+  /** This machine has not read everything of the Item yet, or cannot reach the host, so the difference may end by itself at the next sync. */
   unread: boolean;
   /** The last lines of the Item's log or record, which the job would be built from. */
   lines: string;
@@ -37,8 +39,9 @@ export interface Difference {
 
 export interface Compared {
   differences: Difference[];
-  /** The Items whose job was left out, and why the other jobs were not, by reason. */
+  /** The Items whose job was taken away. */
   compared: string[];
+  /** How many Items kept their job, by what is only on this machine ("session", "pick", …). */
   local: Record<string, number>;
 }
 
@@ -65,7 +68,7 @@ function lastLines(item: WorkItem): string {
   return lines.map(({ kind, by, fields }) => [kind, ...["role", "outcome", "next", "parked", "step", "retry", "verdict", "restart", "state"].flatMap((name) => (typeof fields[name] === "string" ? [`${name}=${fields[name]}`] : [])), ...(by.agent ? [] : ["by a person"])].join(" ")).join(" | ");
 }
 
-/** The store with other jobs, and nothing written to it. */
+/** The store, but with these jobs in it. For reading only: a write throws, or is dropped (`setValue`). */
 function withJobs(store: Store, jobs: Jobs): Store {
   const text = JSON.stringify(jobs);
   return new Proxy(store, {
@@ -97,7 +100,7 @@ function phaseWords(job: Job | undefined): string {
   }
 }
 
-/** Of two jobs in the same phase whose cards differ: what of today's job the card says and the other cannot. */
+/** Why the cards differ although both jobs are at the same step. */
 function causeOf(was: Job, now: Job, parts: string[]): string {
   if (was.elsewhere || was.remoteUnread) return was.elsewhere ? "its work is on another machine" : "the remote could not be read";
   if (waitingOf(was)?.notBefore && !waitingOf(now)?.notBefore) return waitingOf(was)!.resume ? "the wait for the usage limit" : was.failures > 0 ? "the wait after a failed attempt" : "the pause between steps";
@@ -127,13 +130,13 @@ function fieldsOf(job: Job): Record<string, unknown> {
   return { branch, step, ask, ...marks, notBefore: waitingOf(job)?.notBefore, resume: waitingOf(job)?.resume, ...rest, ...triageParts, ...parkedParts, "review.verdict": review?.verdict, "review.findings": review?.findings.map((each) => each.text) };
 }
 
-/** Undefined, an empty list and none are the same. */
-const text = (value: unknown): string => {
+/** A value as text, to compare. Nothing, an empty list, an empty object and 0 all count as the same. */
+const asText = (value: unknown): string => {
   const said = JSON.stringify(value) ?? "";
   return said === "[]" || said === "{}" || said === "0" ? "" : said;
 };
-const differing = (a: Record<string, unknown>, b: Record<string, unknown>): string[] => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((name) => text(a[name]) !== text(b[name])).sort();
-const pick = (of: Record<string, unknown> | undefined, parts: string[]): string => parts.map((part) => `${part}: ${text(of?.[part]) || "-"}`).join("; ").slice(0, 600);
+const differing = (a: Record<string, unknown>, b: Record<string, unknown>): string[] => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((name) => asText(a[name]) !== asText(b[name])).sort();
+const wordsOf = (of: Record<string, unknown> | undefined, parts: string[]): string => parts.map((part) => `${part}: ${asText(of?.[part]) || "-"}`).join("; ").slice(0, 600);
 
 const heldElsewhere = (world: SimWorld, item: WorkItem): boolean => !!item.holder && item.holder.actor.id !== `scopesoup@${world.machine}` && holdStands(item.holder, world.ms);
 
@@ -180,11 +183,11 @@ export function compareWithoutJobs(world: SimWorld): Compared {
     const from = phaseWords(was);
     const to = `${phaseWords(now)}${!now && was && inBacklog.has(key) ? " (in Backlog)" : !now && was && heldElsewhere(world, item) ? " (held by another machine)" : ""}`;
     const add = (kind: string, of: string[], a: string, b: string): void => void differences.push({ item: item.ref.id, kind, parts: of, today: a, without: b, unread: unread(world, item), lines: lastLines(item) });
-    if (parts.length > 0) add(!own ? "only by another Item's job" : was && now && from === to ? `${from}: ${causeOf(was, now, parts)}` : `${from} -> ${to}`, parts, pick(card, parts), pick(other, parts));
+    if (parts.length > 0) add(!own ? "only by another Item's job" : was && now && from === to ? `${from}: ${causeOf(was, now, parts)}` : `${from} -> ${to}`, parts, wordsOf(card, parts), wordsOf(other, parts));
     else if (own && from !== to) add(`${from} -> ${to}, the same card`, [], "", "");
     if (!own || !was || !now || from !== to) continue;
     const [a, b] = [fieldsOf(was), fieldsOf(now)];
-    for (const field of differing(a, b)) add(`job.${field}`, [from], pick(a, [field]), pick(b, [field]));
+    for (const field of differing(a, b)) add(`job.${field}`, [from], wordsOf(a, [field]), wordsOf(b, [field]));
   }
   return { differences, compared: compared.map((item) => refKey(item.ref)), local };
 }
