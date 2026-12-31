@@ -290,6 +290,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A4", waits, starts()) ?? "", /while W was start\(review, elsewhere\)/, "the branch is there, without that work");
     g.remoteBranches.set("scopesoup/A-1", head);
     assert.equal(fires("A4", waits, starts()), null);
+    assert.match(fires("A4", waits, { ...starts(), started: [started("A-1", "implement")] }) ?? "", /while W was start\(review, elsewhere\)/, "another step than the one that waited");
   });
   it("A5", "parked as queued with nothing in the queue", () => {
     const left = [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })];

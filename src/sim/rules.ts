@@ -413,7 +413,7 @@ export const RULES: Rule[] = [
         // Another machine pushed that work since this one's last step (#344): the wait is over.
         const work = w.kind === "start" && w.cause === "elsewhere" ? before.job?.head : undefined;
         const there = work ? o.git.pushed.get(before.job!.branch) : undefined;
-        if (work && there && o.git.contains(work, there) === true) return null;
+        if (work && there && s.role === (w as { role: string }).role && o.git.contains(work, there) === true) return null;
         // A re-triage may run at any moment on an Item that waits at implement (#211).
         if (s.role === "triage" && w.kind === "start" && w.role === "implement" && switchedOn(o, prev, "triage")) return null;
         if (w.kind === "answered" || (w.kind === "person" && w.why !== "holds")) return null; // a pick or an answer may carry it on
