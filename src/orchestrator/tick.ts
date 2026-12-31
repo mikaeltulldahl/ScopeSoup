@@ -866,21 +866,22 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   const { store, runner } = ctx.deps;
   const session = store.get<Session>({ host: "scopesoup", kind: "session", id: ownSession });
   if (session && isLive(session)) return "running";
-  // This machine's claim ran out while the session ran (its clock jumped, no tick renewed it): it claims the Item again before it
-  // takes the result, and the claim reads the host (#290). Another machine that took the Item meanwhile goes on with it, and the job
-  // here goes without acting (`goesOnElsewhere`); one that took it and asks a person about it now makes it out of date (`othersAsk`),
-  // and so does one that took it and let it go again, having found it blocked, say (`othersWentOn`, #640). Only where the result may ask a
-  // person: finished work, a merge, a review and a triage a person picked are taken first, and `outOfDate` then says whether the job goes.
-  // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
-  // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
-  // hold the Item, to ask about it or to have gone on with it, keeps it from being taken here.
+  // This machine's claim ran out while the session ran (its clock jumped, no tick renewed it), so another machine may have claimed the Item.
+  // This machine claims it again first, which reads the Item from the host (#290). The result is not taken, and the job goes with its
+  // commits pushed (`dropForOther`), when another machine
+  // - holds the Item (`goesOnElsewhere`, in `holdFor`),
+  // - asks a person about it (`othersAsk`), or
+  // - wrote a session or blocked line in its log since this job took the Item on, and holds it no more (`othersWentOn`, #640). This only for a
+  //   result that may ask a person (`mayAsk`). Finished work, a merge, a review and a triage a person picked are taken, and `outOfDate`
+  //   says after that whether the job goes.
+  // When the claim cannot be written (the remote is down or moving), only what this store has read of the Item counts.
   const lapsed = !!item && !over && claimLapsed(ctx, job);
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
   const read = lapsed ? store.get<WorkItem>(job.item) ?? item! : undefined;
   const answer = stepAt(job) === "implement" ? asImplement(readSessionResult(store, ownSession).output) : null;
-  const asks = (stepAt(job) === "triage" && pickedFor(job, "triage") === undefined) || (!!answer && !answer.done && !answer.mergedAs);
-  const elsewhere = read && (othersAsk(ctx, read) ?? (asks ? othersWentOn(ctx, job, read) : undefined));
+  const mayAsk = (stepAt(job) === "triage" && pickedFor(job, "triage") === undefined) || (!!answer && !answer.done && !answer.mergedAs);
+  const elsewhere = read && (othersAsk(ctx, read) ?? (mayAsk ? othersWentOn(ctx, job, read) : undefined));
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";
