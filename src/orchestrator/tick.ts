@@ -945,7 +945,8 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // - asks a person about it (`othersAsk`), or
   // - wrote a session or blocked line in its log since this job took the Item on, and holds it no more (`othersWentOn`, #640). This only for a
   //   result that may ask a person (`mayAsk`). Finished work, a merge, a review and a triage a person picked are taken, and `outOfDate`
-  //   says after that whether the job goes.
+  //   says after that whether the job goes. It does not count when a person restarted the Item: the job is dropped for that below, where
+  //   a person is told of a merge the implementor made against its instructions (`dropRestarted`).
   // When the claim cannot be written (the remote is down or moving), only what this store has read of the Item counts.
   // One exception (#681): when the session was allowed to merge and did, the Item is not claimed again. Main has the work whoever holds the
   // Item now, so the result is taken, which writes the merge and closes the Item (not when a person restarted it since, below). A session
@@ -958,7 +959,7 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   if (jobNow(store, jobs, key) !== job) return "gone";
   const read = claimAgain ? store.get<WorkItem>(job.item) ?? item! : undefined;
   const mayAsk = (stepAt(job) === "triage" && pickedFor(job, "triage") === undefined) || (!!answer && !answer.done && !answer.mergedAs);
-  const elsewhere = read && (othersAsk(ctx, read) ?? (mayAsk ? othersWentOn(ctx, job, read) : undefined));
+  const elsewhere = read && (othersAsk(ctx, read) ?? (mayAsk && !restartedMeanwhile(ctx, job) ? othersWentOn(ctx, job, read) : undefined));
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";

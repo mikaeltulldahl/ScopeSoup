@@ -4886,6 +4886,31 @@ test("claims across machines: a session that ended after its claim ran out asks 
   }
 });
 
+test("claims across machines: an implementor that merged against its instructions and stopped with a question is told of, also when another machine went on with the Item and a person restarted it meanwhile (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const restarted of [false, true]) {
+    const w = world(config({ level: 3 }), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const again: LogRecord = { at, by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(stored.log ?? []), via: "Put back in To do" } };
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), ...(restarted ? [again] : []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", BLOCKED);
+    await w.run();
+    assert.equal(w.events("orchestrator.job_dropped").length, restarted ? 0 : 1, `restarted ${restarted}`);
+    assert.equal(w.reasons("orchestrator.escalated").filter((why) => why.includes("although its instructions said to commit and stop")).length, restarted ? 1 : 0, `restarted ${restarted}`);
+  }
+});
+
 test("claims across machines: work that finished after its claim ran out is logged, and its merge noticed, also when another machine went on with the Item meanwhile (#640)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   for (const level of [2, 3]) {
