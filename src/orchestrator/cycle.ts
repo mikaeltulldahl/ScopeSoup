@@ -56,7 +56,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, headIsChange, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -2009,7 +2009,9 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     // nothing is left, and its approval closes the Item as done without a person (#386). Work that is not on the branch, or a
     // branch that cannot be read, is never "nothing": that goes to a person, as does a level where no review runs (to close it, or to
     // answer, which runs the step again). In any other fix round the step failed.
-    const first = job.fixRounds === 0 || job.head === undefined;
+    // A job rebuilt after a review of nothing has main's own commit for its head: no revision either (#668).
+    const log = logOf(ctx.deps.store.get<WorkItem>(job.item));
+    const first = job.fixRounds === 0 || job.head === undefined || (headInLog(job, log) && !headIsChange(job, log));
     // An unreadable remote does not park it here: the close reads it again right before, and waits for it (`closeNothingLeft`).
     const held = empty && first ? await workHeld(ctx, job).catch((error: unknown) => {
       if (error instanceof RemoteUnread) return null;
@@ -3100,13 +3102,14 @@ async function parkFresh(ctx: Context, job: Job, reason: string, asks: Ask): Pro
 
 /**
  * A job that goes (its Item closed, or another machine goes on with it) could not push what is only here (#271): its branch stays here and
- * owes the push on this machine's list, which `retryOwedPushes` tries again. `why` says what happened, before the error.
+ * owes the push on this machine's list, which `retryOwedPushes` tries again. `why` says what happened, before the error. `letGo`: a person started
+ * the Item over, and no claim is kept for the push.
  */
-export function owePush(ctx: Context, job: Job, error: string, why: string): void {
+export function owePush(ctx: Context, job: Pick<Job, "item" | "branch" | "unpushed">, error: string, why: string, letGo?: true): void {
   const { store } = ctx.deps;
   const owed = readOwedPushes(store).filter((each) => each.branch !== job.branch);
   store.tx(() => {
-    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at }]);
+    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at, ...(letGo ? { letGo } : {}) }]);
     ctx.commit("orchestrator.push_owed", `${why}: ${error} The branch stays here, and the push is tried again every 30 minutes.`, refKey(job.item), { branch: job.branch });
   });
 }

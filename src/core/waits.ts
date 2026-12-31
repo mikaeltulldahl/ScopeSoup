@@ -2,10 +2,11 @@
 // world. The board and the tick read it instead of working it out each on their own. Pure. The simulator's checker has its own on
 // purpose (src/sim/waits.ts).
 
+import { waitingStep } from "./phase.ts";
 import type { Phase, Pick, Run, Step } from "./phase.ts";
 import type { WaitingCaps } from "./waitingCaps.ts";
 
-export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
+export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds" | "chat" | "draft";
 
 /**
  * Why a known next step has not started, in the order of #211. `backlog`: in Backlog, the implement step waits for a person's move
@@ -28,6 +29,8 @@ export type Wait =
   | { kind: "posting" }
   | { kind: "blocker"; on: string[] }
   | { kind: "queue" }
+  /** No job, and an open change that is not Scope Soup's own covers it. */
+  | { kind: "change" }
   | { kind: "start"; role: Step | "hand-over"; cause: StartCause };
 
 /** What `waitsFor` reads of the Item. */
@@ -44,6 +47,13 @@ export interface WaitFacts {
   textHash: string;
   /** It states its own size and asks nothing (`clearWithoutTriage`): with no job, its first step from level 2 (or with no level) is implement, not triage. */
   skipsTriage?: boolean;
+  /** A person talks to one of its sessions now. */
+  chat?: boolean;
+  /** An agent proposed it, and no person has approved it yet (#339). */
+  draft?: boolean;
+  /** With no job: a question of its own is open, and a change that is not Scope Soup's own is open or merged for it. */
+  asks?: boolean;
+  change?: "open" | "merged";
 }
 
 /**
@@ -71,7 +81,7 @@ export interface WaitWorld {
 export interface WaitInput {
   /**
    * Absent for an Item with no job: its job is made when its first step starts. The answer is then for an Item the tick would take as
-   * new; what else holds one with no job (a question of its own, a draft, an open change) is still the caller's to say (#542).
+   * new, held by what `facts` says of it (a draft, a question of its own, someone else's change).
    */
   phase?: Phase;
   /** With no job, the step the caller reads elsewhere is next (an open change on the board of a host alone): work under way, not new. */
@@ -92,12 +102,18 @@ export function waitsFor(input: WaitInput): Wait {
   if (facts.closed) return { kind: "nothing" };
   // #211: a person's hold comes first, then the job's own state.
   const held = (): Wait | null => (facts.heldByPerson ? { kind: "person", why: "holds" } : null);
+  if (!phase || waitingStep(phase) !== null) {
+    const person = held() ?? (facts.chat ? { kind: "person", why: "chat" } : facts.draft ? { kind: "person", why: "draft" } : null);
+    if (person) return person;
+  }
   const heldOrAnswered = (): Wait | null => held() ?? (facts.answered ? { kind: "answered" } : null);
   // No job: nothing starts in Backlog (#221); in To do its first step waits as any step does. Every new Item starts with its triage,
   // but for one that states its own size, from level 2 (at level 1 nothing goes past triage).
   if (!phase) {
+    if (facts.asks) return { kind: "person", why: "answer" };
+    if (facts.change) return { kind: facts.change === "open" ? "change" : "nothing" };
     const role: Step = input.next ?? (facts.skipsTriage && (input.world.level ?? 2) >= 2 ? "implement" : "triage");
-    return held() ?? (facts.backlog ? { kind: "not-started" } : startWait(role, { is: "waiting" }, !input.next && role === "implement", !input.next, input));
+    return facts.backlog ? { kind: "not-started" } : startWait(role, { is: "waiting" }, !input.next && role === "implement", !input.next, input);
   }
   switch (phase.at) {
     case "merged":
@@ -105,7 +121,7 @@ export function waitsFor(input: WaitInput): Wait {
     case "triage":
     case "implement":
     case "review":
-      return held() ?? (phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input));
+      return phase.run.is === "running" ? held() ?? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", false, input);
     case "asked":
       return held() ?? (phase.posting ? { kind: "posting" }
         : facts.answered ? { kind: "answered" }

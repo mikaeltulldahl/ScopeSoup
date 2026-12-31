@@ -280,6 +280,10 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
       lastFetch = Date.parse(now());
       await writer?.fetch();
     },
+    async share() {
+      await ready();
+      return fetchWhenDue(true);
+    },
   };
 
   const changes: ChangePort = {

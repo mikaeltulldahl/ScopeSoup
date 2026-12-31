@@ -13,8 +13,8 @@ import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
-import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
-import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { TestClone, TestRepo } from "../hosts/metaBranch/testRepo.ts";
+import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { LogRecord, Ref, Session, SessionStatus, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { createServer } from "../server/server.ts";
@@ -37,10 +37,11 @@ import { tick } from "./tick.ts";
 const askedDecision = (job: Job | null | undefined) => { const ask = askOf(job); return ask?.is === "question" ? ask.decision : undefined; };
 
 const repos: TestRepo[] = [];
+const clones: TestClone[] = [];
 const hosts: MetaBranchHost[] = [];
 after(async () => {
   for (const host of hosts) await host.stop();
-  for (const repo of repos) repo.cleanup();
+  for (const repo of [...clones, ...repos]) repo.cleanup();
 });
 
 const CONFIG: ProjectConfig = (() => {
@@ -52,6 +53,7 @@ const CONFIG: ProjectConfig = (() => {
   return result.config;
 })();
 
+const META = "refs/scopesoup/meta";
 const SHA1 = "1111111111111111111111111111111111111111";
 const TRIAGE_OK = { ready: true, size: "small", paths: ["src/a.ts"], risk: "low", riskReason: "plain code" };
 const IMPLEMENT_OK = { done: true, summary: "Added the parser.", risk: "low", riskReason: "plain code" };
@@ -240,6 +242,104 @@ test("a pending question and its later answer both survive the deleted local sto
   assert.equal(third.requests[0]?.role, "triage");
   // In the earlier rounds, after the triage that asked it (#176).
   assert.match(third.requests[0]?.vars.history ?? "", /Triage 1: [^\n]*\nA person answered "Letters or digits in ids\?": letters\n/);
+});
+
+/** The Item's text changed on two machines: `text` is put aside beside `item.md`, as a merge does. Returns the version's id. */
+function putAside(host: MetaBranchHost, id: string, text: string): string {
+  const repo = repos[hosts.indexOf(host)]!;
+  const blob = repo.git(["hash-object", "-w", "--stdin"], text);
+  const files: Record<string, { mode: string; sha: string }> = {};
+  for (const line of repo.git(["ls-tree", "-r", META]).split("\n")) {
+    const [meta, path] = line.split("\t") as [string, string];
+    const [mode, , sha] = meta.split(" ") as [string, string, string];
+    files[path] = { mode, sha };
+  }
+  repo.commit(META, { ...files, [`items/${id}/item.conflict-${blob.slice(0, 12)}.md`]: { mode: "100644", sha: blob } }, "2026-11-18T10:00:00Z");
+  return blob;
+}
+
+/** A person settles the conflict on the board of `laptop` with the version `text`. */
+async function settle(laptop: Laptop, host: MetaBranchHost, item: Ref, text: string, supersedes: string): Promise<void> {
+  const server = createServer({ store: laptop.store, port: 0, items: { host: "metaBranch", write: host.write! }, syncNow: () => laptop.sync() });
+  const base = (await server.start()).url;
+  try {
+    const response = await fetch(`${base}/api/item/resolve`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: refKey(item), text, supersedes: [supersedes] }) });
+    assert.equal(response.status, 200, await response.text());
+  } finally {
+    await server.stop();
+  }
+}
+
+const settlings = (laptop: Laptop, item: Ref) => (laptop.store.get<WorkItem>(item)?.log ?? []).filter((line) => String(line.fields.changed).startsWith("the text, settling")).map((line) => line.fields.state);
+
+test("a conflict settled with the open version of an Item closed meanwhile: its questions reach a person, and no session runs until the answer (#677)", async () => {
+  const { host, item } = await project();
+  const open = repos[hosts.indexOf(host)]!.git(["cat-file", "-p", `${META}:items/${item.id}/item.md`]);
+  const laptop = start(host);
+  await laptop.sync();
+  await host.write!.editWork!(item, { state: "abandoned" });
+  await host.write!.appendLog!(item, { kind: "edited", by: { who: "Kim", agent: false }, fields: { changed: ["state"], state: "abandoned" } });
+  const aside = putAside(host, item.id, open);
+  await laptop.sync();
+  await settle(laptop, host, item, open, aside);
+  await laptop.run();
+  assert.deepEqual(settlings(laptop, item), ["todo"]);
+  assert.deepEqual(laptop.requests.map((each) => each.role), ["triage"]);
+  await laptop.end("succeeded", { ...TRIAGE_OK, questions: [{ question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" }] });
+  assert.deepEqual(laptop.store.get<WorkItem>(item)?.openQuestions?.map((each) => each.question), ["Letters or digits in ids?"]);
+  assert.equal(parkedOf(loadJobs(laptop.store)[refKey(item)])?.as, "needs-decision");
+  for (let round = 0; round < 3; round++) await laptop.run();
+  assert.equal(laptop.requests.length, 1, "nothing runs while it waits for the answer");
+});
+
+test("a conflict settled says the state only when the log has another: closed by the chosen version, or nothing (#677)", async () => {
+  const { host, item } = await project();
+  const laptop = start(host);
+  const file = () => repos[hosts.indexOf(host)]!.git(["cat-file", "-p", `${META}:items/${item.id}/item.md`]);
+  await laptop.sync();
+  const text = file();
+  await settle(laptop, host, item, text, putAside(host, item.id, text.replace("Write the parser", "Write a parser")));
+  const closed = text.replace("state: todo", "state: abandoned");
+  await settle(laptop, host, item, closed, putAside(host, item.id, closed));
+  await laptop.sync();
+  assert.deepEqual(settlings(laptop, item), [undefined, "abandoned"]);
+  assert.equal(laptop.store.get<WorkItem>(item)?.state, "abandoned");
+});
+
+test("a settling that meets another machine's choice says no state: the Item keeps the other's until a person settles again (#677)", async () => {
+  for (const [first, second] of [["abandoned", "todo"], ["todo", "abandoned"]] as const) {
+    const origin = createTestRepo();
+    repos.push(origin);
+    origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
+    origin.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+    const on = (machine: string, idPrefix: string): MetaBranchHost => {
+      const clone = cloneTestRepo(origin);
+      clones.push(clone);
+      const clock = { ms: Date.parse("2026-11-18T09:00:00Z") };
+      const host = createMetaBranchHost({ repoDir: clone.dir, allowWrites: true, remote: "origin", person: { name: "Test Person", email: "test.person@example.invalid" }, machine, idPrefix, now: () => new Date(clock.ms++).toISOString() });
+      hosts.push(host);
+      clocks.set(host, clock);
+      return host;
+    };
+    const [a, b] = [on("laptop-a", "A"), on("laptop-b", "B")];
+    const item = (await a.write!.createWork!({ title: "Write the parser", lane: "todo" })).work;
+    await b.writer!.share();
+    await a.write!.editWork!(item, { title: "Title from a" });
+    await b.write!.editWork!(item, { title: "Title from b" });
+    await a.writer!.share();
+    const [onA, onB] = [start(a), start(b)];
+    await onA.sync();
+    await onB.sync();
+    // Both saw the one conflict; laptop-b settles it before it read what laptop-a chose.
+    const [seenA, seenB] = [await a.writer!.versions(item.id), await b.writer!.versions(item.id)];
+    const text = (title: string, state: string) => seenA.itemMd!.replace(/title: .*/, `title: ${title}`).replace("state: todo", `state: ${state}`);
+    await settle(onA, a, item, text("Chosen on a", first), seenA.aside[0]!.blob);
+    await settle(onB, b, item, text("Chosen on b", second), seenB.aside[0]!.blob);
+    await onB.sync();
+    assert.equal((await b.writer!.versions(item.id)).aside.length, 1, "the two choices conflict");
+    assert.equal(onB.store.get<WorkItem>(item)?.state, first);
+    assert.deepEqual(settlings(onB, item), [first === "todo" ? undefined : first, undefined]);
+  }
 });
 
 test("an answer given after the store was lost and before the read-back does not keep the log's answers out (#238)", async () => {
