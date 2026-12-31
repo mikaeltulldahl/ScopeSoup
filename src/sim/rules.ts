@@ -1150,9 +1150,9 @@ export const RULES: Rule[] = [
       const its = (r: { item?: string; body: Record<string, unknown> }) => o.events.filter((e) => !(r.item && e.subject && /^(work|change)\./.test(e.kind) && ![r.item, ...childOf(r)].some((id) => e.subject!.endsWith(`:${id}`))));
       // Inside a tick the tick's own events stand beside the request's: it wrote nothing when the Item's log has no new line of a person's.
       const said = (from: Observation | undefined, id: string | undefined): number => (from?.items.find((i) => i.id === id)?.item.log ?? []).filter((line) => !line.by.agent).length;
-      // While the tick starts a session (no `after`) only a claim by the person who holds the Item already may write nothing (#665).
-      const heldBefore = (id: string | undefined): boolean => { const holder = prev?.items.find((i) => i.id === id)?.item.holder; return !!holder && !holder.actor.bot && holder.actor.id === `Ada@${o.machine ?? "laptop-a"}`; };
-      const wroteNothing = (r: { item?: string; path: string }): boolean => (meanwhile(o) || (o.action.kind === "inside-tick" && r.path === "/api/item/claim" && heldBefore(r.item))) && r.item !== undefined && said(o, r.item) === said(prev, r.item);
+      // While the tick starts a session (no `after`) only a claim by the person who holds the Item before and after may write nothing (#665).
+      const holds = (from: Observation | undefined, id: string | undefined): boolean => { const holder = from?.items.find((i) => i.id === id)?.item.holder; return !!holder && !holder.actor.bot && holder.actor.id === `Ada@${o.machine ?? "laptop-a"}`; };
+      const wroteNothing = (r: { item?: string; path: string }): boolean => (meanwhile(o) || (o.action.kind === "inside-tick" && r.path === "/api/item/claim" && holds(prev, r.item) && holds(o, r.item))) && r.item !== undefined && said(o, r.item) === said(prev, r.item);
       const quiet = o.requests.find((r) => r.status === 200 && switched(r) && !wroteNothing(r) && !(r.response as { unchanged?: boolean } | null)?.unchanged && its(r).length > 0 && !its(r).some((e) => e.actor === "Ada" || JSON.stringify(e.data).includes("Ada")));
       return quiet ? `${quiet.path} on ${quiet.item ?? "-"} was accepted with no event naming the person` : null;
     },

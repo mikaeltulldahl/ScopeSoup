@@ -726,11 +726,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // The same claim while the tick starts a session: the tick's own events stand beside it (#665).
     const line = { at: AT, by: { who: "Ada", agent: false, machine: "laptop-a" }, kind: "claimed", fields: {} };
     const read = (held: boolean, lines: number) => [item("C-1", NOTHING, { item: workItem("C-1", { log: Array(lines).fill(line), ...(held ? { holder: { actor: { id: "Ada@laptop-a", name: "Ada on laptop-a" } } } : {}) }) })];
-    const inTick = (before: boolean, lines: number, request = claim) => fires("F2", obs({ items: read(before, 1) }),
-      obs({ action: { kind: "inside-tick", inner: { kind: "claim", item: "C-1" } }, items: read(true, lines), events: [event(key("A-2"), "orchestrator", "orchestrator.started")], requests: [request] }));
+    const inTick = (before: boolean, lines: number, request = claim, after = true) => fires("F2", obs({ items: read(before, 1) }),
+      obs({ action: { kind: "inside-tick", inner: { kind: "claim", item: "C-1" } }, items: read(after, lines), events: [event(key("A-2"), "orchestrator", "orchestrator.started")], requests: [request] }));
     assert.equal(inTick(true, 1), null);
     assert.match(inTick(false, 2) ?? "", /claim on C-1 was accepted with no event/, "the claim took effect");
     assert.match(inTick(false, 1) ?? "", /claim on C-1 was accepted with no event/, "the person did not hold it before");
+    assert.match(inTick(true, 1, claim, false) ?? "", /claim on C-1 was accepted with no event/, "the person lost it in that tick");
     assert.match(inTick(true, 1, { ...claim, path: "/api/item/release" }) ?? "", /release on C-1 was accepted with no event/, "another request");
   });
   it("F3", "a tick right after a tick writes an event", () => {
