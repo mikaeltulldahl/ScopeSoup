@@ -557,6 +557,9 @@ test("with a job, the lane and the reason follow what the Item waits for (#211, 
   for (const opened of [change(1, [1]), { ...change(1, [1]), ref: subject }]) {
     assert.deepEqual([turnOf(snapshot({ works: [work(1, { backlog: true })], changes: [opened] }), 1)].map((turn) => [turn.actor, turn.reason]), [["nobody", "in Backlog: waits for a person to move it to To do"]]);
   }
+  // A person's own pull request holds it back in To do as well: a move would not start it.
+  const theirs = change(1, [1], { branch: "robin/fix", author: { id: "robin", name: "robin" } });
+  assert.equal(turnOf(snapshot({ works: [work(1, { backlog: true })], changes: [theirs] }), 1).reason, "open pull request by robin; Scope Soup does not review it");
   // In Backlog, a person's one-off triage that waits for the text their Accept wrote says so too (#268).
   const inBacklog = work(1, { backlog: true });
   const backlogTriage = turnOf(snapshot({ works: [inBacklog], jobs: [{ subject, stage: "start", step: "triage", phase: { at: "triage", run: { is: "waiting", text: { from: itemTextHash(inBacklog), at: at(-1) } }, why: "first" } }] }), 1).reason;

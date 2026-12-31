@@ -388,11 +388,13 @@ function progressTurn(situation: Situation, ctx: TurnContext): Draft {
   return slotTurn("marked In progress", "waiting for a free agent slot, ahead of To do", ctx.index.snapshot.level !== undefined ? startWaitOf(item, ctx) : undefined, ctx);
 }
 
+/** A pull request that is not an item branch and was not handed back is not Scope Soup's to review. */
+const isPersonsPull = (change: Change): boolean => change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL);
+
 function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {
   const { session } = situation;
   if (session && isLive(session)) return sessionTurn(session, ctx);
-  // A pull request that is not an item branch and was not handed back is not Scope Soup's to review.
-  if (change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL)) {
+  if (isPersonsPull(change)) {
     return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it` };
   }
   // Approved below level 4, where there is no merge queue: its implementor or a person merges it.
@@ -604,8 +606,8 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   const draftAsk = draftQuestion(item);
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
-  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221).
-  if (item.backlog && !ctx.index.jobByWork.has(key)) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
+  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221). A person's pull request covers it in To do too.
+  if (item.backlog && !(change && isPersonsPull(change)) && !ctx.index.jobByWork.has(key)) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
   // Its open blockers and its open children hold it alike (#386); a person's Triage pick runs anyway (#156).
   const picked = pickedTriage(ctx.index.jobByWork.get(key));
   const blockers = picked ? [] : openBlockers(item, ctx.index);
