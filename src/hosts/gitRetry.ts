@@ -27,7 +27,7 @@ const READS = new Set(["cat-file", "ls-tree", "rev-parse", "for-each-ref", "show
 const OBJECT_WRITES = new Set(["hash-object", "mktree", "commit-tree"]);
 
 /** `git config` options that only read. */
-const CONFIG_READ_OPTIONS = new Set(["--get", "--get-all", "--local", "--global", "--system", "--null", "-z", "--type=bool", "--bool"]);
+const CONFIG_READ_OPTIONS = new Set(["--get", "--get-all", "--get-regexp", "--local", "--global", "--system", "--null", "-z", "--type=bool", "--bool"]);
 
 /**
  * True when running the command again cannot do anything the first run would not have: it reads,

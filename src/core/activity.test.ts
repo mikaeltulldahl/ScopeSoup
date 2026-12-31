@@ -171,6 +171,12 @@ test("the view is bounded to the newest rows, and durations read as words", () =
   assert.deepEqual([duration(20_000), duration(35 * 60_000), duration(60 * 60_000), duration(80 * 60_000)], ["under a minute", "35 min", "1 h", "1 h 20 min"]);
 });
 
+test("a hold that ended with no wrap-up is no failed session", () => {
+  const item = work(1, { log: [line(-5, SOUP, "session", { role: "implement", outcome: "failed", summary: "Stopped to ask.", wrapUp: true })] });
+  const row = buildActivity(input({ works: [item] }), T0).rows.find((each) => each.kind === "session")!;
+  assert.deepEqual([row.text, row.tone, row.detail], ["Session asked, and did not wrap up", undefined, "Stopped to ask."]);
+});
+
 test("consecutive sessions on one Item fold into one row with the total time and cost, the sessions inside", () => {
   const s = (minutes: number, role: string, ms: number, usd: number) => line(minutes, SOUP, "session", { role, outcome: "succeeded", durationMs: ms, costUsd: usd });
   const item = work(63, {
