@@ -480,3 +480,24 @@ it("F3: seed 7050, shrunk: the claim a tick renews reads that the Item was close
   ], "F3");
   assert.deepEqual(result.failures.filter((f) => f.rule === "F3").map((f) => f.message), []);
 });
+
+it("M7: seed 7122, shrunk: two sessions each propose a draft, and one tick files both (#543)", async () => {
+  const result = await playMulti(7122, { machines: 2, items: 4, level: 4, slots: 1, steps: 150, profile: "calm", long: false }, undefined, [
+    on(1, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-2", v: 276816 }), on(1, { kind: "slots", to: 2 }),
+    on(0, { kind: "tick" }), on(1, { kind: "tick" }), on(1, { kind: "end", item: "A-1", v: 27011 }), on(1, { kind: "end", item: "A-4", v: 960866 }),
+    on(1, { kind: "tick" }),
+  ], "M7");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "M7").map((f) => f.message), []);
+});
+
+it("M7: drafts that sessions proposed may appear, several in one tick, and nothing else beside them (#543)", () => {
+  const remote = (...ids: string[]) => new Map(ids.map((id) => [id, { itemMd: "", log: "" }]));
+  const at = (ids: string[], a: string[] = [], b: string[] = []): MultiObs => ({ ...obs([machine("laptop-a", { ledger: ledger({ drafts: new Set(a) }) }), machine("laptop-b", { ledger: ledger({ drafts: new Set(b) }) })], [], 1), remote: remote(...ids) });
+  const [one, two] = ["Follow-up of A-1", "Follow-up of A-2"] as const;
+  const before = at(["A-1", "A-2"], [one], [two]);
+  assert.equal(firesOf("M7", before, at(["A-1", "A-2", "DA-1", "DB-1"], [one], [two])), null);
+  const appeared = /Item\(s\) appeared on the meta remote with no person's request/;
+  assert.match(firesOf("M7", before, at(["A-1", "A-2", "A-3", "A-4"], [one], [two])) ?? "", appeared, "Items, not drafts");
+  assert.match(firesOf("M7", at(["A-1", "A-2"]), at(["A-1", "A-2", "DA-1", "DB-1"])) ?? "", appeared, "nobody proposed them");
+  assert.match(firesOf("M7", before, at(["A-1", "A-2", "DA-1", "DA-2", "DB-1", "DB-2"], [one], [two])) ?? "", /^2 Item/, "each made twice");
+});

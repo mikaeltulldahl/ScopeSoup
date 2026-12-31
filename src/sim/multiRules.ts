@@ -304,12 +304,14 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M7",
-    why: "Items appear only by a person's request on some machine, and never disappear from the meta remote.",
+    why: "Items appear only by a person's request on some machine, or as a draft a session proposed, and never disappear from the meta remote.",
     check(o, memo) {
       const had = (memo.items as number | undefined) ?? o.remote.size;
       const made = o.machines.reduce((n, m) => n + m.ledger.requests.filter((r) => r.path === "/api/items" && r.status === 200).length, 0) + o.filed.length
         // Made by a restructuring a person accepted, on one list for all machines; O1 checks that each was made once.
-        + [...(o.machines[0]?.ledger.restructured?.values() ?? [])].reduce((n, each) => n + each.writes.filter((write) => !write.before).length, 0);
+        + [...(o.machines[0]?.ledger.restructured?.values() ?? [])].reduce((n, each) => n + each.writes.filter((write) => !write.before).length, 0)
+        // The drafts there (#339), as many as sessions proposed on any machine: a tick files those of every session it settles.
+        + Math.min([...o.remote.keys()].filter((id) => /^D[A-Z]+-/.test(id)).length, new Set(o.machines.flatMap((m) => [...(m.ledger.drafts ?? [])])).size);
       const madeBefore = (memo.made as number | undefined) ?? made;
       memo.items = o.remote.size;
       memo.made = made;

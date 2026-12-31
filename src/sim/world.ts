@@ -154,6 +154,8 @@ export interface Ledger {
   seen: Map<string, number>;
   /** The restructurings a person accepted, by their ids (#395). */
   restructured?: Map<string, Restructured>;
+  /** The titles of the drafts its sessions proposed (#339): one proposed again is not made twice. */
+  drafts?: Set<string>;
 }
 
 export interface WorldOptions {
@@ -1306,6 +1308,7 @@ export class SimWorld {
       if (!this.github && d.chance(0.06)) {
         const title = d.chance(0.6) ? `Follow-up of ${id}` : `Follow-up of ${id}, part ${d.int(3)}`;
         output = { ...(output as Record<string, unknown>), drafts: [{ title, description: `Found while doing ${id}.`, verification: "It is done." }] };
+        (this.ledger.drafts ??= new Set()).add(title);
         this.count("draft-proposed");
       }
     }
