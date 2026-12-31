@@ -3,7 +3,7 @@
 // creates and edits items, appends to logs and shares the ref with the remote (writer.ts).
 
 import type { Actor, Change, Ref, WorkItem } from "../../model/types.ts";
-import { FETCH_WITHIN_MS } from "../../ports/host.ts";
+import { BodyChanged, FETCH_WITHIN_MS } from "../../ports/host.ts";
 import type { Reach } from "../reach.ts";
 import type { Capability, ChangePort, Cursor, Host, HostInfo, Page, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../../ports/host.ts";
 import type { GitInOptions, RunGit } from "./git.ts";
@@ -328,7 +328,10 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
           },
           async editWork(target, patch, options) {
             const supersedes = options?.resolveConflict?.supersedes;
-            return outcome(await (writer as Writer).editItem(idOf(target), (current) => patched(current, patch, idOf), { ...(supersedes ? { resolveConflict: { supersedes } } : {}), ...(options?.onlyShared ? { onlyShared: true } : {}) }));
+            return outcome(await (writer as Writer).editItem(idOf(target), (current) => {
+              if (options?.madeFrom && !options.madeFrom(current.body ?? "")) throw new BodyChanged(`The description of ${target.id} changed meanwhile.`);
+              return patched(current, patch, idOf);
+            }, { ...(supersedes ? { resolveConflict: { supersedes } } : {}), ...(options?.onlyShared ? { onlyShared: true } : {}), ...(options?.lines ? { lines: options.lines } : {}) }));
           },
           async conflictVersions(target) {
             const got = await (writer as Writer).versions(idOf(target));
