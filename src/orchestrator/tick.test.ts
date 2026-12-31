@@ -5730,6 +5730,33 @@ test("a restructuring that the log says was decided on another machine's board l
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada decided on the restructuring of 1 \(read from the item's log\)$/);
 });
 
+test("a restructuring decided on another machine's board, which went on since: this machine goes on at the step that machine named, not at a second triage (#686)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-b";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(T0).toISOString();
+  const later = new Date(T0 + 60_000).toISOString();
+  const proposal = { id: "abc12345", reason: RESTRUCTURE_REASON, ops: [{ op: "close" as const, item: "1" }] };
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, epoch: 0, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: RESTRUCTURE_REASON, at }, ask: { is: "restructuring", proposal } } }) });
+  const question: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "question", fields: { question: RESTRUCTURE_REASON, proposal, parked: "needs-decision" } };
+  w.store.put(item("1", { log: [question], openQuestions: [{ question: RESTRUCTURE_REASON, options: [], at, by: question.by, proposal }] }), "sync", at);
+  await w.run();
+  assert.equal(restructuringOf(w.job("1"))?.id, "abc12345", "it waits while the question is open");
+  // Read in one sync: Ada rejected it on laptop-a's board, and laptop-a's triage named implement next and let the Item go.
+  w.clock.ms += 2 * 60_000;
+  w.store.put(item("1", { log: [
+    question,
+    { at: later, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Rejected.", proposal: "rejected", to: at } },
+    { at: later, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "a1", ready: true, size: "small", paths: [], next: "implement" } },
+  ] }), "sync", later);
+  await w.run();
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada decided on the restructuring of 1/);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(roles(w), ["implement"]);
+});
+
 test("a triage that proposes a restructuring parks it, with a person's recorded answers carried over; one that does not hold together is left out", async () => {
   const w = world(config(), [item("1"), item("2", { backlog: true, body: "Its own work." })]);
   const OPS = opsOn(item("2", { body: "Its own work." }));
