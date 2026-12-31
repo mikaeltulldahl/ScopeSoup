@@ -2835,13 +2835,14 @@ export async function askAboutBranch(ctx: Context, item: WorkItem, branch: strin
  * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over or a review (`bring`) reads the branch here, so the branch here is
  * made at the revision or moved up to it. Found nowhere, the job waits, says so once (`Job.elsewhere`, which the board shows) and asks
  * nobody; it goes on once the work is on the remote, or a person moves the Item to To do to start over. A revision a later restart, close
- * or reopen in the log set aside is not waited for.
+ * or reopen in the log set aside is not waited for, but one on the remote is brought here all the same (`bring`).
  */
 export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<string | null> {
   const { runner, actions, store } = ctx.deps;
   const head = job.head;
   if (!actions.claims || !runner.fetchWork || head === undefined) return null;
-  if (!headInLog(job, store.get<WorkItem>(job.item)?.log ?? [])) return null;
+  const waitedFor = headInLog(job, store.get<WorkItem>(job.item)?.log ?? []);
+  if (!bring && !waitedFor) return null;
   const key = refKey(job.item);
   let found: "here" | "remote" | "missing";
   try {
@@ -2853,6 +2854,7 @@ export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<
   const what = `its work (revision ${head.slice(0, 7)} on ${job.branch})`;
   // `remote` for a hand-over: the branch here could not be moved up (it is checked out, or has other commits); the hand-over reads it as
   // it is, and its catch-up merges the remote's in, as before.
+  if (found === "missing" && !waitedFor) return null;
   if (found !== "missing") {
     if (job.elsewhere) {
       delete job.elsewhere;

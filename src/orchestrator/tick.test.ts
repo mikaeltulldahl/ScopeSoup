@@ -9118,6 +9118,40 @@ for (const at of ["review", "hand-over"] as const) {
   });
 }
 
+for (const [what, at] of [["no clone can be taken", "review"], ["no clone can be taken", "hand-over"], ["the branch here is held", "review"]] as const) {
+  test(`${what} for work on the remote at the ${at}: a machine that does not get the Item's claim asks nobody (#618)`, async () => {
+    const w = world(config({ level: 4, ...MERGES, ...(what === "no clone can be taken" ? { workspaces: { kind: "pool" as const, paths: ["/srv/clones/a"] } } : {}) }), [item("1", { log: [
+      { at: atB(1), by: LAPTOP_B, kind: "session", fields: { role: "triage", outcome: "succeeded", next: "implement" } },
+      { at: atB(2), by: LAPTOP_B, kind: "revision", fields: { sha: HEAD, branch: "scopesoup/1" } },
+      { at: atB(3), by: LAPTOP_B, kind: "session", fields: { role: "implement", outcome: "succeeded" } },
+    ] })]);
+    w.queue = fakeQueue();
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.store.addUsageSample(usage(0.1, 0.1));
+    w.runner.fetchWork = async () => "remote";
+    if (what === "no clone can be taken") w.runner.takeWorkspace = async () => {
+      throw new ClonesRefused("no clone of the pool is free (left.txt)", ["/srv/clones/a"]);
+    };
+    else w.runner.commitsAhead = async () => 0;
+    const key = refKey(ref("1"));
+    saveJobs(w.store, { [key]: {
+      item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: atB(1), head: HEAD,
+      at: at === "review" ? { kind: "review", run: { is: "waiting" } } : { kind: "hand-over", step: "review" },
+    } });
+    w.claim = { won: false, why: "scopesoup on laptop-b holds it" };
+    await w.run();
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.equal(w.events("orchestrator.escalated").length, 0);
+    assert.deepEqual(roles(w), []);
+    // The claim is free later: now this machine asks.
+    w.claim = { won: true };
+    w.clock.ms += 5000;
+    await w.run();
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  });
+}
+
 test("a change with a person whose branch here is at a newer main is no person's merge; main holding the logged revision is (#354)", async () => {
   // The log named HEAD, which left main at MAIN_START; the branch here was made at a newer main (MAIN_MERGED), which main contains.
   const w = world(config({ level: 2 }), [item("1")]);
