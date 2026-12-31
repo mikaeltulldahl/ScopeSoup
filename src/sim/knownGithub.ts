@@ -35,8 +35,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "P7", seed: 42, long: true, what: "the job stays parked on a rewrite that a newer question or rewrite of the other machine has replaced" },
   { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
   { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
-  // A person's answers to a rewrite comment that was deleted on GitHub are refused until a read of every issue finds it gone.
-  { rule: "B7", seed: 47, long: true, what: "each refused answer counts as asked again, so an Item is asked 4 times under Fair" },
   { rule: "A6", seed: 27, long: true, what: "as seed 35" },
   { rule: "G1", seed: 42, long: true, what: "a refused answer brought the other board's answers just before a restart, and the first tick follows them; a sync there does the same" },
 ];
