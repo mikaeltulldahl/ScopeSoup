@@ -321,6 +321,69 @@ for (const [there, level] of [["no branch", 4], ["a branch still at main", 4], [
   });
 }
 
+it("pushed work of an Item closed and opened again, on a machine with no branch: it is brought here and reviewed, and nobody is asked to free a branch (#618)", async () => {
+  const p = await play(false, 4);
+  const { a, b } = p;
+  await p.end(a, READY);
+  await p.look(a);
+  const branch = `scopesoup/${ID}`;
+  const { git } = a.world;
+  const built = git.commit([git.branches.get(branch)!], ["src/a.ts"], "all of it", "agent");
+  git.branches.set(branch, built);
+  await a.world.apply({ kind: "switch", to: "pause" });
+  await p.end(a, { done: true, summary: "Built." });
+  const log = (state: string) => b.world.host.write!.appendLog!(b.world.ref(ID), { kind: "edited", by: { who: "Ada", agent: false }, fields: { changed: ["state"], state } });
+  await log("done");
+  await p.look(a);
+  git.remoteBranches.set(branch, built);
+  await log("todo");
+  p.world.setClock(p.world.ms + 5_000);
+  // laptop-a had the first of its reviewers judge the same revision since: the review is next.
+  await a.world.host.write!.appendLog!(a.world.ref(ID), { kind: "session", by: { who: "scopesoup", agent: true }, fields: { role: "review", outcome: "succeeded", summary: "The first review approves.", sessionId: "s9", next: "review" } });
+  // laptop-a is off, and its claim runs out.
+  p.world.setClock(p.world.ms + 3 * 3600_000);
+  for (let n = 0; n < 3; n++) await p.look(b);
+  assert.equal(b.world.jobs()[b.world.key(ID)]?.at.kind, "review");
+  assert.deepEqual(p.roles(b), ["review"]);
+  assert.equal(b.world.git.branches.get(branch), built);
+  assert.deepEqual((await p.item()).openQuestions ?? [], []);
+});
+
+it("In review picked for pushed work whose branch here is stuck at main, checked out: a person is told, and an answer once it is free has it reviewed (#618)", async () => {
+  const p = await play(false, 2);
+  const { a, b } = p;
+  await p.end(a, READY);
+  await p.look(a);
+  const branch = `scopesoup/${ID}`;
+  const { git } = a.world;
+  const built = git.commit([git.branches.get(branch)!], ["src/a.ts"], "all of it", "agent");
+  git.branches.set(branch, built);
+  await p.end(a, { done: true, summary: "Did it." });
+  await p.look(a);
+  b.world.git.branches.set(branch, git.main);
+  // A person's own checkout, which Scope Soup does not free.
+  const { worktrees } = b.world.git;
+  worktrees.set("persons", { workspace: "persons", branch, dirty: [], untracked: [], detached: false, item: "" });
+  worktrees.delete = (name) => name !== "persons" && Map.prototype.delete.call(worktrees, name);
+  for (const m of [a, b]) await m.world.apply({ kind: "level", to: 4 });
+  await p.look(b);
+  assert.equal((await b.world.request("POST", "/api/item/move", { ref: b.world.key(ID), to: "in-review" }, ID)).status, 200);
+  for (let n = 0; n < 3; n++) await p.look(b);
+  assert.deepEqual(p.roles(b), []);
+  const parked = b.world.jobs()[b.world.key(ID)]!.at;
+  assert.match(parked.kind === "parked" ? parked.parked.reason : "", /its work \(revision \w{7}\) is on origin, but the branch on this machine has none of it/);
+  // Answered while it is still held: asked again, and nothing is implemented again.
+  assert.equal((await b.world.request("POST", "/api/answer", { ref: b.world.key(ID), answer: "Is it?" }, ID)).status, 200);
+  for (let n = 0; n < 3; n++) await p.look(b);
+  assert.deepEqual(p.roles(b), []);
+  assert.equal(b.world.jobs()[b.world.key(ID)]!.at.kind, "parked");
+  Map.prototype.delete.call(worktrees, "persons");
+  assert.equal((await b.world.request("POST", "/api/answer", { ref: b.world.key(ID), answer: "It is free now." }, ID)).status, 200);
+  for (let n = 0; n < 3; n++) await p.look(b);
+  assert.deepEqual(p.roles(b), ["review"]);
+  assert.equal(b.world.git.branches.get(branch), built);
+});
+
 describe("approved or finished work goes on as on the machine that did it (#437)", () => {
   const branch = `scopesoup/${ID}`;
   const commit = (m: Machine, subject: string): string => {
