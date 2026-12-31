@@ -30,6 +30,7 @@ import type { Snapshot } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import type { MetaHistory } from "../hosts/metaBranch/history.ts";
+import { parseItem } from "../hosts/metaBranch/item.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
@@ -80,7 +81,7 @@ import { requestQueueResume } from "../orchestrator/queueHealth.ts";
 import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
-import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
+import type { AnswerWrite, LinkDelta, LogLineInput, SharedWrite, VotePort, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, FETCH_WITHIN_MS, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
@@ -307,7 +308,7 @@ export interface ServerOptions {
    * be edited here otherwise (GitHub, with writes on). `replace` makes the text safe for the host (`hostActions`), throws when the
    * host refuses, and gives false for an item of another host.
    */
-  description?: { host: string; replace(item: Ref, text: string): Promise<boolean> };
+  description?: { host: string; replace(item: Ref, text: string, madeFrom?: (body: string) => boolean): Promise<boolean> };
   /**
    * The board's edits of an Item on a host whose items are issues (GitHub, with writes on): title, description,
    * verification, state and priority, written through (`hostActions`). Throws when the host refuses or did not apply it; then
@@ -316,7 +317,7 @@ export interface ServerOptions {
   /** `links`: the link types the host keeps besides the blockers (Jira's Related and Duplicate of, #368). */
   /** `links`: the link types the host keeps as links besides the blockers; `logsLinks`: those kept in Scope Soup's records (#368). */
   hostEdit?: {
-    host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
+    host: string; edit(item: Ref, patch: WorkPatch, madeFrom?: (body: string) => boolean): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
     /** A person's size and paths in Scope Soup's records of the issue (#369). */
     scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
   };
@@ -461,6 +462,8 @@ interface RewriteDecision {
   keeps: boolean;
   /** The description to write, if any. */
   newText: string | undefined;
+  /** Whether `newText` may replace a description: Accept is for the text the rewrite was made from, Edit for the one the page showed. */
+  madeFrom?: (body: string) => boolean;
   labelChange: LabelChange | undefined;
   /** The park's reason, which its line in the item's log asks, and its set. */
   parkReason: string;
@@ -1794,11 +1797,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const restarted = await logRestart(item, "todo", "Start over from triage");
     if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
-    const started = store.tx(() => {
-      const job = loadJobs(store)[refKey(item.ref)];
-      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
+    // The Start over is recorded by now, and a tick may have read it there while it was written.
+    const refused = store.tx((): string | undefined => {
+      const jobs = loadJobs(store);
+      const key = refKey(item.ref);
+      const job = jobs[key];
+      // The tick dropped the job for it, and may have begun the Item again already: that is the Start over.
+      if (!job || job.startedAt !== parked.startedAt) return undefined;
+      if (resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over")) return undefined;
+      // The tick went on with the job as if the question was answered, or its work must be pushed first: dropped as a To do pick is.
+      const read = store.get<WorkItem>(item.ref) ?? item;
+      const moved = applyMove(jobs, key, "todo", { ...moveInput(read, buildItemPage(snapshotHere(), key, now())?.lane ?? null), job }, by().who, at);
+      if (!moved.ok) return moved.why;
+      saveJobs(store, jobs);
+      store.appendEvent({ kind: "person.moved", subject: key, actor: by().who, data: { to: "todo", reason: moved.reason, via: "board" } }, at);
+      return undefined;
     });
-    if (!started) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
+    if (refused) return sendError(response, 409, "REFUSED", `${item.ref.id} is not started over: ${refused}.`);
     options.onRefresh?.();
     return sendJson(response, 200, { started: true });
   }
@@ -1881,8 +1896,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const [status, code, message] = refusals[before];
       return sendError(response, status, code, message);
     }
-    const decidedThere = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.ask?.is === "answered-elsewhere");
-    if (decidedThere) return sendError(response, 409, "ALREADY_ANSWERED", decidedThere.reason);
+    const there = decidedThere(snapshot, ref);
+    if (there) return sendError(response, 409, "ALREADY_ANSWERED", there);
     const rewrite = parkedRewrite(job)!;
     const parkedReason = parkedOf(job)!.reason;
     const keeps = keepsRecommendations(rewrite, answers);
@@ -1904,7 +1919,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const byIndex = posted ? [] : givenToRewrite(job, item);
     const contradicted = rewrite.questions.findIndex((question, index) => byIndex[index] !== undefined && !sameAnswerTo(question, byIndex[index]!, answers[index]!));
     if (contradicted >= 0) return sendError(response, 409, "ALREADY_ANSWERED", `Question ${contradicted + 1} of the rewrite on ${ref} has an answer already: ${byIndex[contradicted]}. Decide with that answer, or reload the item.`);
-    const decision: RewriteDecision = { item, rewrite, answers, given: byIndex, action, keeps, newText, labelChange, parkReason: parkedReason, set: parkSet(job!) };
+    const from = action === "accept" ? (was: string) => !descriptionChanged(rewrite, { body: was }) : shownAs(body.was);
+    // The text itself may be there already: an earlier press wrote it.
+    const madeFrom = newText !== undefined && from ? (was: string) => from(was) || sameText(was, newText) || sameText(was, inertText(newText)) : undefined;
+    const decision: RewriteDecision = { item, rewrite, answers, given: byIndex, action, keeps, newText, ...(madeFrom ? { madeFrom } : {}), labelChange, parkReason: parkedReason, set: parkSet(job!) };
     const sink = posted ? postedRewrite(decision, posted) : itemRewrite(decision);
     // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
     const onHost = sink.on === "host";
@@ -1967,7 +1985,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * description not written. A failed write leaves the rewrite waiting; pressing again skips what the host has.
    */
   function postedRewrite(decision: RewriteDecision, posted: RewritePosted): RewriteSink {
-    const { item, rewrite, answers, action, keeps, newText, labelChange } = decision;
+    const { item, rewrite, answers, action, keeps, newText, madeFrom, labelChange } = decision;
     const subject = item.ref;
     return {
       on: "host",
@@ -1985,9 +2003,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         try {
           // The issue reads so already (an earlier press wrote it): nothing to check or send.
           if (newText !== undefined && newText !== (item.body ?? "").trim() && inertText(newText) !== (item.body ?? "").trim()) {
-            // Only Accept: an Edit is a person's own text, written with the new description in view.
+            // Accept is checked against the rewrite's comment, an Edit against the description its page showed.
             if (action === "accept") await host.checkRewrite?.(subject, posted.id);
-            if (!options.description || !(await options.description.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
+            if (!options.description || !(await options.description.replace(subject, newText, action === "edit" ? madeFrom : undefined))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
             written = true;
           }
           // The label changes, after the description and before the decision: one call per label that still makes sense, then a re-read.
@@ -2027,18 +2045,25 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * A decision on a triage rewrite where the board writes the Item itself (#444): the meta branch, or an issue host whose rewrite was not
-   * posted as comments, or neither. On the meta branch the answer line for the rewrite's line goes to the log first: a log that does not
-   * take it leaves the rewrite waiting, so no question stays open there for a job that goes on (#230). Then the description and the labels
-   * in one edit, with its `edited` line; a host that refuses it leaves the rewrite waiting too. On an issue host the description and labels
+   * posted as comments, or neither. On the meta branch the answer line for the rewrite's line, the description, the labels and
+   * their `edited` line are one write: when it is refused, nothing is written and the rewrite still waits (#230). The description read
+   * for the check is the one written over; one that another machine changes before the push puts the Item in conflict (#695). On an issue host the description and labels
    * are written after; a refusal there does not stop the decision: the text is kept as the answer, with the failure in it. Elsewhere the
    * text is kept as the answer and given to the agents in place of the host's.
    */
   function itemRewrite(decision: RewriteDecision): RewriteSink {
-    const { item, rewrite, answers, action, keeps, newText, labelChange } = decision;
+    const { item, rewrite, answers, action, keeps, newText, madeFrom, labelChange } = decision;
     const subject = item.ref;
     const write = metaOf(subject)?.write;
     const writable = !!write?.editWork;
     const logs = !!write?.appendLog;
+    /** The refusal for a description that changed; the board shows the Item as the host has it now. */
+    const stale = async (): Promise<{ refused: { status: number; code: string; message: string } }> => {
+      if (action === "edit") return { refused: { status: 409, code: "BODY_CHANGED", message: await newerText(subject.id) } };
+      if (options.syncNow) await options.syncNow();
+      else options.onRefresh?.();
+      return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+    };
     return {
       on: logs ? "log" : "store",
       async write() {
@@ -2048,16 +2073,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         let labelsPlanned: { added: string[]; removed: string[] } | undefined;
         if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
           // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
-          // before this board's store read it (#285).
+          // before this board's store read it (#285), or since this machine's last fetch (#695).
+          if (madeFrom && logs) {
+            await readShared();
+            const there = decidedThere(snapshotHere(), refKey(subject));
+            if (there) return { refused: { status: 409, code: "ALREADY_ANSWERED", message: there } };
+          }
           const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
           const body = (current.body ?? "").trim();
-          // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-          if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) {
-            // The board shows the Item as the host has it now.
-            if (options.syncNow) await options.syncNow();
-            else options.onRefresh?.();
-            return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
-          }
+          // Accept never writes over a description changed since the rewrite was made from it, nor an Edit over one its page did not show.
+          if (madeFrom && !madeFrom(body)) return stale();
           if (newText !== undefined && newText !== body) patch.body = newText;
           if (!isEmptyChange(labelChange)) {
             const next = applyChange(current.labels, labelChange!);
@@ -2072,46 +2097,42 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const describable = newText !== undefined && !writable && describe !== undefined && subject.host === describe.host;
         const unchanged = describable && newText === (item.body ?? "").trim();
         // Where the board writes the description itself (an issue host, the rewrite not posted as comments), Accept never writes over one
-        // that changed since the rewrite, as on the meta branch. An Edit is a person's own text.
-        if (describable && action === "accept" && descriptionChanged(rewrite, item)) {
-          options.onRefresh?.();
-          return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
-        }
+        // that changed since the rewrite, nor an Edit over one its page did not show, as on the meta branch.
+        if (describable && madeFrom && !madeFrom(item.body ?? "")) return stale();
         // On the meta branch the store records the answers the log's line names (`answers`), so every machine reads back the same ones.
         const logged = logs && keeps ? rewriteDecisionWords(decision, writable || unchanged, undefined, labelsPlanned, "") : undefined;
+        const lines: LogLineInput[] = [];
         if (logs) {
           const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === decision.parkReason).pop();
           const said = !keeps ? `Answered the triage's questions: ${answers.join(" | ")}` : `${action === "reject" ? "Rejected" : action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite${answers.length > 0 ? `, keeping the recommendations: ${answers.join(" | ")}` : ""}.`;
-          try {
-            await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: rewriteAnswers(decision, logged), ...(asked ? naming(asked) : { toSet: decision.set }) } });
-          } catch (error) {
-            return { refused: { status: 502, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id}'s log (${error instanceof Error ? error.message : String(error)}). Try again.` } };
-          }
+          lines.push({ kind: "answer", by: by(), fields: { answer: said, answers: rewriteAnswers(decision, logged), ...(asked ? naming(asked) : { toSet: decision.set }) } });
         }
-        // The description is written next: when the host refuses, nothing is recorded and the rewrite still waits.
-        let written = false;
+        const edits = Object.keys(patch).length > 0;
+        if (edits && logs) {
+          const changed = [...(patch.body !== undefined ? ["description"] : []), ...(patch.labels !== undefined ? ["labels"] : [])];
+          lines.push({ kind: "edited", by: by(), fields: { changed, via: `triage, round ${rewrite.round}`, ...(patch.body !== undefined ? { was: rewrite.original } : {}), ...(labelsPlanned ? { labels: changeText({ add: labelsPlanned.added, remove: labelsPlanned.removed }) } : {}) } });
+        }
+        try {
+          if (edits) await write!.editWork!(subject, patch, { lines, ...(madeFrom ? { madeFrom } : {}) });
+          else if (logs) await write!.appendLog!(subject, lines[0]!);
+        } catch (error) {
+          if (error instanceof BodyChanged) return stale();
+          const reason = error instanceof Error ? error.message : String(error);
+          return { refused: { status: logs ? 502 : 400, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id} (${reason}). Try again.` } };
+        }
+        const written = edits;
         // The description itself was written here (not only labels): the job then waits until the store reads it back.
-        let bodyWritten = false;
-        let labelsDone: { added: string[]; removed: string[] } | undefined;
-        if (Object.keys(patch).length > 0) {
-          try {
-            const done = await write!.editWork!(subject, patch);
-            labelsDone = labelsPlanned;
-            const changed = [...(patch.body !== undefined ? ["description"] : []), ...(patch.labels !== undefined ? ["labels"] : [])];
-            if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, via: `triage, round ${rewrite.round}`, ...(patch.body !== undefined ? { was: rewrite.original } : {}), ...(labelsDone ? { labels: changeText({ add: labelsDone.added, remove: labelsDone.removed }) } : {}) } });
-            written = true;
-            bodyWritten = patch.body !== undefined;
-          } catch (error) {
-            return { refused: { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) } };
-          }
-        }
+        const bodyWritten = patch.body !== undefined;
+        let labelsDone = edits ? labelsPlanned : undefined;
         // A refusal does not stop the answer: the text is kept as the answer.
         let replaced = false;
+        let fits = true;
         let replaceProblem: string | undefined;
         if (describable && !unchanged) {
           try {
-            replaced = await describe!.replace(subject, newText!);
+            replaced = await describe!.replace(subject, newText!, (body) => (fits = madeFrom?.(body) ?? true));
           } catch (error) {
+            if (!fits) return stale();
             replaceProblem = error instanceof Error ? error.message : String(error);
           }
         }
@@ -2135,6 +2156,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     };
   }
 
+  /** What a person on another machine answered to the park of `ref`, in words, when this machine has read it and not gone on from it yet. */
+  const decidedThere = (snapshot: Snapshot, ref: string): string | undefined =>
+    (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.ask?.is === "answered-elsewhere")?.reason;
+
   /**
    * A person decides a rewrite of an Item's description that another Item's triage proposed with no question (#171):
    * `{ ref, at, action, text? }`, `at` naming the proposal the page showed. It never touches the Item's job. Accept writes the rewrite
@@ -2150,14 +2175,21 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "at": "when the proposed rewrite was made", "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
+    // What the other machines shared since this one's last fetch, as for the rewrite of the Item's own triage (#695).
+    if ((action === "accept" || (action === "edit" && body.was !== undefined)) && items && ref.startsWith(`${items.host}:`)) await readShared();
     const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
     const proposal = readProposedRewrites(store)[ref];
     if (!proposal || proposal.at !== shown) return sendError(response, 409, "NO_REWRITE", `No such proposed rewrite waits on ${ref} (any more): reload the item.`);
     const current = (item.body ?? "").trim();
-    if (action === "accept" && current !== proposal.original) return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} was edited since the rewrite was written: edit or reject it with the new text in view.`);
     const newText = action === "accept" ? proposal.text : action === "edit" ? (text as string).trim() : undefined;
+    // Accept is for the text the rewrite was made from, Edit for the one the page showed: compared here and again where it is written over (#695).
+    const fits = action === "accept" ? shownAs(proposal.original) : shownAs(body.was);
+    let newer = false;
+    const madeFrom = fits && ((was: string): boolean => !(newer = !fits(was)));
+    const stale = async (): Promise<string> => (action === "accept" ? `The description of ${subject.id} was edited since the rewrite was written: edit or reject it with the new text in view.` : newerText(subject.id));
+    if (newText !== undefined && (action === "accept" || newText !== current) && madeFrom && !madeFrom(current)) return sendError(response, 409, "BODY_CHANGED", await stale());
     const via = `rewrite by ${proposal.askedBy}`;
     const aiLabel = newText !== undefined ? options.aiLabel?.() : undefined;
     const addLabel = aiLabel && !(item.labels ?? []).some((name) => name.toLowerCase() === aiLabel.toLowerCase()) ? aiLabel : undefined;
@@ -2170,15 +2202,19 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       try {
         if (writable) {
           const patch: WorkPatch = { body: newText, ...(addLabel ? { labels: [...item.labels, addLabel] } : {}) };
-          const done = await write!.editWork!(subject, patch);
-          if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["description", ...(addLabel ? ["labels"] : [])], via, was: current } });
+          const line: LogLineInput = { kind: "edited", by: by(), fields: { changed: ["description", ...(addLabel ? ["labels"] : [])], via, was: current } };
+          await write!.editWork!(subject, patch, { ...(write!.appendLog ? { lines: [line] } : {}), ...(madeFrom ? { madeFrom } : {}) });
           written = true;
         } else if (describable) {
-          if (!(await options.description!.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
+          if (!(await options.description!.replace(subject, newText, madeFrom))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
           written = true;
           if (addLabel && options.labels && subject.host === options.labels.host) await options.labels.change(subject, { add: [addLabel], remove: [] }).catch(() => null);
         } else kept = true;
       } catch (error) {
+        if (newer) {
+          if (action === "accept") await options.syncNow?.();
+          return sendError(response, 409, "BODY_CHANGED", await stale());
+        }
         return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
       }
     }
@@ -3556,7 +3592,22 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     response.end(text);
   }
 
-  /** `{ ref, title?, body?, state?, verification?, labels?, blockedBy? }`: changes what is given, and logs what changed. */
+  /**
+   * For a person's text: whether a description is the one their page showed when they began (`was`), so theirs is not written over one
+   * they never saw. Absent when the request does not say (the item commands): then nothing is compared.
+   */
+  const shownAs = (was: unknown): ((body: string) => boolean) | undefined => (typeof was === "string" ? (body) => body.trim() === was.trim() : undefined);
+  /** The refusal of a person's text for a description their page did not show; the board shows the Item as the host has it now. */
+  async function newerText(id: string): Promise<string> {
+    if (options.syncNow) await options.syncNow();
+    else options.onRefresh?.();
+    return `The description of ${id} changed since you opened it, so your text is not written over it. Your text is still here: look at the newer description, then save again.`;
+  }
+
+  /**
+   * `{ ref, title?, body?, was?, state?, verification?, labels?, blockedBy? }`: changes what is given, and logs what changed. `was`: the
+   * description the page showed; 409 BODY_CHANGED when the one to replace is another.
+   */
   async function editItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const hostEdit = options.hostEdit;
     if (!items?.write.editWork && !hostEdit && !options.drafts?.write.editWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
@@ -3571,6 +3622,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const stale = changedSince(current, body.seen);
     if (stale) return sendError(response, 409, "CHANGED", stale);
 
+    const shown = body.body === undefined ? undefined : shownAs(body.was);
+    // Whether the refusal of the write is ours (Jira refuses a description it cannot write back with the same error).
+    let newer = false;
+    const madeFrom = shown && ((was: string): boolean => !(newer = !shown(was)));
     const patch: WorkPatch = {};
     const blockers: LinkChange[] = [];
     const changed: string[] = [];
@@ -3706,6 +3761,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (changed.length === 0 && blockers.length === 0) return sendJson(response, 200, { ref: refKey(current.ref), unchanged: true });
     // Everything is checked before anything is written.
     if (onHost && patch.labels !== undefined) return sendError(response, 400, "BAD_FIELD", `The labels of ${current.ref.id} are changed on ${current.ref.host}, not here.`);
+    if (patch.body !== undefined && madeFrom && !madeFrom(current.body ?? "")) return sendError(response, 409, "BODY_CHANGED", await newerText(current.ref.id));
     // Said when a write after the blockers fails: they stay changed.
     const after = blockers.length > 0 ? "The blockers were changed; then: " : "";
     if (blockers.length > 0) {
@@ -3725,12 +3781,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       try {
         const closing = await inTurn(async () => {
           hostWrites++;
-          await hostEdit!.edit(current.ref, patch);
+          await hostEdit!.edit(current.ref, patch, patch.body === undefined ? undefined : madeFrom);
         });
         if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
         // As on the meta branch below: a question from before the close asks nothing now.
         if (reopens) await answerByMove(store.get<WorkItem>(current.ref) ?? current, "Reopened");
       } catch (error) {
+        if (newer) return sendError(response, 409, "BODY_CHANGED", `${after}${await newerText(current.ref.id)}`);
         const reason = error instanceof Error ? error.message : String(error);
         // The store is not touched: the next poll shows what the host has.
         store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(current.ref), actor: by().who, data: { reason: `Could not change the ${changed.join(", ")} of ${current.ref.id} on ${current.ref.host}: ${reason}` } }, now().toISOString());
@@ -3742,9 +3799,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     try {
       let logged: WriteOutcome;
       const closing = await inTurn(async () => {
-        const done = await write!.editWork!(current.ref, patch);
         // A close names the state it set: the Item's log then ends its open questions (`foldLog`).
-        logged = write!.appendLog ? await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}) } }) : done;
+        const line: LogLineInput = { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}) } };
+        logged = await write!.editWork!(current.ref, patch, { ...(write!.appendLog ? { lines: [line] } : {}), ...(patch.body !== undefined && madeFrom ? { madeFrom } : {}) });
       });
       if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
       // Reopened: a question still open from before the close asks nothing now (a new triage asks again if it still applies; #230).
@@ -3755,6 +3812,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
       return written(response, logged!);
     } catch (error) {
+      if (newer) return sendError(response, 409, "BODY_CHANGED", `${after}${await newerText(current.ref.id)}`);
       return sendError(response, 400, "WRITE_REFUSED", `${after}${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -3777,7 +3835,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!current || !write?.resolveConflict) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     try {
       const done = await write.resolveConflict(current.ref, body.text, supersedes);
-      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["the text, settling a conflict"] } }) : done;
+      // The chosen version may open an Item that the log says is closed, or the other way round: the line says so, as each change of the
+      // state does. Else a question asked from now on counts as asked of a closed Item, and nobody sees it (#677). Not when the choice met
+      // another machine's: the Item keeps that one's state until a person settles the new conflict.
+      const settled = "the text, settling a conflict";
+      const chosen = parseItem(body.text, current.ref.id);
+      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [settled] }, fieldsFrom: (log) => {
+        const was = log.findLast((line) => line.kind === "edited" && typeof line.fields.state === "string")?.fields.state ?? "todo";
+        const is = chosen.ok ? chosen.fields.state : was;
+        return !done.conflict && is !== was && [is, was].some((state) => state === "done" || state === "abandoned") ? { changed: [settled, "state"], state: is } : {};
+      } }) : done;
       return written(response, { ...logged, conflict: done.conflict });
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
@@ -4077,7 +4144,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         : []),
       ...(source && !unread ? [stay > 0 ? `The other ${plural(stay, "open issue")} ${stay === 1 ? "stays" : "stay"} on ${where}, off the board.` : moving.length > 0 ? "No open issue stays behind." : "There are no open issues to move."] : []),
       `Other machines then need their own name, email and id prefix ("Set up this machine for the meta branch") before their agents start.`,
-      `Agents here stay paused: restart Scope Soup, then press Start.`,
+      `Agents here stay paused: restart Scope Soup, then press Resume all.`,
     );
     const listed = source ? { items: open.map(({ id, title }) => ({ id, title })) } : {};
     if (body.confirm !== true) return sendJson(response, 200, { problems, lines, ...listed });
@@ -4085,7 +4152,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     let moved: MoveBackReport | undefined;
     const actor = person ?? "board";
     // No new session starts on this machine from here. The old host is read until Scope Soup starts again, so after a move back that
-    // succeeded the switches stay paused (a person presses Start after the restart); they are put back only when it stops.
+    // succeeded the switches stay paused (a person presses Resume all after the restart); they are put back only when it stops.
     const paused = pauseRemembering(store, now().toISOString(), "connect", actor);
     const resume = () => startAgain(store, paused, now().toISOString(), "connect", actor);
     if (moving.length > 0 && source && from && meta && options.metaBranch) {
@@ -4544,7 +4611,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const { hold, moves, remote } = await menuParts(snapshot, page);
         const drop: DropView = {
           lane: page.lane,
-          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          item: { state: page.item.state, ...(page.item.backlog ? { backlog: true as const } : {}), label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
           bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
           sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
           canEdit: (ours && items.write.editWork !== undefined) || onHost,

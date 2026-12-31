@@ -330,6 +330,18 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     }
   }));
 
+  test("while it restarts, Upgrade and Go back are off because a switch is under way: nobody is asked to restart it (#694)", withWork(async (work) => {
+    const r = rig(work);
+    const upgrader = createUpgrader(r.deps);
+    await upgrader.check();
+    upgrader.getLatest();
+    await upgrader.settled();
+    const view = upgrader.view();
+    assert.equal(view.task?.state, "restarting");
+    assert.deepEqual(view.getLatest, { can: false, why: "A switch is under way." });
+    assert.equal(view.back?.why, "A switch is under way.");
+  }));
+
   test("without the launcher the pointer is switched and the person restarts", withWork(async (work) => {
     const r = rig(work, { launcher: false });
     const upgrader = createUpgrader(r.deps);
@@ -363,12 +375,76 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     r.busy.why = "1 queue batch still running";
     upgrader.getLatest();
     for (let at = 0; at < 50 && upgrader.view().task?.state !== "waiting"; at++) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(upgrader.cancel().task?.state, "failed");
+    // Agents may be resumed during the wait: the text claims no pause that may be over (#694).
+    assert.equal(upgrader.view().task?.text, "Waiting until nothing runs: 1 queue batch still running. Agents and merging were paused for this; if they are resumed, their new sessions and batches are waited for too.");
+    const { task } = upgrader.cancel();
+    assert.equal(task?.state, "failed");
+    // True before and after Resume all: the text stays until the next upgrade (#694).
+    assert.equal(task?.text, "Cancelled. Cancel does not start agents and merging again: while they are paused, Resume all at the top of the page does.");
     r.busy.why = null;
     tickTimers(r);
     await upgrader.settled();
     assert.equal(readPointer(r.home), "scopesoup-0.1.0");
     assert.equal(r.restarts.length, 0);
+  }));
+
+  test("Cancel during the download says that nothing was paused (#656)", withWork(async (work) => {
+    const r = rig(work);
+    const upgrader = createUpgrader(r.deps);
+    await upgrader.check();
+    assert.equal(upgrader.getLatest().task?.state, "downloading");
+    assert.equal(upgrader.cancel().task?.text, "Cancelled. Nothing was paused.");
+    await upgrader.settled();
+    assert.equal(r.pauses.length, 0);
+    assert.equal(readPointer(r.home), "scopesoup-0.1.0");
+  }));
+
+  for (const first of ["ends", "fails"]) test(`Upgrade again after Cancel, while the first download still runs, is one switch: the first ${first} (#662)`, withWork(async (work) => {
+    const r = rig(work);
+    r.was.triage = true;
+    const answers: ((fails: boolean) => void)[] = [];
+    const { fetch } = r.deps.releases!;
+    const held: typeof fetch = async (url, init) => {
+      const answer = await fetch(url, init);
+      if (String(url).endsWith("/assets/7")) await new Promise<void>((resolve, reject) => answers.push((fails) => (fails ? reject(new Error("the connection broke")) : resolve())));
+      return answer;
+    };
+    // The second pause finds everything paused already, as the real one does.
+    const pause = (): Resume => {
+      const was = r.deps.pause();
+      r.was.triage = false;
+      return was;
+    };
+    const upgrader = createUpgrader({ ...r.deps, pause, releases: { ...r.deps.releases!, fetch: held } });
+    const asked = async (count: number): Promise<void> => {
+      for (let at = 0; at < 100 && answers.length < count; at++) await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.equal(answers.length, count);
+    };
+    await upgrader.check();
+    upgrader.getLatest();
+    await asked(1);
+    upgrader.cancel();
+    upgrader.getLatest();
+    await asked(2);
+    answers[0]!(first === "fails");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual([r.pauses.length, upgrader.view().task?.state], [0, "downloading"], "the cancelled download does nothing more");
+    answers[1]!(false);
+    await upgrader.settled();
+    assert.deepEqual([r.pauses.length, r.restarts.length, readPointer(r.home)], [1, 1, "scopesoup-0.2.0"]);
+    createUpgrader({ ...r.deps, root: join(r.home, "scopesoup-0.2.0"), version: "0.2.0" }).restore();
+    assert.deepEqual(r.resumed.map((what) => what.triage), [true]);
+  }));
+
+  test("a check while a newer version is known finds a still newer one (#656)", withWork(async (work) => {
+    const r = rig(work);
+    let newest = "0.2.0";
+    const releases = { ...r.deps.releases!, fetch: fakeFetch({ [LATEST]: () => Response.json(apiRelease(newest, `${API}/assets/7`, 1, "00".repeat(32))) }) };
+    const upgrader = createUpgrader({ ...r.deps, releases });
+    assert.equal((await upgrader.check()).latest?.version, "0.2.0");
+    newest = "0.3.0";
+    const view = await upgrader.check();
+    assert.deepEqual([view.latest?.version, view.available, view.getLatest.can], ["0.3.0", true, true]);
   }));
 
   test("a checkout has no Get latest, and the check runs once a day", withWork(async (work) => {

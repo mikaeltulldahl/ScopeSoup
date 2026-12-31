@@ -121,7 +121,8 @@ import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
 import type { Store } from "./store/store.ts";
 import { createSync, keepCurrentHosts, type HostScope } from "./sync/index.ts";
-import { createSyncNow } from "./sync/syncNow.ts";
+import { answered, createSyncNow } from "./sync/syncNow.ts";
+import { FETCH_WITHIN_MS } from "./ports/host.ts";
 import { homeOf, markInUse, revertFailedStart, unmarkInUse } from "./upgrade/home.ts";
 import { DEFAULT_REPO } from "./upgrade/releases.ts";
 import { createUpgrader } from "./upgrade/upgrader.ts";
@@ -214,7 +215,21 @@ async function main(): Promise<void> {
   };
   /** Set below; the fetch carries out the picks requested of this machine once it is there. */
   let server: ScopeSoupServer | undefined;
-  await fetchShared();
+  // A remote that hangs holds no start up (the board would not be there to say so): settings this clone read before are used after a
+  // few seconds, as when the remote cannot be reached, and the fetch goes on. A clone without them has nothing to start on: it waits.
+  const firstRound = fetchShared();
+  await answered(firstRound, FETCH_WITHIN_MS, async () => {
+    const repository = sharedWith();
+    if (!repository?.machine) return firstRound;
+    const report = lateShare(repository.remote, FETCH_WITHIN_MS, shareState, iso());
+    if (!shared.read(repository.repoPath).ok) {
+      console.log(`${report?.problem ?? repository.remote}. This clone has no shared settings yet, so Scope Soup waits for them.`);
+      return firstRound;
+    }
+    if (report) shareState = recordShare(store, report, iso(), repository.machine);
+    console.log(`${report?.problem ?? repository.remote}: starting with the shared settings as this clone has them.`);
+    firstRound.catch((error: unknown) => console.log(`Fetching the shared settings: ${error instanceof Error ? error.message : String(error)}`));
+  });
   const sharedTimer = setInterval(() => void fetchShared(), 60_000);
   sharedTimer.unref();
   const config = existsSync(configFile) ? createConfigLoader(configFile, undefined, { shared, sharedTtlMs: 2000 }) : null;
@@ -308,9 +323,9 @@ async function main(): Promise<void> {
   // Set below: the orchestrator's writable host, which a restructuring accepted on the board may make new Items on.
   let restructureHost: Host | undefined;
   // Set below: where an accepted triage rewrite replaces the issue's description (GitHub with writes on and the right remote).
-  let description: { host: string; replace(item: Ref, text: string): Promise<boolean> } | undefined;
+  let description: { host: string; replace(item: Ref, text: string, madeFrom?: (body: string) => boolean): Promise<boolean> } | undefined;
   // Set below: where the board's edits of a GitHub Item are written through (GitHub with writes on and the right remote).
-  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[]; scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean> } | undefined;
+  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch, madeFrom?: (body: string) => boolean): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[]; scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean> } | undefined;
   // Set below: where the answers are answer comments (GitHub with writes on and the right remote).
   let questions: { host: string; answer(item: Ref, to: string | null, answer: AnswerWrite): Promise<{ open: number } | null>; answerMany?(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number } | null>; checkRewrite?(item: Ref, rewrite: string): Promise<void> } | undefined;
   // Set below: where a triage rewrite's label changes are written at Accept (GitHub with writes on and the right remote).

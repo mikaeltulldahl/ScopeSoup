@@ -10,6 +10,10 @@ import { after, describe, test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import type { Ref } from "../model/types.ts";
+import { buildBoard } from "../core/board.ts";
+import { loadSnapshot } from "../server/snapshot.ts";
+import { applyControl, pauseAtStartup } from "../store/control.ts";
+import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { substDrive } from "./fixtures/drive.ts";
 import { git, isolateGitConfig } from "./fixtures/git-env.ts";
@@ -22,6 +26,7 @@ import type { Resources } from "./resources.ts";
 
 const restoreGitConfig = isolateGitConfig();
 const dir = mkdtempSync(join(tmpdir(), "scopesoup-queue-"));
+const T = "2030-01-01T00:00:00Z";
 const stores: { close(): void }[] = [];
 after(() => {
   stores.forEach((store) => store.close());
@@ -57,6 +62,7 @@ function rerunCommand(log: string): string[] {
 
 interface World {
   remote: string;
+  store: Store;
   /** The clone the items' branches are made in. */
   work: string;
   driver: QueueDriver;
@@ -120,7 +126,7 @@ function world(over: { remoteUrl?: string; rerunFiles?: boolean; settings?: Reco
   });
   const noteData: { kind: string; data?: Record<string, unknown> }[] = [];
   const sink: QueueSink = { note: (kind, reason, data) => { notes.push(`${kind}: ${reason}`); noteData.push({ kind, data }); }, deliver: async (notice) => void notices.push(notice) };
-  return { remote, work, driver, notes, noteData, notices, sink, config, rerunLog: join(dir, `${name}-rerun.txt`), resources, checkEnvs };
+  return { remote, store, work, driver, notes, noteData, notices, sink, config, rerunLog: join(dir, `${name}-rerun.txt`), resources, checkEnvs };
 }
 
 const item = (id: string): Ref => ({ host: "test", kind: "work", id });
@@ -264,6 +270,9 @@ test("a failed setup in the queue's clone pauses the queue as the setup's failur
   // The pause reason names the outcome only; the output stays in the local note (the Queue page on this machine).
   assert.match(w.driver.pausedWhy() ?? "", /^The check could not be run: Setup failed in the queue's clone on [0-9a-f]{7} \(exit 3\); the output is on Scope Soup's board on laptop-a\. This is the project's setup, not a red check\.$/);
   assert.equal((w.driver.pausedWhy() ?? "").includes("installing"), false);
+  const board = buildBoard(loadSnapshot(w.store, T), new Date(T)).queue.batches[0]!;
+  assert.match(board.words, /^the merge queue paused itself \(Resume on the Merge queue page\): The check could not be run/);
+  assert.equal(board.progress.state, "finished");
   assert.ok(w.notes.some((note) => note.startsWith("orchestrator.queue_problem") && /it has not run in this folder yet\) The setup exited with code 3\. The end of its output:\ninstalling/.test(note)));
 });
 
@@ -307,18 +316,43 @@ test("Pause merge queue during a running check lets that batch merge, and then n
 
 test("Stop during a running check cuts it off: nothing is pushed, and the batch goes on after Start merge queue", async () => {
   const switches: Switches = { paused: false, stopped: false };
-  switches.onCheck = () => void (switches.stopped = switches.paused = true);
-  const w = world({ switches });
+  let running: string | undefined = "not looked";
+  switches.onCheck = () => {
+    running = loadSnapshot(w.store, T).cutCheck;
+    switches.stopped = switches.paused = true;
+  };
+  // A check that would run for a minute: the stop reaches it while it runs.
+  const slow = join(dir, "slow-check");
+  const w = world({ switches, check: [process.execPath, "-e", `setTimeout(() => {}, require("node:fs").existsSync(${JSON.stringify(slow)}) ? 0 : 60_000)`] });
   const before = git(w.remote, "rev-parse", "main");
   await ready(w, "1", "f1.txt");
   await w.driver.drain(w.sink);
   // The check is stopped (or, when it beat the stop, its result is not pushed).
   assert.deepEqual(merged(w), []);
   assert.equal(git(w.remote, "rev-parse", "main"), before, "nothing was pushed");
+  assert.deepEqual([running, loadSnapshot(w.store, T).cutCheck], [undefined, "1"], "the board says the check was cut off, once it was");
   switches.onCheck = undefined;
+  writeFileSync(slow, "");
   switches.stopped = switches.paused = false;
   await w.driver.drain(w.sink);
   assert.deepEqual(merged(w), ["1"]);
+  assert.equal(loadSnapshot(w.store, T).cutCheck, undefined);
+});
+
+test("a check that ran as the process ended is cut off after the start-up, and one that a Pause lets finish is not", async () => {
+  const switches: Switches = { paused: false, stopped: false };
+  const cuts: (string | undefined)[] = [];
+  const w = world({ switches });
+  switches.onCheck = () => {
+    applyControl(w.store, "mergeQueue.pause", T, "test");
+    cuts.push(loadSnapshot(w.store, T).cutCheck);
+    // The process ends here, and the next one starts: the store is all that is left.
+    pauseAtStartup(w.store, T);
+    cuts.push(loadSnapshot(w.store, T).cutCheck);
+  };
+  await ready(w, "1", "f1.txt");
+  await w.driver.drain(w.sink);
+  assert.deepEqual(cuts, [undefined, "1"]);
 });
 
 test("a change that leaves while the queue is stopped before its push is not pushed after Start merge queue (#301)", async () => {

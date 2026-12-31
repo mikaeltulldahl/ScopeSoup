@@ -2,22 +2,31 @@
 
 import { useEffect, useState } from "preact/hooks";
 import type { ItemFields } from "./api.ts";
+import { DescriptionChanged } from "./api.ts";
+import { editedFields, shownText } from "./editFields.ts";
+
+/** What a save gives besides the fields: only what the person changed, with the description they saw. */
+type Edited = Partial<ItemFields> & { was?: string };
 
 /** `also`: a second way to submit, beside the first (a new Item: "Create in To do" beside "Create", which files it in Backlog). */
-export function ItemForm({ start, submitWords, onSubmit, onCancel, onDirty, also }: { start: ItemFields; submitWords: string; onSubmit: (fields: ItemFields) => Promise<void>; onCancel: () => void; onDirty?: (dirty: boolean) => void; also?: { words: string; title?: string; onSubmit: (fields: ItemFields) => Promise<void> } }) {
-  const [fields, setFields] = useState(start);
+export function ItemForm({ start, submitWords, onSubmit, onCancel, onDirty, also }: { start: ItemFields; submitWords: string; onSubmit: (fields: ItemFields, edited: Edited) => Promise<void>; onCancel: () => void; onDirty?: (dirty: boolean) => void; also?: { words: string; title?: string; onSubmit: (fields: ItemFields) => Promise<void> } }) {
+  // `start` follows the Item while the form is open; the form keeps what it was opened with.
+  const [opened] = useState(start);
+  const [fields, setFields] = useState(opened);
+  const [refused, setRefused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Whether anything differs from the start: a dialog around the form keeps the draft on a click outside.
-  useEffect(() => onDirty?.((Object.keys(start) as (keyof ItemFields)[]).some((key) => fields[key] !== start[key])), [fields]);
+  useEffect(() => onDirty?.((Object.keys(opened) as (keyof ItemFields)[]).some((key) => fields[key] !== opened[key])), [fields]);
   const set = (key: keyof ItemFields) => (event: Event) => setFields({ ...fields, [key]: (event.target as HTMLInputElement).value });
-  const run = (send: (fields: ItemFields) => Promise<void>) => (event: Event) => {
+  const run = (send: (fields: ItemFields, edited: Edited) => Promise<void>) => (event: Event) => {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    send(fields).then(
+    send(fields, editedFields(opened, fields, shownText(opened.body, start.body, refused))).then(
       () => setBusy(false),
       (problem: unknown) => {
+        if (problem instanceof DescriptionChanged) setRefused(true);
         setError(problem instanceof Error ? problem.message : String(problem));
         setBusy(false);
       },
@@ -34,6 +43,12 @@ export function ItemForm({ start, submitWords, onSubmit, onCancel, onDirty, also
         Description (markdown)
         <textarea rows={8} value={fields.body} onInput={set("body")} disabled={busy} />
       </label>
+      {refused && start.body !== opened.body && (
+        <div class="version">
+          <p class="muted num">Now (changed since you opened this form)</p>
+          <pre class="version-text">{start.body.trim() || "(no description)"}</pre>
+        </div>
+      )}
       <label>
         Verification: how we know it is done
         <textarea rows={2} value={fields.verification} onInput={set("verification")} disabled={busy} />

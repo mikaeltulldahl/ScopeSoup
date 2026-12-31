@@ -215,6 +215,8 @@ export interface PacingState {
   why: string;
   /** Set when the pace, not the ceiling, is what stops more sessions: the board's cards say so. */
   held?: PaceHold;
+  /** The roles a usage budget stops from starting, each with when it goes on: the board's cards say so. Absent when none is. */
+  budgetHeld?: Partial<Record<SessionRole, { resumeAt?: string }>>;
   /** Things waiting for a person, and the caps on new triage and new work. */
   waiting: number;
   caps: WaitingCaps;

@@ -9,10 +9,11 @@ import { after, describe, test } from "node:test";
 import { reachingGit } from "./process.ts";
 import { fetchMain } from "./worktree.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/adapter.ts";
+import { gitIn } from "../hosts/metaBranch/git.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { TestClone } from "../hosts/metaBranch/testRepo.ts";
 import { createReach, noAnswer, patience, remoteAsked } from "../hosts/reach.ts";
-import { silentRemote } from "../hosts/silentRemote.ts";
+import { counted, silentRemote } from "../hosts/silentRemote.ts";
 
 const cleanups: (() => void)[] = [];
 after(() => cleanups.reverse().forEach((cleanup) => cleanup()));
@@ -96,19 +97,41 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     const [clone, other] = [cloned(), cloned()];
     const silent = await silentRemote();
     cleanups.push(silent.close);
-    const git = reachingGit(createReach({ now: () => 0, answerMs: 1000, pauseMs: 1000 }), () => 1500);
+    const { reach, commands, questions } = counted(createReach({ now: () => 0, answerMs: 1000, pauseMs: 1000 }));
+    // Short only while the remote hangs: a git that must succeed has the time a loaded machine takes.
+    let limit = 1500;
+    const git = reachingGit(reach, () => limit);
     clone.git(["remote", "set-url", "origin", silent.url]);
-    await assert.rejects(fetchMain(git, clone.dir, "main", "origin"), /did not finish within/);
+    await assert.rejects(fetchMain(git, clone.dir, "main", "origin"), /git fetch did not finish within/);
     // A fetch and a push of the same tick fail at once.
     await assert.rejects(fetchMain(git, clone.dir, "main", "origin"), /origin did not answer/);
     assert.equal((await git(["push", "origin", "HEAD:refs/heads/x"], clone.dir)).code, 1);
-    await wait(1500);
-    assert.equal(silent.asked(), 2, "the fetch and one question beside the others");
+    assert.deepEqual([commands(), await Promise.all(questions)], [1, [false]], "the fetch and one question beside the others");
+    limit = 60_000;
     // What asks no remote goes on, and so does another repository, whose `origin` is another one.
     assert.equal((await git(["rev-parse", "--git-dir"], clone.dir)).code, 0);
     assert.equal(await fetchMain(git, other.dir, "main", "origin"), tip);
     clone.git(["remote", "set-url", "origin", dir]);
     assert.equal(await fetchMain(git, clone.dir, "main", "origin"), tip);
+  });
+
+  // The remote does not answer, and this machine is overloaded: the script that stands in for git makes `git config --get-regexp` take
+  // longer than the fetch's limit, or kills the `git ls-remote` that asks whether the remote answers. Either way the remote is paused.
+  for (const [what, line] of [
+    ["reading the settings takes longer than the limit", 'case "$*" in *--get-regexp*) sleep 2;; esac'],
+    ["the question to the remote is ended without a word", 'case "$*" in "ls-remote origin HEAD") kill -9 $$;; esac'],
+  ] as const) test(`${what}: the next command still fails at once`, { skip: process.platform === "win32" }, async () => {
+    const clone = project().clone();
+    const silent = await silentRemote();
+    cleanups.push(silent.close);
+    clone.git(["remote", "set-url", "origin", silent.url]);
+    const executable = join(clone.dir, "loaded-git");
+    writeFileSync(executable, `#!/bin/sh\n${line}\nexec git "$@"\n`, { mode: 0o755 });
+    const { reach, questions } = counted(createReach({ now: () => 0, answerMs: 900 }));
+    const git = gitIn(clone.dir, { executable, timeoutMs: 1000, reach });
+    await assert.rejects(git(["fetch", "origin", "main"]), /git fetch did not finish within/);
+    assert.deepEqual(await Promise.all(questions), [false]);
+    await assert.rejects(git(["fetch", "origin", "main"]), /origin did not answer/);
   });
 
   test("a command whose connection died pauses the remote only until it answers the question", async () => {
