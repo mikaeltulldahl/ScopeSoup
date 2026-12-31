@@ -503,8 +503,8 @@ export type ParkedAsk =
   | { is: "restructuring"; proposal: Restructuring }
   /**
    * Nothing any more: the answers are in, and the next tick goes on. A person on another machine's board answered it, or here: every one
-   * of several questions, a restructuring decided on this board, a rewrite decided on the host. `reason` says who and what. `deleted`: a
-   * person deleted the question on the host instead, and the Item starts again at its triage.
+   * of several questions, a restructuring decided on this board, a rewrite decided on the host. `reason` says who and what. With `deleted`
+   * there is no answer: a person deleted a question on the host. The Item starts again at its triage once the job's work is pushed.
    */
   | { is: "answered-elsewhere"; deleted?: true }
   /**

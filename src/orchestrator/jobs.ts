@@ -1316,9 +1316,9 @@ export const PUSH_BACKOFF_MS = 10 * 60_000;
 /**
  * What the board shows as a person's turn while the job's push fails: since when, and the last error. Derived, not stored. A push that
  * fails for a while (`PUSH_PATIENCE_MS`) is shown then. A parked job whose push cannot go through by trying again waits for a person to
- * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (#490). Not shown is a conflict that
- * the park's answer takes back to the implementor here, who merges it (#490): its question is the person's turn. A question that `item`
- * shows deleted gets no answer, so its conflict is shown (#634).
+ * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (#490). A conflict with the remote's branch
+ * of the Item is not shown while the job waits for an answer that sends its implementor back, who then merges that branch (#490): the
+ * question is the person's turn. It is shown once `item` says that the question was deleted, as no answer comes (#634).
  */
 export function pushNotice(job: Job, at: string, item: SettledOn | null): { since: string; error: string } | undefined {
   const failing = pushFailing(job);
@@ -1437,7 +1437,7 @@ function personReviewed(job: Job, answer: string | undefined): void {
   job.resumeWith = approves(answer) ? PERSON_APPROVED_CONFLICTS : personFindings(answer);
 }
 
-/** What of an Item says whether a park's question comments are settled. */
+/** What `questionsSettled` reads of the Item. */
 type SettledOn = Pick<WorkItem, "openQuestions" | "answers" | "updatedAt">;
 
 /**
