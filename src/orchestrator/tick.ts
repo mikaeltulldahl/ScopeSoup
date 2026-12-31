@@ -32,7 +32,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, restartLines, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, restartedMeanwhile, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers, readsBeforeQueue, remoteRead } from "./cycle.ts";
+import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, mergedItself, backToImplement, caughtUpRewrite, dropForOther, dropLate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, restartedMeanwhile, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers, readsBeforeQueue, remoteRead } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -938,16 +938,28 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   const { store, runner } = ctx.deps;
   const session = store.get<Session>({ host: "scopesoup", kind: "session", id: ownSession });
   if (session && isLive(session)) return "running";
-  // This machine's claim ran out while the session ran (its clock jumped, no tick renewed it): it claims the Item again before it
-  // takes the result, and the claim reads the host (#290). Another machine that took the Item meanwhile goes on with it, and the job
-  // here goes without acting (`goesOnElsewhere`); one that took it and asks a person about it now makes it out of date (`othersAsk`).
-  // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
-  // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
-  // hold the Item, or to ask about it, keeps it from being taken here.
-  const lapsed = !!item && !over && claimLapsed(ctx, job);
-  if (lapsed) await holdFor(ctx, job);
+  // This machine's claim ran out while the session ran (its clock jumped, no tick renewed it), so another machine may have claimed the Item.
+  // This machine claims it again first, which reads the Item from the host (#290). The result is not taken, and the job goes with its
+  // commits pushed (`dropForOther`), when another machine
+  // - holds the Item (`goesOnElsewhere`, in `holdFor`),
+  // - asks a person about it (`othersAsk`), or
+  // - wrote a session or blocked line in its log since this job took the Item on, and holds it no more (`othersWentOn`, #640). This only for a
+  //   result that may ask a person (`mayAsk`). Finished work, a merge, a review and a triage a person picked are taken, and `outOfDate`
+  //   says after that whether the job goes. It does not count when a person restarted the Item: the job is dropped for that below, where
+  //   a person is told of a merge the implementor made against its instructions (`dropRestarted`).
+  // When the claim cannot be written (the remote is down or moving), only what this store has read of the Item counts.
+  // One exception (#681): when the session was allowed to merge and did, the Item is not claimed again. Main has the work whoever holds the
+  // Item now, so the result is taken, which writes the merge and closes the Item (not when a person restarted it since, below). A session
+  // that stopped to ask is never this exception: it may only have moved its branch up to main, and main has the branch's head then too.
+  const answer = stepAt(job) === "implement" ? asImplement(readSessionResult(store, ownSession).output) : null;
+  const mayHaveMerged = job.sessionStart?.mayMerge === true && (!answer || answer.done || !!answer.mergedAs);
+  const claimAgain = !!item && !over && claimLapsed(ctx, job) && !(session && mayHaveMerged && (await mergedItself(ctx, job, session)));
   if (jobNow(store, jobs, key) !== job) return "gone";
-  const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
+  if (claimAgain) await holdFor(ctx, job);
+  if (jobNow(store, jobs, key) !== job) return "gone";
+  const read = claimAgain ? store.get<WorkItem>(job.item) ?? item! : undefined;
+  const mayAsk = (stepAt(job) === "triage" && pickedFor(job, "triage") === undefined) || (!!answer && !answer.done && !answer.mergedAs);
+  const elsewhere = read && (othersAsk(ctx, read) ?? (mayAsk && !restartedMeanwhile(ctx, job) ? othersWentOn(ctx, job, read) : undefined));
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";
@@ -1163,8 +1175,8 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     if (held === "wrapping") return "running";
     if (held === "changed" || !still()) return "not-running";
   }
-  // Asked while another machine had the Item already (this one was offline): that machine goes on with it, and the question is withdrawn (#627).
-  if (item && !over && asksLate(ctx, job) && (await goesOnElsewhere(ctx, job))) return "not-running";
+  // The job's question was shared only after another machine had claimed the Item (this one was offline): it is withdrawn.
+  if (item && !over && (await dropLate(ctx, job))) return "not-running";
   // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session. A wait
   // that holds no claim (rebuilt from the log) claims the Item first; when another machine's Scope Soup holds it, that machine goes on
   // with it, and the work here is merged into its branch and pushed, never forced, before the job goes (`goesOnElsewhere`).

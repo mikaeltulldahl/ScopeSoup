@@ -50,7 +50,11 @@ export function jobFromLog(item: WorkItem): Job | null {
   const { job, of, sessions, approved } = fromLines(item, log, log[0]!.at);
 
   // 1. Waits for the answer.
-  const open = (item.openQuestions ?? []).filter(isScopeSoup);
+  const every = (item.openQuestions ?? []).filter(isScopeSoup);
+  // A late question (`OpenQuestion.late`) is left out while another is open: the machine that asked it withdraws it (#628). When it is the
+  // only one it is waited for: the machine that claimed the Item may be gone.
+  const inTime = every.filter((question) => !question.late);
+  const open = inTime.length > 0 ? inTime : every;
   const asked = open[open.length - 1];
   if (asked) {
     // A question's own line: of one instant, the line of its set and text, as another park of that instant may have asked before it
@@ -341,7 +345,7 @@ function afterPersonReview(job: Job, approved: boolean, text: string | undefined
  * triage runs again with the answers; a triage that then rewrites nothing posts nothing, and the old comment reads as waiting. A wrap-up
  * only sums up. Pure.
  */
-function wentPast(log: readonly LogRecord[], at: string): boolean {
+export function wentPast(log: readonly LogRecord[], at: string): boolean {
   return log.some((line) => line.kind === "session" && line.fields.wrapUp !== true && Date.parse(line.at) > Date.parse(at) && (line.fields.next !== undefined || line.fields.role !== "triage"));
 }
 
@@ -524,7 +528,8 @@ function readSeen(store: Store): Record<string, number> {
 
 /**
  * The Item's log is read again, as at first sight, once no other machine holds it: its job here was dropped because another machine
- * goes on with it (#271), so what this machine knew of it is old.
+ * goes on with it (#271), or let go on an answer another machine may have gone on from already, whose lines were counted while the job
+ * was here (#686). What this machine knew of it is old.
  */
 export function readAgain(store: Store, key: string): void {
   const { [key]: read, ...seen } = readSeen(store);

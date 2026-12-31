@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { agentLauncher, CLEAN_DAY_MS, cleanUp, foldersInUse, homeOf, markInUse, unmarkInUse, launcherCmd, launcherSh, markStarted, previousFolder, readPointer, readState, revertFailedStart, setupHome, switchPointer, versionFolders, writePointer } from "./home.ts";
+import { agentLauncher, CLEAN_DAY_MS, cleanUp, foldersInUse, homeOf, markInUse, unmarkInUse, launcherCmd, launcherSh, markStarted, noteHandSwitch, previousFolder, readPointer, readState, revertFailedStart, setupHome, switchPointer, versionFolders, writePointer } from "./home.ts";
 import { fakeReleaseFolder } from "./testRelease.ts";
 
 function withHome(run: (home: string) => void): void {
@@ -113,6 +113,38 @@ describe("Scope Soup's home: the pointer, going back and cleaning up", { concurr
     assert.deepEqual(cleanUp(home, later(1), true), ["scopesoup-0.1.0"]);
     writeFileSync(join(home, "notes.txt"), "kept");
     assert.ok(existsSync(join(home, "notes.txt")), "only release folders are touched");
+  }));
+
+  test("a switch by hand: the version before stays for the clean day, and what else lies there with it", () => withHome((home) => {
+    for (const version of ["0.1.0", "0.2.0", "0.3.0"]) fakeReleaseFolder(home, version);
+    writePointer(home, "scopesoup-0.3.0");
+    assert.equal(noteHandSwitch(home, "scopesoup-0.3.0", "0.1.0", T0.toISOString()), "scopesoup-0.1.0", "the version that ran, not the newest below");
+    markStarted(home, "scopesoup-0.3.0", later(60_000).toISOString());
+    assert.equal(previousFolder(home), "scopesoup-0.1.0");
+    assert.deepEqual(cleanUp(home, later(CLEAN_DAY_MS - 1)), []);
+    assert.equal(noteHandSwitch(home, "scopesoup-0.3.0", "0.1.0", later(1000).toISOString()), null, "a later start does not begin the day again");
+    assert.deepEqual(cleanUp(home, later(CLEAN_DAY_MS)).sort(), ["scopesoup-0.1.0", "scopesoup-0.2.0"]);
+  }));
+
+  test("a switch by hand after one with the button: the old record says nothing of the version that runs now", () => withHome((home) => {
+    for (const version of ["0.1.0", "0.2.0", "0.3.0"]) fakeReleaseFolder(home, version);
+    writePointer(home, "scopesoup-0.1.0");
+    switchPointer(home, "scopesoup-0.2.0", T0.toISOString());
+    markStarted(home, "scopesoup-0.2.0", T0.toISOString());
+    writePointer(home, "scopesoup-0.3.0");
+    const now = later(CLEAN_DAY_MS * 30);
+    assert.equal(noteHandSwitch(home, "scopesoup-0.3.0", "0.2.0", now.toISOString()), "scopesoup-0.2.0");
+    assert.deepEqual(cleanUp(home, now), []);
+    assert.equal(previousFolder(home), "scopesoup-0.2.0");
+  }));
+
+  test("a switch by hand from a version nobody knows: nothing is guessed and nothing goes before the next upgrade", () => withHome((home) => {
+    for (const version of ["0.1.0", "0.2.0", "0.3.0"]) fakeReleaseFolder(home, version);
+    writePointer(home, "scopesoup-0.3.0");
+    for (const ran of [null, "0.3.0", "0.0.9", "../x"]) assert.equal(noteHandSwitch(home, "scopesoup-0.3.0", ran, T0.toISOString()), null);
+    assert.equal(readState(home), null);
+    assert.deepEqual(cleanUp(home, later(CLEAN_DAY_MS * 2)), []);
+    assert.deepEqual(cleanUp(home, later(CLEAN_DAY_MS * 2), true).sort(), ["scopesoup-0.1.0", "scopesoup-0.2.0"]);
   }));
 
   test("a folder a live process runs from is kept, until that process is gone (the app's other projects after an upgrade)", () => withHome((home) => {
