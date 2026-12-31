@@ -4692,6 +4692,29 @@ test("claims across machines: work that finished after its claim ran out is logg
   }
 });
 
+test("claims across machines: a triage that ended after its claim ran out is dropped when another machine went on meanwhile, not one a person picked (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const picked of [false, true]) {
+    const w = world(config(), [item("1", picked ? { backlog: true } : {})]);
+    w.claimant = mine.id;
+    w.claims = true;
+    if (picked) saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: { by: "Ada", to: "triage" }, head: undefined, at: atStep("triage") }), epoch: 0 } });
+    await w.run();
+    assert.deepEqual(roles(w), ["triage"]);
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "implement", outcome: "failed", sessionId: "b1" } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", ASKS);
+    await w.run();
+    assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, picked ? 1 : 0, `picked ${picked}`);
+  }
+});
+
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);
