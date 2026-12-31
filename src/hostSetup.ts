@@ -10,6 +10,7 @@ import { createGitHubHost } from "./hosts/github/index.ts";
 import { createJiraHost } from "./hosts/jira/index.ts";
 import type { MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import { createMetaBranchHost, DEFAULT_META_REF } from "./hosts/metaBranch/index.ts";
+import type { Reach } from "./hosts/reach.ts";
 import type { Records } from "./hosts/records.ts";
 import type { Host } from "./ports/host.ts";
 
@@ -39,6 +40,8 @@ export interface HostSettings {
   records?: Records;
   /** For a command that only reads: the meta branch is fetched and never pushed. */
   fetchOnly?: boolean;
+  /** Whether the project's remote answers, as this process's other git knows it. */
+  reach?: Reach;
 }
 
 const ENV_HOST_VARIABLES = ["SCOPESOUP_GITHUB_REPO", "SCOPESOUP_WRITE", "SCOPESOUP_META_REPO", "SCOPESOUP_META_WRITE", "SCOPESOUP_META_AUTHOR_NAME", "SCOPESOUP_META_AUTHOR_EMAIL", "SCOPESOUP_META_PREFIX", "SCOPESOUP_META_REMOTE", "SCOPESOUP_META_FETCH_SECONDS"];
@@ -92,11 +95,11 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
  * Soup's records of its issues (#399). Its commits are by the author `meta` in this machine's file names, else by Scope Soup, and
  * a draft's id has its prefix, else one made from the machine's name. Singleplayer (`shares`): this machine's meta ref only.
  */
-export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean, fetchOnly = false): MetaBranchHost {
+export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean, fetchOnly = false, reach?: Reach): MetaBranchHost {
   const part = metaPartOf(configFile);
   const prefix = part.prefix || `D${config.machineName.replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 16);
   return createMetaBranchHost({
-    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, fetchOnly, idPrefix: prefix,
+    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, fetchOnly, idPrefix: prefix, ...(reach ? { reach } : {}),
     person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
   });
 }
@@ -122,6 +125,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
           remote: meta.remote,
           ...(settings.shares ? { shares: settings.shares } : {}),
           ...(settings.fetchOnly ? { fetchOnly: true } : {}),
+          ...(settings.reach ? { reach: settings.reach } : {}),
           fetchIntervalMs: meta.fetchSeconds * 1000,
           ...(meta.prefix ? { idPrefix: meta.prefix } : {}),
         }

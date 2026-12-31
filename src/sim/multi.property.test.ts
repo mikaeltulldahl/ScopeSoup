@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { multiOptionsFor, playMulti } from "./multi.ts";
+import type { MultiAction } from "./multi.ts";
 import type { MultiRun } from "./multiRuns.ts";
 import { checkMultiRuns, holds150, seedsFrom } from "./multiRuns.ts";
 
@@ -173,4 +174,17 @@ it("seed 39 (long settings): an answered person's review goes back to the implem
   const result = await playMulti(39, { ...multiOptionsFor(39, true, 400) });
   const failed = result.failures.filter((failure) => failure.rule === "H1");
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("H1"));
+});
+
+// Shrunk from seed 10: a job that holds for a quick answer owes no push yet, so Start over forgot it with its commits only on that machine.
+it("Start over on an implementor's question it still holds for pushes its work before the job goes (#629)", async () => {
+  const on = (m: number, a: Extract<MultiAction, { kind: "act" }>["a"]): MultiAction => ({ m, kind: "act", a });
+  const actions = [
+    on(1, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-2", v: 548337 }), on(0, { kind: "tick" }),
+    on(1, { kind: "clock", ms: 1000 }), on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-2", v: 252475 }), on(0, { kind: "tick" }),
+    on(0, { kind: "start-over", item: "A-2" }), on(0, { kind: "tick" }), on(0, { kind: "tick" }),
+  ];
+  const result = await playMulti(10, { machines: 2, items: 3, level: 2, slots: 1, steps: 80, profile: "calm" }, undefined, actions, "H6");
+  assert.equal(result.seen.get("start-over"), 1);
+  assert.deepEqual(result.failures.map((f) => f.message), []);
 });
