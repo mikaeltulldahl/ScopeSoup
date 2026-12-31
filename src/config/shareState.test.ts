@@ -9,7 +9,7 @@ import { snapshot } from "../core/testing.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { openStore } from "../store/store.ts";
-import { recordShare, UNSHARED_KEY } from "./shareState.ts";
+import { lateShare, recordShare, UNSHARED_KEY } from "./shareState.ts";
 
 const report = (state: SharingReport["state"], waiting = 0, problem?: string): SharingReport => ({
   at: "x", state, pushes: 0, refusedPushes: 0, replayed: 0, waiting, conflicts: [], renamed: [], locks: [], ...(problem ? { problem } : {}),
@@ -91,4 +91,15 @@ test("since survives a restart: a new store handle on the same file (#347)", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a round that does not come back is not shared, unless another went well while it waited (#594)", () => {
+  const failed: ShareState = { machine: "laptop-a", failed: { since: T0, reason: "no route to host", waiting: 2 } };
+  const said = { state: "pending", problem: "origin has not answered for 10 seconds" };
+  assert.deepEqual(lateShare("origin", 10_000, undefined, later(5)), { ...said, waiting: 0 });
+  assert.deepEqual(lateShare("origin", 10_000, failed, later(5)), { ...said, waiting: 2 });
+  assert.deepEqual(lateShare("origin", 10_000, { machine: "laptop-a", lastOkAt: later(4) }, later(5)), { ...said, waiting: 0 });
+  // The loop's round ended 2 seconds ago, and this one, asked for before that, waited behind it.
+  const ago = new Date(Date.parse(later(5)) - 2000).toISOString();
+  assert.equal(lateShare("origin", 10_000, { machine: "laptop-a", lastOkAt: ago }, later(5)), null);
 });
