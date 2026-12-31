@@ -282,6 +282,9 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   assert.equal(turnOf({ ...paused, review: "paused", paused: true }, 2).reason, "waits to be handed to the merge queue, which is paused (Resume on Merge queue)");
   // The merge queue on, the hand-over waits for the tick (a free clone, its claim): it is not in the queue yet.
   assert.equal(turnOf({ ...owed, level: 4 }, 2).reason, "waits to be handed to the merge queue");
+  // The remote cannot be read (#619): the card says so, and nobody is asked.
+  const unread = turnOf({ ...owed, level: 4, jobs: [{ ...owed.jobs![0]!, remoteUnread: { since: at(-3), why: "origin could not be read" } }] }, 2);
+  assert.deepEqual([unread.actor, unread.reason], ["nobody", "waits until the git remote can be read again, to look for its work there; it tries again by itself (origin could not be read)"]);
   // Below level 4 there is no merge queue: the hand-over is to a person, and the Item stays in review.
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });

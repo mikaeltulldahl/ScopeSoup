@@ -85,9 +85,11 @@ export interface AgentRunner {
    * Makes sure the item has a workspace before its session is started. Returns null when it has one
    * (worktrees are made at start, so always), or the reason it must wait: no clone of the pool is free.
    * `head`: the item's newest revision, when its work is past implement. In a pool with no record of the
-   * item's clone, only a clone at that commit is taken; when none has it, `WorkNotFound` is thrown.
+   * item's clone, only a clone at that commit is taken; when none has it, `WorkNotFound` is thrown. With `bring` (a review or a
+   * hand-over, where work is shared) the work is then brought from the remote into the first clone that can be taken; when only a
+   * person can free one, `ClonesRefused` is thrown (#618).
    */
-  takeWorkspace(item: Ref, workspace: string, branch: string, head?: string): Promise<string | null>;
+  takeWorkspace(item: Ref, workspace: string, branch: string, head?: string, bring?: boolean): Promise<string | null>;
   /** Removes an item's worktree, or frees its clone of the pool. The branch stays. */
   releaseWorkspace(workspace: string, reason?: string): Promise<void>;
   /**
@@ -117,7 +119,8 @@ export interface AgentRunner {
   /**
    * Where the revision `head` of the Item's work is (#344): `here` when the local branch holds it, `remote` when the remote's branch or
    * main does, `missing` when neither. With `bring` (a hand-over and the start of a review read the branch here) a local branch found lacking is made at `head` or
-   * moved up to it when it is behind and not checked out, and then it is `here`; without it nothing local is made or moved. Throws
+   * moved up to it when it is behind and not checked out, and then it is `here`; without it nothing local is made or moved. In a pool where no
+   * clone has the branch none is made: `takeWorkspace` makes it in the clone it takes (#618). Throws
    * `RemoteUnread` when the remote cannot be read. Absent where nothing is pushed.
    */
   fetchWork?(branch: string, head: string, bring: boolean): Promise<"here" | "remote" | "missing">;
