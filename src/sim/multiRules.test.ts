@@ -118,6 +118,32 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.match(fires(obs([a([]), b()], [], 1), obs([a([]), b()], [restart], 2), obs([a([3]), b()], [restart, takes], 3), obs([a([3]), b(5)], [restart, takes, drops, own], 5)) ?? "", wrong, "the restart was shared before it started");
   });
 
+  it("fires for a machine that knew of the restart when it started, whatever reaches the remote later (#665)", () => {
+    const restart = (on: string, minutes: number) => JSON.stringify({ at: iso(minutes), by: { who: "robin", machine: on, agent: false }, kind: "edited", changed: ["work"], restart: "triage" });
+    const move = (step: number): Request => ({ step, path: "/api/item/move", body: { to: "triage" }, item: "A-1", status: 200, response: {} });
+    const at = (name: string, steps: number[], over: Partial<MachineObs> = {}) => machine(name, { started: steps.map(started), jobs: { [KEY]: waiting }, ...over });
+    const takes = claimed(2, "laptop-a");
+    const drops = line(5, "laptop-a", "released");
+    const own = claimed(6, "laptop-b");
+    // The restart was made on the machine that starts on it, offline.
+    const here = { ledger: ledger({ requests: [move(1)] }) };
+    assert.match(fires(
+      obs([at("laptop-a", [], here), at("laptop-b", [])], [], 1), obs([at("laptop-a", [2], here), at("laptop-b", [])], [], 2),
+      obs([at("laptop-a", [2], here), at("laptop-b", [])], [restart("laptop-a", 1), takes], 3), obs([at("laptop-a", [2], here), at("laptop-b", [])], [restart("laptop-a", 1), takes, drops], 5),
+      obs([at("laptop-a", [2], here), at("laptop-b", [6])], [restart("laptop-a", 1), takes, drops, own], 6),
+    ) ?? "", /A-1: laptop-a went on after the last person's input on it \(step 1\), and laptop-b started/);
+    // The restart was shared before laptop-a started; what comes later is an older answer from a third machine.
+    const there = { ledger: ledger({ requests: [move(2)] }) };
+    const older = JSON.stringify({ at: iso(1), by: { who: "robin", machine: "laptop-c", agent: false }, kind: "answer", answer: "This one.", toSet: "1" });
+    const c = at("laptop-c", [], { ledger: ledger({ answers: [{ step: 1, item: KEY, text: "This one." }] }) });
+    const log = [restart("laptop-b", 2), takes];
+    assert.match(fires(
+      obs([at("laptop-a", []), at("laptop-b", []), c], [], 1), obs([at("laptop-a", []), at("laptop-b", [], there), c], [log[0]!], 2),
+      obs([at("laptop-a", [3]), at("laptop-b", [], there), c], log, 3), obs([at("laptop-a", [3]), at("laptop-b", [], there), c], [...log, older], 4),
+      obs([at("laptop-a", [3]), at("laptop-b", [], there), c], [...log, older, drops], 5), obs([at("laptop-a", [3]), at("laptop-b", [6], there), c], [...log, older, drops, own], 6),
+    ) ?? "", /A-1: laptop-a went on after the last person's input on it \(step 2\), and laptop-b started/);
+  });
+
   it("counts no question about a closed Item's branch as going on, and any other question it does (#589)", () => {
     const both = [machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b")];
     const first = [claimed(0, "laptop-a"), line(1, "laptop-a", "session", { role: "triage", outcome: "succeeded" })];
