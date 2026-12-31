@@ -73,14 +73,18 @@ export function pickOf(job: Job): Pick | undefined {
 }
 
 /**
- * What an Item's own work waits for, with nothing asked of the world (the switches, the level, usage, slots, blockers): for the questions
- * whether its work can be taken from it now. A person's pick is not looked at: until the tick drops the job, its work is there. A closed Item and a draft are the caller's to say: a session may still run on one. `held`: someone holds the Item whose hold counts for the question asked.
+ * What this Item's own work is at or waits for (a session that runs, a person's answer, its next step), from the Item and its job. For
+ * checking whether the work may be taken over or the Item moved.
+ * It leaves out what this machine or other Items hold back (a paused role, the level, usage, slots, blockers), so it does not say whether
+ * the next step can start. It leaves out a person's pick too: until the tick drops the job, its work is there.
+ * Check for a closed Item or a draft yourself: a session may still run on one.
+ * `takenByOther`: a person or another machine has taken the Item, so this machine must leave its work alone.
  */
-export function workWait(item: WorkItem, job: Job | undefined, facts: { held?: boolean; chat?: boolean; answered?: boolean } = {}): Wait {
+export function workWait(item: WorkItem, job: Job | undefined, facts: { takenByOther?: boolean; chat?: boolean; answered?: boolean } = {}): Wait {
   return waitsFor({
     ...(job ? { phase: phaseOf(job) } : {}),
     facts: {
-      closed: false, heldByPerson: facts.held === true, chat: facts.chat === true, answered: facts.answered === true,
+      closed: false, heldByPerson: facts.takenByOther === true, chat: facts.chat === true, answered: facts.answered === true,
       backlog: item.backlog === true, blockers: [], textHash: "",
     },
     world: {},
