@@ -6442,11 +6442,13 @@ test("a rewrite that keeps the description and asks nothing goes on at once; an 
 const TWO_QUESTIONS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }, { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] };
 
 /** Item 1 gets a triage session on a fake GitHub; asking, settling and the re-reads are the real ones. `clocked`: the host reads the world's clock. */
-async function questionWorld(clocked = false, numbers: number[] = [1]) {
-  const w = world(config(), [ghItem("1")]);
+async function questionWorld(clocked = false, numbers: number[] = [1], body = "Show the tides.") {
+  // As the fake issue has it: the description the triage reads.
+  const w = world(config(), [ghItem("1", { body })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", numbers);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  fake.issues.get("1")!.body = body;
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(clocked ? { now: () => w.clock.ms } : {}) });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
@@ -6739,6 +6741,34 @@ test("a triage round posts its rewrite as a comment with the hash of the body it
   assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), []);
   assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question ")), []);
   assert.equal(w.reasons("orchestrator.rewrite_posted").length, 1);
+});
+
+test("a description a person changes on GitHub while the triage runs: the rewrite is the one made from the old text, and Accept is refused (#543)", async () => {
+  const { w, fake, deps, sync } = await questionWorld();
+  fake.issues.get("1")!.body = "Show the tides by day.";
+  await sync();
+  w.runner.end("1", "succeeded", TRIAGE);
+  await tick(deps);
+  const [rewrite] = fake.comments.get("1")!;
+  assert.deepEqual(readMarker(rewrite!.body)?.data, { v: 1, round: 1, bodySha: createHash("sha256").update("Show the tides.").digest("hex") });
+  assert.equal(rewriteOf(loadJobs(w.store)[ghKey("1")])?.original, "Show the tides.");
+  await assert.rejects(deps.actions.checkRewrite!(ghRef("1"), String(rewrite!.id)), { name: "BodyChanged" });
+});
+
+test("a change past what is kept of a long description refuses Accept too, and a changed title does not (#543)", async () => {
+  const long = `Show the tides. ${"Every harbour has its own table. ".repeat(300)}`.trim();
+  for (const when of ["the end of the description", "the title"]) {
+    const { w, fake, deps, sync } = await questionWorld(false, [1], long);
+    const issue = fake.issues.get("1")!;
+    if (when === "the title") issue.title = "Tides by day";
+    else issue.body = `${long} Also by day.`;
+    await sync();
+    w.runner.end("1", "succeeded", TRIAGE);
+    await tick(deps);
+    const accept = deps.actions.checkRewrite!(ghRef("1"), String(fake.comments.get("1")![0]!.id));
+    if (when === "the title") await accept;
+    else await assert.rejects(accept, { name: "BodyChanged" });
+  }
 });
 
 test("a rewrite over 60,000 characters stays on the board, and the parked Item says so", async () => {
@@ -7498,6 +7528,55 @@ test("a cross-Item rewrite that changes only whitespace is dropped, not written 
   assert.deepEqual(w.reasons("orchestrator.about_other_written"), []);
   assert.deepEqual(w.reasons("orchestrator.about_other_dropped"), ["Triage of 1 rewrote 2's description as it already is (whitespace aside), with no question: nothing to write."]);
   assert.notEqual(parkedOf(w.job("2"))?.as, "needs-decision");
+});
+
+test("a rewrite of another Item made from a text a person changed since is dropped, and its question is still asked (#543)", async () => {
+  // Its title alone may change: Accept does not write it. Changed while the triage ran, while the question waited for the Item, or read only by the claim that writes it there.
+  for (const when of ["triage", "waiting", "claim", "title", "never"]) {
+    const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." })]);
+    w.claims = true;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    const deps = w.depsFor();
+    let now = "";
+    const edit = (at: string): void => {
+      now = at;
+      if (at === "waiting" && when === "title") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, title: "Wind" }, "sync", new Date(w.clock.ms).toISOString());
+      if (at === when) w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, body: "Wind units, by hand." }, "sync", new Date(w.clock.ms).toISOString());
+    };
+    await tick(deps);
+    edit("triage");
+    let busy = true;
+    deps.runner.busy = (each: Ref) => busy && each.id === "2";
+    w.runner.end("1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [ABOUT_Q], rewrite: ABOUT_REWRITE }] });
+    await tick(deps);
+    edit("waiting");
+    busy = false;
+    const claim = deps.actions.claim;
+    deps.actions.claim = async (each, ...rest) => {
+      const claimed = await claim(each, ...rest);
+      if (each.id === "2" && now === "waiting") edit("claim");
+      return claimed;
+    };
+    w.clock.ms += 1000;
+    await tick(deps);
+    const rewrite = rewriteOf(w.job("2"))!;
+    assert.equal(rewrite.questions.length, 1, when);
+    assert.equal(rewrite.questions[0]!.context, when === "never" || when === "title" ? undefined : "Triage of 1 also gave a rewrite of the description. It was dropped, as the description was changed meanwhile.", when);
+    const kept = when === "never" || when === "title";
+    assert.equal(rewrite.text, kept ? ABOUT_REWRITE : "Wind units, by hand.", when);
+    assert.equal(rewrite.original, kept ? "Wind units." : "Wind units, by hand.", when);
+    assert.equal(w.reasons("orchestrator.other_rewrite_dropped").length, kept ? 0 : 1, when);
+  }
+});
+
+test("a rewrite of another Item with no question is not proposed when a person changed that Item since the triage read it (#543)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, body: "Wind units, by hand." }, "sync", new Date(w.clock.ms).toISOString());
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [], rewrite: ABOUT_REWRITE }] });
+  assert.deepEqual(readProposedRewrites(w.store), {});
+  assert.deepEqual(w.reasons("orchestrator.other_rewrite_dropped"), ["The description of 2 was changed after triage of 1 read it, so triage of 1's rewrite of it is dropped: Accept would write over the change."]);
 });
 
 test("a cross-Item rewrite with no question is proposed on that Item and leaves its job exactly as it is (#171)", async () => {

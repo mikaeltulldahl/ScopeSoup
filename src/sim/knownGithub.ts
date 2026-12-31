@@ -46,7 +46,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "J2", seed: 21, long: true, what: "as seed 14" },
   { rule: "J2", seed: 39, long: true, what: "as seed 14, with a triage a person picked, which says that the Item stays in Backlog" },
   { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
-  { rule: "M13", seed: 53, long: true, what: "a rewrite made from the old description is posted after a person changed it on GitHub, and Accept writes over the change" },
   { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
   { rule: "A6", seed: 27, long: true, what: "as seed 35" },
   { rule: "G1", seed: 42, long: true, what: "a refused answer brought the other board's answers just before a restart, and the first tick follows them; a sync there does the same" },

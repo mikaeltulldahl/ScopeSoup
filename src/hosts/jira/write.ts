@@ -11,7 +11,7 @@ import type { Priority, Ref } from "../../model/types.ts";
 import type { LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
 import { BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import { assumptionBody, mergedBody } from "../github/conventions.ts";
-import { spliceBody } from "../github/map.ts";
+import { spliceBody, splitBody } from "../github/map.ts";
 import type { Records } from "../records.ts";
 import { checkVerdicts, recordWrites, writeVerdicts } from "../records.ts";
 import type { ThreadHost, ThreadRead } from "../threadWrites.ts";
@@ -22,7 +22,7 @@ import type { JiraRead } from "./conventions.ts";
 import { COMMENT_PROPERTY, HANDBACK_KIND, PROPERTY_LIMIT, propertySize, splitMarked } from "./conventions.ts";
 import { toJiraText, writeDescription } from "./description.ts";
 import type { JiraScope } from "./map.ts";
-import { ISSUE_FIELDS, isoTime, itemsJql, jqlString, NEEDS_DECISION_LABEL, priorityOf, projectOf, stateOf, workRef } from "./map.ts";
+import { ISSUE_FIELDS, isoTime, itemsJql, jqlString, NEEDS_DECISION_LABEL, priorityOf, projectOf, stateOf, textOf, workRef } from "./map.ts";
 import type { JiraComment, JiraIssue } from "./rest.ts";
 
 /** What Scope Soup moves an issue to: the workflow's transition is named per target in the configuration. */
@@ -278,7 +278,10 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     name: "Jira",
     nameOf: (subject) => subject.id,
     read: readOwn,
-    descriptionSha: async (subject) => descriptionSha((await issueOf(subject)).fields.description),
+    description: async (subject) => {
+      const { description } = (await issueOf(subject)).fields;
+      return { sha: descriptionSha(description), text: splitBody(textOf(scope, description).markdown).description };
+    },
     checkSize(subject, what, body) {
       const { markdown, property } = splitMarked(body);
       checkSize(subject, what, markdown, property);

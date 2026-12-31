@@ -5,7 +5,7 @@
 
 import type { ItemLinkAnswer, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { itemTextHash } from "../core/answerReuse.ts";
+import { descriptionHash, itemTextHash } from "../core/answerReuse.ts";
 import { firstImplement } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import type { Context } from "./context.ts";
@@ -25,10 +25,17 @@ const TEXT_CHARS = 8000;
 
 const clip = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars - 3)}...` : text);
 
+/** Whether the Item's description is still the one a triage was given. */
+export function sameDescription(item: Pick<WorkItem, "title" | "body" | "verification">, triaged: TriagedText): boolean {
+  const now = triagedText(item);
+  return triaged.bodyHash === undefined ? now.body === triaged.body : now.bodyHash === triaged.bodyHash;
+}
+
 /** The Item's text as a triage is given it. */
 export function triagedText(item: Pick<WorkItem, "title" | "body" | "verification">): TriagedText {
   return {
     textHash: itemTextHash(item),
+    bodyHash: itemTextHash({ title: "", body: item.body ?? "" }),
     title: clip(item.title.trim(), TEXT_CHARS),
     body: clip((item.body ?? "").trim(), TEXT_CHARS),
     verification: clip((item.verification ?? "").trim(), TEXT_CHARS),
@@ -38,7 +45,7 @@ export function triagedText(item: Pick<WorkItem, "title" | "body" | "verificatio
 /** The texts as a triage of `item` that starts now finds them (`Job.triaging`). */
 export function triagingOn(item: WorkItem, items: readonly WorkItem[]): NonNullable<Job["triaging"]> {
   const others = items.filter((each) => each.ref.host === item.ref.host && each.ref.id !== item.ref.id && isOpen(each));
-  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])), blockers: openBlockers(item, items) };
+  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])), descriptions: Object.fromEntries(others.map((each) => [each.ref.id, descriptionHash(each)])), blockers: openBlockers(item, items) };
 }
 
 const isOpen = (item: WorkItem | undefined): boolean => item === undefined || (item.state !== "done" && item.state !== "abandoned");

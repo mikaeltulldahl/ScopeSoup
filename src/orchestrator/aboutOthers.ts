@@ -6,7 +6,7 @@
 import type { RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
-import { asksAboutDuplicate, duplicateSettled, itemTextHash, optionTexts, reusableAnswer, sameDecision } from "../core/answerReuse.ts";
+import { asksAboutDuplicate, descriptionHash, duplicateSettled, itemTextHash, optionTexts, reusableAnswer, sameDecision } from "../core/answerReuse.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
@@ -26,6 +26,8 @@ export interface WaitingAbout {
   /** Each question names who asked. */
   questions: Decision[];
   rewrite?: string;
+  /** `descriptionHash` of the other Item as the triage that gave the rewrite read it. */
+  read?: string;
   at: string;
 }
 
@@ -178,6 +180,32 @@ export function reportedDuplicates(store: Store, subject: Ref, links: readonly {
 }
 
 /**
+ * True, and said, when `other`'s description was changed since another Item's triage read it (`read`, a hash; none for one kept by an older
+ * version): that triage's rewrite of the description is not used, as Accept would write over what a person wrote.
+ */
+function changedSince(ctx: Context, other: WorkItem, askedBy: string, from: string, read: string | undefined): boolean {
+  if (read === undefined || read === descriptionHash(other)) return false;
+  const why = `The description of ${other.ref.id} was changed after ${askedBy} read it, so ${askedBy}'s rewrite of it is dropped: Accept would write over the change.`;
+  ctx.commit("orchestrator.other_rewrite_dropped", why, refKey(other.ref), { from });
+  return true;
+}
+
+/** `questions` with a note under the first that a rewrite came with them and was dropped, so the person who answers knows of it. */
+function notingDrop(questions: readonly Decision[], askedBy: string): Decision[] {
+  const note = `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} also gave a rewrite of the description. It was dropped, as the description was changed meanwhile.`;
+  return questions.map((question, index) => (index === 0 ? { ...question, context: question.context ? `${question.context}\n\n${note}` : note } : question));
+}
+
+/** The entries for `item` without the rewrites made from a text that was changed since; their questions stay, and say so. Call it in a transaction. */
+export function currentRewrites(ctx: Context, item: WorkItem, entries: readonly WaitingAbout[]): WaitingAbout[] {
+  return entries.map((entry) => {
+    if (entry.rewrite === undefined || !changedSince(ctx, item, entry.askedBy, entry.from, entry.read)) return entry;
+    const { rewrite: _, read: __, ...rest } = entry;
+    return { ...rest, questions: notingDrop(entry.questions, entry.askedBy) };
+  });
+}
+
+/**
  * Keeps an answer's questions about other Items, each naming who asked, until they are written on that Item. An unknown or closed
  * Item (or the asker's own) is dropped with an event; so is a rewrite that changes nothing with no question, and a question already
  * open or answered there (`askedBefore`).
@@ -202,6 +230,10 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
       ctx.commit("orchestrator.about_other_dropped", `Triage of ${job.item.id} rewrote ${other.ref.id}'s description as ${repeated} already: the rewrite is dropped.`, subject, { item: refKey(other.ref), again: true });
       rewrite = undefined;
     }
+    // An Item that was not there when the triage started is on no text it read.
+    const read = role === "triage" && job.triaging?.descriptions ? (job.triaging.descriptions[other.ref.id] ?? "") : undefined;
+    const changed = rewrite !== undefined && changedSince(ctx, other, askedBy, subject, read);
+    if (changed) rewrite = undefined;
     const questions: Decision[] = [];
     for (const each of entry.questions) {
       const question = { ...each, question: `${each.question.trim()} (asked by ${askedBy})` };
@@ -215,7 +247,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
       else ctx.commit("orchestrator.about_other_dropped", `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} asked about ${other.ref.id} again: ${clip(each.question.trim(), 300)} Not asked again: ${why}.`, subject, { item: refKey(other.ref), again: true });
     }
     if (questions.length === 0 && !rewrite) {
-      if (entry.questions.length === 0 && !repeated) ctx.commit("orchestrator.about_other_dropped", `Triage of ${job.item.id} rewrote ${other.ref.id}'s description as it already is (whitespace aside), with no question: nothing to write.`, subject, { item: refKey(other.ref) });
+      if (entry.questions.length === 0 && !repeated && !changed) ctx.commit("orchestrator.about_other_dropped", `Triage of ${job.item.id} rewrote ${other.ref.id}'s description as it already is (whitespace aside), with no question: nothing to write.`, subject, { item: refKey(other.ref) });
       continue;
     }
     const key = refKey(other.ref);
@@ -225,7 +257,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
     }
     store.tx(() => {
       const waiting = readWaitingAbouts(store);
-      waiting[key] = [...(waiting[key] ?? []), { askedBy, from: subject, questions, ...(rewrite ? { rewrite } : {}), at: ctx.at }];
+      waiting[key] = [...(waiting[key] ?? []), { askedBy, from: subject, questions: changed ? notingDrop(questions, askedBy) : questions, ...(rewrite ? { rewrite, ...(read !== undefined ? { read } : {}) } : {}), at: ctx.at }];
       writeWaitingAbouts(store, waiting);
       ctx.commit("orchestrator.about_other_kept", `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} asked ${plural(questions.length, "question")}${rewrite ? " and gave a rewrite of its description" : ""} about ${other.ref.id}; Scope Soup writes them there once no session runs on it, nobody holds it and it is not a draft.`, key, { from: subject, questions: questions.length, rewrite: rewrite !== undefined });
     });

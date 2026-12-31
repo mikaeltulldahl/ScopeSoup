@@ -39,7 +39,7 @@ import { personReviewWhy, reviewQuestion } from "../core/personReview.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { itemRepository } from "./workspaces.ts";
 import { setupFailedText } from "./setup.ts";
-import { triagedNow, triagedText } from "./recheck.ts";
+import { triagedNow, sameDescription, triagedText } from "./recheck.ts";
 import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
 import { restructuringId, restructuringOf } from "./restructure.ts";
@@ -47,7 +47,7 @@ import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts, shouldDraft } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf, reviewRoles, reviewSettings } from "../config/types.ts";
-import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
+import { currentRewrites, busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
@@ -635,7 +635,7 @@ async function rewriteOnHost(ctx: Context, job: Job, rewrite: Rewrite): Promise<
   const { actions } = ctx.deps;
   let posted: { id: string; at: string } | null;
   try {
-    posted = await actions.postRewrite!(job.item, { round: rewrite.round, text: rewrite.text, ...(rewrite.labels ? { labels: rewrite.labels } : {}) });
+    posted = await actions.postRewrite!(job.item, { round: rewrite.round, text: rewrite.text, original: rewrite.original, ...(rewrite.labels ? { labels: rewrite.labels } : {}) });
   } catch (error) {
     if (error instanceof TooLarge) return keptLocal(ctx, job, "rewrite", error.limit);
     await hostFailed(ctx, job, `the rewrite of round ${rewrite.round}`, error, `The triage's rewrite (round ${rewrite.round}) waits on Scope Soup's board.`);
@@ -2261,9 +2261,13 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   // A proposal is asked again after a person rejected or removed it: a recorded answer is never taken for it.
   const own = ownQuestions(ctx, job, answer, answers).filter((question) => question.question.trim() && !(item && reusableAnswer(answers, item, question)));
   const questions = [...own, ...linkProposals(ctx, job, answer.links ?? [], item)];
-  const original = item?.body?.trim() ?? "";
+  // The description this triage was given: a person may have changed it since, and Accept must not write over that. `Triaged` keeps it clipped.
+  const now = item?.body?.trim() ?? "";
+  const read = !item || !job.triaged || sameDescription(item, job.triaged) ? now : job.triaged.body;
   // A rewrite that changes only whitespace, or only appends the Verification field again, changes nothing.
-  const rewrite = changedRewrite(answer.rewrite, original, item?.verification);
+  // Nor does one that a person's change since made the description already.
+  const rewrite = changedRewrite(changedRewrite(answer.rewrite, read, item?.verification), now, item?.verification);
+  const original = rewrite === "" ? now : read;
   const { change: labels, dropped } = await proposedLabels(ctx, job, answer, item);
   const droppedNote = dropped.length > 0 ? ` The triage named label${dropped.length > 1 ? "s" : ""} the repository does not have, dropped: ${dropped.join(", ")}.` : "";
   if (questions.length === 0 && rewrite === "" && isEmptyChange(labels)) return afterTriage(ctx, job, answer, ` The rewrite keeps the description as it is.${droppedNote}`);
@@ -2780,7 +2784,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     }
     // Since kept: the asker's Item was closed (its questions went with it), or a person answered which of the two duplicates closes.
     const entries = store.tx(() => {
-      const kept = askersOpen(ctx, item, waitingFor);
+      const kept = askersOpen(ctx, item, currentRewrites(ctx, item, waitingFor));
       if (kept.length === waitingFor.length && kept.every((each, index) => each === waitingFor[index])) return kept;
       const waiting = readWaitingAbouts(store);
       waiting[key] = kept;
@@ -2825,11 +2829,14 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     if (jobNow(store, ctx.jobs, key) !== existing) continue;
     ctx.forget("orchestrator.about_other_wait", key);
     const askedBy = [...new Set(entries.map((each) => each.askedBy))];
-    const questions = entries.flatMap((each) => each.questions);
-    const original = item.body?.trim() ?? "";
+    // As the claim read it: a person can have changed the description since the tick's read.
+    const now = store.get<WorkItem>(item.ref) ?? item;
+    const rewrites = store.tx(() => currentRewrites(ctx, now, entries));
+    const questions = rewrites.flatMap((each) => each.questions);
+    const original = now.body?.trim() ?? "";
     // Compared with the description as it is now: whitespace alone, or the Verification field appended again, is no change. Entries
     // here have questions: a rewrite alone is a proposed rewrite (`keepAboutOthers`), which leaves the job alone.
-    const rewrite = changedRewrite([...entries].reverse().find((each) => each.rewrite)?.rewrite, item.body, item.verification) || original;
+    const rewrite = changedRewrite(rewrites.reverse().find((each) => each.rewrite)?.rewrite, now.body, now.verification) || original;
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
     const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };

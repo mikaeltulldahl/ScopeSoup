@@ -478,10 +478,10 @@ export interface Job {
   sentBack?: string;
   /**
    * The texts as the running triage found them: its Item's, kept for `triaged` when its answer is taken, and of every other open Item of the
-   * host `itemTextHash` by id, so an edit it proposes of one is only ever written over a text it can have read; and its Item's open
+   * host `itemTextHash` by id, so an edit it proposes of one is only ever written over a text it can have read (`descriptions` with `descriptionHash`, for a rewrite of one); and its Item's open
    * blockers then, so a blocker linked while it ran (which it did not read) is no input it had (#486).
    */
-  triaging?: { text: TriagedText; others: Record<string, string>; blockers?: string[] };
+  triaging?: { text: TriagedText; others: Record<string, string>; descriptions?: Record<string, string>; blockers?: string[] };
   /** What the newest triage saw, so a waiting Item whose triage is out of date gets one again (`staleTriage`). */
   triaged?: Triaged;
   startedAt: string;
@@ -508,6 +508,8 @@ export type JobPick = { by: string; to: PickTo; ending?: string };
 /** An Item's text as a triage read it: its hash (`itemTextHash`) and the text, each part clipped. */
 export interface TriagedText {
   textHash: string;
+  /** The hash of the whole description alone, as `body` is clipped. Absent in what an older version kept. */
+  bodyHash?: string;
   title: string;
   body: string;
   verification: string;
@@ -544,7 +546,7 @@ export interface Recheck {
   commits: TouchingCommit[];
   commitCount: number;
   /** The Item's text as the triage before read it, when it has been edited since. */
-  text?: Omit<TriagedText, "textHash">;
+  text?: Omit<TriagedText, "textHash" | "bodyHash">;
   /** The blockers that were open then and are done now, by id. */
   finished: string[];
   /** Chosen within the re-triage share while the Item waits in To do (#217), not just before its implement step. */

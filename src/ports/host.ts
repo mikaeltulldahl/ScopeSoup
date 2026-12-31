@@ -318,6 +318,8 @@ export interface QuestionWrite {
 export interface RewriteWrite {
   round: number;
   text: string;
+  /** The description the triage read, as the Item's `body` had it: the comment says whether that is still the one there. */
+  original?: string;
   /** The label changes proposed with the rewrite; its marker carries them. */
   labels?: LabelChange;
 }
@@ -486,7 +488,7 @@ export interface WritePort {
   /**
    * Posts a triage round's rewrite as a comment, with the hash of the body it read. Throws `TooLarge` (nothing posted)
    * over `COMMENT_LIMIT`. Returns the comment's id and the host's time. `WriteLater` as `askQuestions`; an unanswered rewrite
-   * of the same round with the same text and body hash is returned instead of posting a second one.
+   * of the same round with the same text is returned instead of posting a second one.
    */
   postRewrite?(work: Ref, rewrite: RewriteWrite): Promise<{ id: string; at: string }>;
   /**
