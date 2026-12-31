@@ -13,8 +13,8 @@ import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
-import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
-import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { TestClone, TestRepo } from "../hosts/metaBranch/testRepo.ts";
+import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { LogRecord, Ref, Session, SessionStatus, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { createServer } from "../server/server.ts";
@@ -37,10 +37,11 @@ import { tick } from "./tick.ts";
 const askedDecision = (job: Job | null | undefined) => { const ask = askOf(job); return ask?.is === "question" ? ask.decision : undefined; };
 
 const repos: TestRepo[] = [];
+const clones: TestClone[] = [];
 const hosts: MetaBranchHost[] = [];
 after(async () => {
   for (const host of hosts) await host.stop();
-  for (const repo of repos) repo.cleanup();
+  for (const repo of [...clones, ...repos]) repo.cleanup();
 });
 
 const CONFIG: ProjectConfig = (() => {
@@ -303,6 +304,42 @@ test("a conflict settled says the state only when the log has another: closed by
   await laptop.sync();
   assert.deepEqual(settlings(laptop, item), [undefined, "abandoned"]);
   assert.equal(laptop.store.get<WorkItem>(item)?.state, "abandoned");
+});
+
+test("a settling that meets another machine's choice says no state: the Item keeps the other's until a person settles again (#677)", async () => {
+  for (const [first, second] of [["abandoned", "todo"], ["todo", "abandoned"]] as const) {
+    const origin = createTestRepo();
+    repos.push(origin);
+    origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
+    origin.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+    const on = (machine: string, idPrefix: string): MetaBranchHost => {
+      const clone = cloneTestRepo(origin);
+      clones.push(clone);
+      const clock = { ms: Date.parse("2026-11-18T09:00:00Z") };
+      const host = createMetaBranchHost({ repoDir: clone.dir, allowWrites: true, remote: "origin", person: { name: "Test Person", email: "test.person@example.invalid" }, machine, idPrefix, now: () => new Date(clock.ms++).toISOString() });
+      hosts.push(host);
+      clocks.set(host, clock);
+      return host;
+    };
+    const [a, b] = [on("laptop-a", "A"), on("laptop-b", "B")];
+    const item = (await a.write!.createWork!({ title: "Write the parser", lane: "todo" })).work;
+    await b.writer!.share();
+    await a.write!.editWork!(item, { title: "Title from a" });
+    await b.write!.editWork!(item, { title: "Title from b" });
+    await a.writer!.share();
+    const [onA, onB] = [start(a), start(b)];
+    await onA.sync();
+    await onB.sync();
+    // Both saw the one conflict; laptop-b settles it before it read what laptop-a chose.
+    const [seenA, seenB] = [await a.writer!.versions(item.id), await b.writer!.versions(item.id)];
+    const text = (title: string, state: string) => seenA.itemMd!.replace(/title: .*/, `title: ${title}`).replace("state: todo", `state: ${state}`);
+    await settle(onA, a, item, text("Chosen on a", first), seenA.aside[0]!.blob);
+    await settle(onB, b, item, text("Chosen on b", second), seenB.aside[0]!.blob);
+    await onB.sync();
+    assert.equal((await b.writer!.versions(item.id)).aside.length, 1, "the two choices conflict");
+    assert.equal(onB.store.get<WorkItem>(item)?.state, first);
+    assert.deepEqual(settlings(onB, item), [first === "todo" ? undefined : first, undefined]);
+  }
 });
 
 test("an answer given after the store was lost and before the read-back does not keep the log's answers out (#238)", async () => {

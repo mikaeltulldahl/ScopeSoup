@@ -3779,13 +3779,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     try {
       const done = await write.resolveConflict(current.ref, body.text, supersedes);
       // The chosen version may open an Item that the log says is closed, or the other way round: the line says so, as each change of the
-      // state does. Else a question asked from now on counts as asked of a closed Item, and nobody sees it (#677).
+      // state does. Else a question asked from now on counts as asked of a closed Item, and nobody sees it (#677). Not when the choice met
+      // another machine's: the Item keeps that one's state until a person settles the new conflict.
       const settled = "the text, settling a conflict";
       const chosen = parseItem(body.text, current.ref.id);
       const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [settled] }, fieldsFrom: (log) => {
         const was = log.findLast((line) => line.kind === "edited" && typeof line.fields.state === "string")?.fields.state ?? "todo";
         const is = chosen.ok ? chosen.fields.state : was;
-        return is !== was && [is, was].some((state) => state === "done" || state === "abandoned") ? { changed: [settled, "state"], state: is } : {};
+        return !done.conflict && is !== was && [is, was].some((state) => state === "done" || state === "abandoned") ? { changed: [settled, "state"], state: is } : {};
       } }) : done;
       return written(response, { ...logged, conflict: done.conflict });
     } catch (error) {
