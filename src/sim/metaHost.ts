@@ -58,17 +58,20 @@ function merged({ base, files: mine }: Commit, files: Files): Map<string, MetaFi
     const was = base.get(id);
     const other = files.get(id);
     if (own === was) continue;
+    // A side that removed a version put aside settled the conflict, also when it kept the text (#676).
+    const settled = (side: MetaFiles): boolean => [...(was?.aside?.keys() ?? [])].some((name) => !side.aside?.has(name));
     if (!other || other === was) {
       next.set(id, own);
       continue;
     }
     const log = mergeLogs(was?.log ?? "", own.log, other.log);
     if (!log.ok) throw new Error(log.problem);
-    const conflict = own.itemMd !== was?.itemMd && other.itemMd !== was?.itemMd && own.itemMd !== other.itemMd;
+    const chose = (side: MetaFiles): boolean => side.itemMd !== was?.itemMd || settled(side);
+    const conflict = chose(own) && chose(other) && own.itemMd !== other.itemMd;
     // A version that one side settled is gone; the others of both sides stay.
     const aside = new Map([...(own.aside ?? []), ...(other.aside ?? [])].filter(([name]) => !was?.aside?.has(name) || (own.aside?.has(name) && other.aside?.has(name))));
     if (conflict) aside.set(conflictName(blobOf(own.itemMd)), own.itemMd);
-    next.set(id, { itemMd: other.itemMd === was?.itemMd ? own.itemMd : other.itemMd, log: log.text, ...(aside.size > 0 ? { aside } : {}) });
+    next.set(id, { itemMd: chose(other) ? other.itemMd : own.itemMd, log: log.text, ...(aside.size > 0 ? { aside } : {}) });
   }
   return next;
 }

@@ -66,4 +66,21 @@ describe("the simulator's meta branch host", () => {
     await assert.rejects(b.host.write!.appendLog!(ref, { kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: "2026-11-25T12:00:00Z" } }, { onlyShared: true }), /did not answer/);
     assert.equal(b.clone.commits.length, 0);
   });
+
+  test("two people settle one conflict differently, one with the current version: both choices wait again, whoever pushes first (#676)", async () => {
+    for (const first of ["keeps", "swaps"]) {
+      const { remote, a, b, pass, aside } = await twoMachines();
+      await a.host.write!.editWork!(ref, { title: "Tides by month" });
+      await b.host.write!.editWork!(ref, { title: "Tides by day" });
+      pass(61);
+      const there = (await a.host.write!.conflictVersions!(ref))!;
+      await b.host.work!.listWork();
+      const settle = (m: typeof a, text: string) => m.host.write!.resolveConflict!(ref, text, there.aside.map((each) => each.id));
+      const [keeps, swaps] = [() => settle(a, there.current!), () => settle(b, there.aside[0]!.text)];
+      await (first === "keeps" ? keeps() : swaps());
+      await (first === "keeps" ? swaps() : keeps());
+      const titles = [remote.files.get(ID)!.itemMd, ...aside()].map((text) => /title: (.*)/.exec(text)?.[1]?.replaceAll('"', ""));
+      assert.deepEqual(titles.sort(), ["Tides by day", "Tides by month"], `${first} first`);
+    }
+  });
 });
