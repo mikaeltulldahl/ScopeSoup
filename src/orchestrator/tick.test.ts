@@ -9040,7 +9040,7 @@ test("a step whose work cannot be looked for, as the remote cannot be read, says
   };
   const reason = () => buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).find((each) => each.ref.id === "1")?.reason ?? "";
   for (let n = 0; n < 2; n++) {
-    assert.match((await w.run()).idle ?? "", /1 waits: origin could not be read/);
+    assert.match((await w.run()).idle ?? "", /the git remote could not be read or written; 1 item waits for it\.$/);
     assert.match(reason(), /waits until the git remote can be read again.*origin could not be read/);
     w.clock.ms += 60_000;
   }
@@ -9050,6 +9050,31 @@ test("a step whose work cannot be looked for, as the remote cannot be read, says
   assert.deepEqual(w.runner.requests.map((request) => request.role), ["implement"]);
   assert.equal(w.job("1")?.remoteUnread, undefined);
   assert.equal(w.events("orchestrator.remote_read").length, 1);
+});
+
+test("with the git remote gone, cards wait for it and not for a slot, and the status line says so once (#646)", async () => {
+  const w = world(config({ settings: CEILING_4 }), [item("1"), item("2"), item("3")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.store.addUsageSample(usage(0.1, 0.1));
+  w.onClaim = () => {
+    throw new WriteLater("the claim could not be shared with the other machines (git fetch failed: fatal: '/srv/remote.git' does not appear to be a git repository)");
+  };
+  const reasons = () => buildBoard({ ...loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), level: 2 }, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).map((each) => each.reason);
+  assert.equal((await w.run()).idle, "Nothing was started because the git remote could not be read or written; 3 items wait for it.");
+  assert.deepEqual(reasons(), Array(3).fill("triage next; waits until the git remote can be read and written again, and goes on by itself"));
+  // An Item held by something of its own in the same tick is still said by name, and its card does not blame the remote.
+  w.runner.takeWorkspace = async (target) => (target.id === "1" ? "no clone of the pool is free" : null);
+  w.clock.ms += 60_000;
+  assert.equal((await w.run()).idle, "Nothing was started because 1 waits: no clone of the pool is free; the git remote could not be read or written; 2 items wait for it.");
+  assert.equal(reasons().filter((reason) => /git remote/.test(reason)).length, 2);
+  w.runner.takeWorkspace = async () => null;
+  // Git's own words are in Activity.
+  assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", /does not appear to be a git repository/);
+  w.onClaim = undefined;
+  w.clock.ms += 60_000;
+  assert.ok((await w.run()).started.length > 0);
+  assert.ok(reasons().every((reason) => !/git remote/.test(reason)));
 });
 
 test("a step whose log revision the remote does not have does not start until it arrives, or a person moves it to To do (#344)", async () => {

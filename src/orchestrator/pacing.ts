@@ -222,6 +222,8 @@ export interface PacingState {
   caps: WaitingCaps;
   /** Why starts waited in the last tick that wanted to start something ("new triage waits: ..."). */
   waits: string[];
+  /** The Items (keys) that did not start in the last tick as the git remote could not be read or written: their cards say so (#646). */
+  remoteWaits?: string[];
   /** Triage again on Scope Soup's own choice (#217): the share of use it took in the last week, its share, and whether one more fits. */
   retriage?: { used: number; share: number; reason: string };
 }
