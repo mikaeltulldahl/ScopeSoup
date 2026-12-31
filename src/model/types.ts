@@ -247,7 +247,10 @@ export interface OpenQuestion {
   rewrite?: { round: number; questions: string[] };
   /** The park that asked it (a meta-branch log's `set`): an answer names it too, as two parks of one instant may ask the same text. */
   set?: string;
-  /** Its asker had lost the Item to the machine that holds it now before the question reached the others: that machine goes on, and nothing waits for an answer. */
+  /**
+   * Shared only after another machine had claimed the Item: the machine that asked was offline and had lost it. The other machine holds
+   * the Item, or waits for answers to its own question, so no work waits for an answer to this one.
+   */
   late?: true;
   /** It is a person's review of the approved change (#462; a question comment's `parked`, GitHub and Jira). */
   review?: true;

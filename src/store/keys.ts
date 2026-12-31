@@ -16,6 +16,8 @@ export const KEYS = {
   sync: "sync",
   /** JSON `MergeQueueNote`: who held the merge queue lease when this machine last looked. */
   mergeQueueNote: "mergeQueueNote",
+  /** JSON `{ batch, cut? }`: the merge queue's check that runs on this machine, or was cut off (store/queueCheck.ts); "" when none. */
+  queueCheck: "queue.check",
   /** JSON: the units of the limited resources this machine holds, what waits for them, and what other machines held (`resources.ts`). */
   resources: "resources",
   /** The orchestrator's idle reason ("Nothing was started because ..."), written while nothing starts and emptied when something does. */

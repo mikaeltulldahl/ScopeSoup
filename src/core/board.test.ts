@@ -114,6 +114,12 @@ test("the your-turn list is a person's, ordered by what it unblocks", () => {
   ]);
 });
 
+test("a batch whose check was cut off shows no bar, and says when it runs again", () => {
+  const [bisecting] = buildBoard({ ...sample(), cutCheck: "5", mergeQueue: "paused" }, now).queue.batches;
+  assert.equal(bisecting!.progress.state, "finished");
+  assert.equal(bisecting!.words, "its check was cut off and runs again when the merge queue is resumed (Resume on Merge queue)");
+});
+
 test("batches are boxes: members in chain order, one progress, the bisect with its probes and suspect", () => {
   const { queue } = buildBoard(sample(), now);
   assert.deepEqual(queue.batches.map((each) => each.name), ["batch 5", "batch 6"]);

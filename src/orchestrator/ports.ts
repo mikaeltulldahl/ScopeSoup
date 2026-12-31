@@ -217,15 +217,15 @@ export interface Actions {
   /**
    * Replaces the item's description on its host with text a person accepted from the triage's rewrite, on a host whose
    * items are issues (GitHub, with writes on). Only the body changes. Throws when the host refuses; false when the item is not on
-   * this host. Absent where the host cannot do it.
+   * this host. Absent where the host cannot do it. `madeFrom` as `WritePort.editWork` has it.
    */
-  replaceDescription?(item: Ref, text: string): Promise<boolean>;
+  replaceDescription?(item: Ref, text: string, madeFrom?: (body: string) => boolean): Promise<boolean>;
   /**
    * Changes the title, description, verification, state or priority of an item on a host whose items are issues (GitHub,
    * with writes on): the calls, then a re-read that must show them. Throws when the host refuses or did not apply it; false when
-   * the item is not on this host.
+   * the item is not on this host. `madeFrom` as `WritePort.editWork` has it.
    */
-  editItem?(item: Ref, patch: WorkPatch): Promise<boolean>;
+  editItem?(item: Ref, patch: WorkPatch, madeFrom?: (body: string) => boolean): Promise<boolean>;
   /**
    * A person's size and paths for the item (#369), as a `scope` line in Scope Soup's records of the issue (GitHub, Jira, with writes on),
    * which every machine reads; then a re-read. `person` is who set them. Throws when the host refuses; false when the item is not on this host.

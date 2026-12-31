@@ -45,6 +45,8 @@ interface Site {
   /** An Item's file on the remote. */
   file: (name: string) => string;
   names: () => string[];
+  /** How many commits the remote's meta branch has. */
+  commits: () => number;
   page: () => Promise<ItemPage>;
 }
 
@@ -110,6 +112,7 @@ async function on(run: (site: Site) => Promise<void>): Promise<void> {
       },
       file: (name) => origin.git(["cat-file", "-p", `${DEFAULT_META_REF}:items/${item.id}/${name}`]),
       names: () => origin.git(["ls-tree", "--name-only", `${DEFAULT_META_REF}:items/${item.id}`]).split("\n"),
+      commits: () => Number(origin.git(["rev-list", "--count", DEFAULT_META_REF])),
       page: async () => (await (await fetch(`${url}/api/item?ref=${ref}`)).json()) as ItemPage,
     });
   } finally {
@@ -165,7 +168,39 @@ test("Accept works offline; a description changed elsewhere meanwhile puts the I
   keptBoth(site);
 }));
 
+// The page was opened before the other machine's text was read here: `was` is the description it showed.
+const MINE = "Heights and times, for Ada.";
+const FROM_PAGE: Record<string, [string, Record<string, unknown>]> = {
+  "an edit of the Item": ["/api/item/edit", { body: MINE }],
+  "a person's own version of the triage's rewrite": ["/api/rewrite", { parkedAt: AT, answers: [], action: "edit", text: MINE }],
+  "a person's own version of another triage's rewrite": ["/api/proposed-rewrite", { at: AT, action: "edit", text: MINE }],
+};
 const propose = ({ store, ref }: Site): void => writeProposedRewrites(store, { [ref]: { askedBy: "triage of A-9", from: "metaBranch:work:A-9", original: OLD, text: REWRITE, at: AT } });
+
+for (const [name, [path, body]] of Object.entries(FROM_PAGE)) {
+  test(`${name} is refused on a page that showed an older description, and taken on one that shows the newest`, () => on(async (site) => {
+    propose(site);
+    await site.theyEdit();
+    await site.share();
+    await site.read();
+    assert.deepEqual(await site.post(path, { ...body, was: OLD }), { status: 409, code: "BODY_CHANGED" });
+    assert.match(site.file("item.md"), new RegExp(THEIRS));
+    assert.equal((await site.post(path, { ...body, was: THEIRS })).status, 200);
+    assert.match(site.file("item.md"), new RegExp(MINE));
+  }));
+}
+
+test("an edit of the Item is refused for a description that this machine fetched and its board has not read; taken, it is one commit with its log line", () => on(async (site) => {
+  await site.theyEdit();
+  await site.share();
+  assert.deepEqual(await site.post("/api/item/edit", { body: MINE, was: OLD }), { status: 409, code: "BODY_CHANGED" });
+  assert.match(site.file("item.md"), new RegExp(THEIRS));
+  assert.deepEqual(site.names(), ["item.md"], "no line of an edit");
+  const before = site.commits();
+  assert.equal((await site.post("/api/item/edit", { body: MINE, was: THEIRS })).status, 200);
+  assert.match(site.file("log.jsonl"), /"kind":"edited"/);
+  assert.equal(site.commits(), before + 1, "no save is written in half");
+}));
 
 test("Accept of another triage's rewrite is refused for a description that this machine fetched and its board has not read", () => on(async (site) => {
   propose(site);
