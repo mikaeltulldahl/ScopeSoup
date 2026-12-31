@@ -103,6 +103,27 @@ test("fold: the change from revision, review, check and merged; a later revision
   assert.equal(reopened.revisions.length, 2);
 });
 
+test("fold: a question is late when another machine's agent had taken the Item in the file before it, whatever the clocks say", () => {
+  const [a, b] = ["laptop-a", "laptop-b"].map((machine) => ({ who: "scopesoup", machine, agent: true }));
+  const at = (time: string) => `2026-11-18T${time}:00Z`;
+  const claim = (by: object | undefined, from: string, until: string) => ({ at: at(from), by, kind: "claimed", until: at(until) });
+  const asked = { at: at("10:02"), by: b, kind: "question", question: "Which one?", set: "1@x" };
+  const late = (...lines: object[]) => fold(jsonl(...lines)).openQuestions.map((line) => line.late === true);
+  const first = claim(b, "10:00", "12:00");
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked), [true], "asked offline, brought after the claim");
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, claim(a, "14:00", "16:00")), [true], "a renewal takes nothing");
+  assert.deepEqual(late(first, asked, claim(a, "13:00", "15:00")), [false], "the claim could read it");
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, { at: at("14:00"), by: a, kind: "released" }), [false], "nobody works on it");
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, claim(a, "15:30", "17:30")), [false], "its claim had run out, and the new one could read it");
+  assert.deepEqual(late(first, asked), [false], "its asker holds the Item");
+  const split = { ...asked, proposal: { id: "abc12345", reason: "Two things in one.", ops: [{ op: "create", item: "new-1", title: "One" }] } };
+  assert.equal(fold(jsonl(split)).openQuestions[0]?.proposal?.id, "abc12345");
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), split), [true], "a proposed restructuring too");
+  const begun = { at: at("13:30"), by: { who: "robin", machine: "laptop-a" }, kind: "restructuring", id: "abc12345", until: at("14:00"), take: "t1" };
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), split, begun), [false], "a person has begun to carry it out");
+  assert.deepEqual(late(first, { at: at("13:00"), by: { who: "robin", machine: "laptop-a" }, kind: "claimed", until: at("15:00") }, asked), [false], "a person holds it");
+});
+
 test("fold: a question stays open until answered, by `to` or else the newest open one", () => {
   const q = (minute: number, question: string) => ({ at: `2026-11-18T12:0${minute}:00Z`, by: agent, kind: "question", question, options: ["a", "b"], recommendation: "a" });
   const one = fold(jsonl(q(0, "First?"), q(1, "Second?")));
