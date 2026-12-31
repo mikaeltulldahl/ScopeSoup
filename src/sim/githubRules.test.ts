@@ -971,4 +971,35 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("H6: seed 4020 at level 4, shrunk (#629): a question deleted while its implementor holds for a quick answer: the work only here is pushed before the job goes", async () => {
+    await holdsOnMachines("H6", 4020, { machines: 2, items: 3, level: 4, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "reopen", v: 910595 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 843474 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1002", v: 750989 } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "comment", v: 450353 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "answer", item: "1002", v: 589721 } },
+      { m: 0, kind: "act", a: { kind: "person-refs", v: 496861 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1003", v: 278007 } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1001", v: 388719 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 1000 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1001", v: 55905 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "pick", item: "1003", v: 514727 },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 1000 } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "delete-comment", v: 511989 } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });
