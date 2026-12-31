@@ -508,7 +508,7 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
   return { actor: "runner", tone: progress.likelyStuck ? "blocked" : "moving", since: progress.startedAt ?? batch.startedAt, reason: `in ${name}, checking: ${progress.words}` };
 }
 
-/** "from the triage of A-3" and the first question, when other Items' agents asked them all (#515); else undefined. */
+/** For a card: "from the triage of A-3", and the first question without its asker. Undefined unless sessions on other Items asked every question (#515). */
 function fromOthers(questions: readonly string[]): { from: string; first: string } | undefined {
   const others = otherAskers(questions);
   return others ? { from: `from ${others.askers.map((each) => (each.startsWith("the ") ? each : `the ${each}`)).join(" and ")}`, first: others.questions[0]! } : undefined;

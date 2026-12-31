@@ -450,9 +450,10 @@ export interface Job {
    */
   epoch?: number;
   /**
-   * Questions other Items' agents asked about this Item (`writeAboutOthers`), not a person's pick, made the job or sent it back to its
-   * triage. Their answers let it go on there with the work it has (`releaseIn`). In Backlog the triage does not run again with the
-   * answers (#221): the tick closes the job, and the answers wait for the triage after a move to To do.
+   * A session on another Item asked questions about this one (`writeAboutOthers`), and that made this job or sent it back to its triage;
+   * no person started it. When a person has answered, the job goes on at its triage and keeps its branch and implementor's session
+   * (`releaseIn`). For an Item in Backlog the tick closes the job instead, as nothing is triaged there (#221): the answers stay with the
+   * Item, for its triage after a person moves it to To do.
    */
   othersAsked?: true;
   /** How many times review sent the change back with `changes` (not merging failures): the step-up of the implementor's model reads it. */
@@ -1340,7 +1341,7 @@ function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
   return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
 }
 
-/** The job is parked at its triage on questions other Items' agents asked, with no rewrite (`writeAboutOthers`, #515). */
+/** The job waits for a person to answer questions that a session on another Item asked, and no rewrite of the description came with them (`writeAboutOthers`, #515). */
 function othersQuestions(job: Job): boolean {
   const ask = askOf(job);
   return job.othersAsked === true && stepAt(job) === "triage" && (ask?.is === "question" || ask?.is === "questions");

@@ -438,9 +438,10 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
 }
 
 /**
- * Closes a job whose questions from other Items' agents a person answered, while its Item is in Backlog: its triage does not run again
- * there (#221), as `afterRewrite` closes it after answers that keep the recommendations. Asked at the start of the tick, and again when
- * the tick itself reads the answers, so it starts nothing from them. True when the job is no longer to be acted on in this tick.
+ * Closes the job of an Item in Backlog once a person has answered what a session on another Item asked about it: without this the triage
+ * would start, and in Backlog nothing starts that a person did not ask for (#221). Called at the start of the tick, and again right
+ * after the tick has read new answers from the host. Returns true when the tick must leave this job alone: it is closed, or a person
+ * changed it meanwhile. Returns false, and does nothing, for every other job.
  */
 async function closeInBacklog(ctx: Context, key: string, job: Job, item: WorkItem): Promise<boolean> {
   if (!item.backlog || !job.othersAsked || pickedFor(job, "triage") || waitingStep(phaseOf(job)) !== "triage" || settledOf(job) !== undefined) return false;

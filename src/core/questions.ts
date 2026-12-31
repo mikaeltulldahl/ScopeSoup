@@ -24,10 +24,16 @@ export function linkQuestion(self: string, type: LinkType, that: string, title: 
 
 const ASKED_BY = / \(asked by ((?:triage|the implementor) of [^\s()]+)\)$/;
 
-/** A question another Item's agent asked (`asker`: "triage of A-3"), as it is written on this Item: the text is all that other machines and hosts have of who asked. */
+/**
+ * The text of a question about this Item that a session on another Item asked, with who asked at its end: `asker` is "triage of A-3".
+ * No field holds who asked: other machines, GitHub and Jira get only this text, and `otherAskers` reads the asker back from it.
+ */
 export const askedByOther = (question: string, asker: string): string => `${question.trim()} (asked by ${asker})`;
 
-/** Who asked, when every one of `questions` is another Item's agent's (`askedByOther`), and the questions without those words; else null. */
+/**
+ * Reads what `askedByOther` wrote: who asked (each once), and the questions without "(asked by ...)". Null when `questions` is empty or
+ * one of them does not end so, as a question from this Item's own session does.
+ */
 export function otherAskers(questions: readonly string[]): { askers: string[]; questions: string[] } | null {
   const found = questions.map((each) => ASKED_BY.exec(each.trim()));
   if (found.length === 0 || found.some((each) => !each)) return null;
