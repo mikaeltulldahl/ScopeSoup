@@ -55,7 +55,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { leftInLog, othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { askedWhileWritesOff, othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -488,7 +488,7 @@ const KEPT_HERE = "it stays on Scope Soup's board.";
 export function askedInRecord(ctx: Context, job: Job, item: WorkItem): boolean {
   const parked = parkedOf(job);
   if (!parked || (parked.as !== "needs-decision" && parked.as !== "needs-review") || parked.questions || rewritePosted(job) || parked.reason.endsWith(KEPT_HERE)) return false;
-  return ctx.deps.actions.askQuestions !== undefined && leftInLog(item) !== undefined;
+  return ctx.deps.actions.askQuestions !== undefined && askedWhileWritesOff(item) !== undefined;
 }
 
 /** Asks it on the host, as it would be asked now; a post that fails is tried again or escalated as any other. */

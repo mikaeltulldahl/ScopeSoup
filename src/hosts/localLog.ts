@@ -76,8 +76,9 @@ export function withLogLines(item: WorkItem, lines: readonly LogRecord[]): WorkI
 }
 
 /**
- * Whether open issues in the store were read while writes to `host` were the other way (#551): with their record as their log, or without. An
- * issue nothing changed on would be read as it was until the next full pass, so the first pass is a full one.
+ * Whether writes to a GitHub or Jira `host` were turned on or off since the store read its open issues (#551). With writes off an issue has
+ * Scope Soup's own record of it as its log, with writes on it has none. A sync reads only the issues that changed on the host, so the others would keep the old
+ * form, and what the agents asked or decided could be missing: when this is true, the first sync reads every issue.
  */
-export const readOtherwise = (host: Host, items: readonly WorkItem[]): boolean =>
+export const readBeforeWritesSwitched = (host: Host, items: readonly WorkItem[]): boolean =>
   items.some((item) => isIssue(item) && item.ref.host === host.info.id && item.state !== "done" && item.state !== "abandoned" && (host.info.logOnly ? !item.log && (item.hostRecord?.log.length ?? 0) > 0 : item.log !== undefined));

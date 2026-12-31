@@ -225,11 +225,11 @@ function fromSet(job: Job, question: OpenQuestion): string {
 }
 
 /**
- * A GitHub or Jira Item, read with writes on, whose record still asks a person something from when they were off (#551): the Item with its
- * record as its log, as it was read then. Undefined once the question is a comment there, something newer was asked or answered on the host, or the
- * work went on or started again since. With writes on no question is written in the record. Pure.
+ * For a GitHub or Jira Item now that Scope Soup may write to its host: a question it asked while it might not (#551) is only in Scope Soup's
+ * record, not in a comment, and may still wait for a person. Then this is the Item with that record as its log, as it was read then. Undefined
+ * when no such question waits: it is a comment by now, something newer was asked or answered on the host, or the work went on or started again. Pure.
  */
-export function leftInLog(item: WorkItem): WorkItem | undefined {
+export function askedWhileWritesOff(item: WorkItem): WorkItem | undefined {
   const log = item.hostRecord?.log ?? [];
   if (item.log || item.state === "done" || item.state === "abandoned" || !log.some((line) => line.kind === "question")) return undefined;
   const { openQuestions, ...rest } = item;
@@ -258,7 +258,7 @@ export function leftInLog(item: WorkItem): WorkItem | undefined {
  */
 export function jobFromHost(item: WorkItem): Job | null {
   if (item.state === "done" || item.state === "abandoned") return null;
-  const left = leftInLog(item);
+  const left = askedWhileWritesOff(item);
   // The log names a rewrite's round and not its text: with the job gone there is nothing to accept, and its triage runs again.
   if (left && left.log?.findLast((line) => line.kind === "question" && isScopeSoup(line))?.fields.rewrite === undefined) return jobFromLog(left);
   const record = item.hostRecord;
@@ -600,7 +600,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     if (read === WAS_CLOSED) {
       if (heldElsewhere(item)) continue;
       known[key] = othersLines(claimant, item) + personScopes(item);
-      if (item.needsDecision || leftInLog(item)) fresh.push(item);
+      if (item.needsDecision || askedWhileWritesOff(item)) fresh.push(item);
       continue;
     }
     // A person's size counts too: set after the log was read, it may take an answered question about a split past triage (#485).

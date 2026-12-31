@@ -95,8 +95,9 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
 }
 
 /**
- * Why Scope Soup does not start with these hosts, or null: the project is in multiplayer and one of them may not be written (#551). A file with
- * both is refused where it is read (validate.ts); this is for a host the environment names. The item commands may still read it.
+ * Why Scope Soup must not run like this, in words for the person, or null: several machines work on the project, and Scope Soup may not write to one of
+ * its hosts (#551). Each machine would keep its log to itself, and none would see what the others do. This looks at hosts that environment
+ * variables name; validate.ts refuses the same in a configuration file. The item commands do not ask this, as they may read such a host.
  */
 export function writesOffRefusal(config: ProjectConfig, settings: HostSettings): string | null {
   const kind = [settings.github, settings.meta].find((host) => host?.write === false)?.kind;

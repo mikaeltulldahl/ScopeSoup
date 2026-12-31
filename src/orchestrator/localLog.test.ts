@@ -10,8 +10,8 @@ import { createGitHubHost } from "../hosts/github/index.ts";
 import { writable } from "../hosts/jira/testHost.ts";
 import { readyItems } from "./candidates.ts";
 import { parkedOf } from "./jobs.ts";
-import { jobFromHost, leftInLog } from "./recover.ts";
-import { logInRecords, logLinesOnly, readOtherwise, withLogLines } from "../hosts/localLog.ts";
+import { jobFromHost, askedWhileWritesOff } from "./recover.ts";
+import { logInRecords, logLinesOnly, readBeforeWritesSwitched, withLogLines } from "../hosts/localLog.ts";
 import { memoryRecords } from "../hosts/memoryRecords.ts";
 import { foldRecord } from "../hosts/records.ts";
 
@@ -100,7 +100,7 @@ for (const [name, make] of Object.entries(worlds)) {
       const parked = parkedOf(jobFromHost(read)!);
       assert.deepEqual([parked?.as, parked?.reason, parked?.questions], ["needs-decision", "Metres?", undefined]);
       await on().write!.logLine!(item, { kind: "session", fields: { role: "triage", outcome: "succeeded", summary: "Fine.", next: "implement" } });
-      assert.equal(leftInLog((await on().work!.getWork(item))!), undefined);
+      assert.equal(askedWhileWritesOff((await on().work!.getWork(item))!), undefined);
     });
 
     test("once writes are on, a decision in the log can still be settled, and stays settled when they are off again", async () => {
@@ -120,7 +120,7 @@ for (const [name, make] of Object.entries(worlds)) {
       await host.write!.appendLog!(item, { kind: "session", by: AGENT, at: T(1), fields: { role: "triage", outcome: "succeeded", summary: "Fine." } });
       const off = { ...(await host.work!.getWork(item))!, state: "todo" as const };
       const now = { ...(await on().work!.getWork(item))!, state: "todo" as const };
-      assert.deepEqual([readOtherwise(host, [off]), readOtherwise(on(), [off]), readOtherwise(host, [now]), readOtherwise(on(), [now])], [false, true, true, false]);
+      assert.deepEqual([readBeforeWritesSwitched(host, [off]), readBeforeWritesSwitched(on(), [off]), readBeforeWritesSwitched(host, [now]), readBeforeWritesSwitched(on(), [now])], [false, true, true, false]);
     });
 
     test("a line owed from an earlier time is written once", async () => {

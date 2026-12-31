@@ -32,7 +32,7 @@ import { syncHost } from "../sync/syncHost.ts";
 import type { Host, NewWork, WriteOutcome, WritePort } from "../ports/host.ts";
 import { FakeGit, PATHS } from "./git.ts";
 import type { StashEntry } from "./git.ts";
-import { logLinesOnly, readOtherwise } from "../hosts/localLog.ts";
+import { logLinesOnly, readBeforeWritesSwitched } from "../hosts/localLog.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import { serializeItem } from "../hosts/metaBranch/serialize.ts";
 import type { RestructureOp } from "../model/restructure.ts";
@@ -475,7 +475,7 @@ export class SimWorld {
   }
 
   private makeActions(): ReturnType<typeof createHostActions> {
-    if (this.github) this.polls = createSync({ store: this.store, hosts: [this.host], intervalMs: 30_000, now: () => new Date(this.ms), setTimer: () => () => undefined, fullEvery: FULL_EVERY, fullFirst: readOtherwise(this.host, this.items()) ? [this.host.info.id] : [] });
+    if (this.github) this.polls = createSync({ store: this.store, hosts: [this.host], intervalMs: 30_000, now: () => new Date(this.ms), setTimer: () => () => undefined, fullEvery: FULL_EVERY, fullFirst: readBeforeWritesSwitched(this.host, this.items()) ? [this.host.info.id] : [] });
     return createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
   }
 
