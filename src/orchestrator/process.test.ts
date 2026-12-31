@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { realProcesses } from "./process.ts";
+import { realProcesses, sessionProcess } from "./process.ts";
 
 const TREE = `
 const { spawn } = require("node:child_process");
@@ -82,4 +82,20 @@ test("on Windows a .cmd shim is refused with a clear error instead of EINVAL", {
   writeFileSync(shim, "@echo off\r\n");
   assert.throws(() => realProcesses.spawn(shim, [], { cwd: dir, env: process.env, stdin: false }), /shim/);
   assert.throws(() => realProcesses.spawn("claude", [], { cwd: dir, env: { Path: dir }, stdin: false, advice: { shim: "Set agent.path.", missing: "Install it." } }), /shim[\s\S]*Set agent\.path\./);
+});
+
+test("a pid is a session's process only when it was created as the session started and before it ended", async () => {
+  const started = Date.parse("2026-11-18T10:00:00Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const session = { pid: 4242, startedAt: iso(started), finishedAt: iso(started + 3000) };
+  const state = async (created: number | null, over: { alive?: boolean; boot?: number; session?: typeof session } = {}) =>
+    (await sessionProcess({ isAlive: () => over.alive ?? true, bootTimeMs: () => over.boot ?? started - 3600_000, startTimeMs: async () => created }, over.session ?? session)).state;
+  assert.equal(await state(started, { alive: false }), "gone");
+  assert.equal(await state(started - 200), "own");
+  assert.equal(await state(started + 2000), "own");
+  assert.equal(await state(started + 3001), "another", "created after the session ended");
+  assert.equal(await state(started + 60_000), "another");
+  assert.equal(await state(started - 3600_000), "another");
+  assert.equal(await state(null), "unknown");
+  assert.equal(await state(null, { boot: started + 1 }), "another", "the machine restarted since");
 });
