@@ -535,6 +535,26 @@ export function readAgain(store: Store, key: string): void {
   if (read !== undefined) store.setValue(SEEN_KEY, JSON.stringify(seen));
 }
 
+/** Whether no tick read the Items' logs in this store yet: it is new, or the one before it was lost. */
+export const isNewStore = (store: Store): boolean => (store.getValue(SEEN_KEY) ?? null) === null;
+
+/**
+ * Whose the commits are that the Item's branch has on this machine only, by what the Item's log says after this machine's agents last
+ * claimed the Item or ended a session on it. `"ours"`: no person claimed the Item or set the work aside since, so they are those agents'
+ * and may be pushed. "a person had it since": a person claimed it, and the commits may be theirs. "a person set that work aside since": a
+ * person's To do, Triage or Start over, or a close. Null: this machine's agents never worked on it, or it is on an issue host, whose
+ * record does not show a person's claim. Pure.
+ */
+export function workFoundHere(claimant: string | undefined, item: WorkItem): "ours" | "a person had it since" | "a person set that work aside since" | null {
+  const log = item.log ?? [];
+  // Not a release: it is written after a To do too.
+  const last = log.findLastIndex((line) => (line.kind === "claimed" || line.kind === "session") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
+  if (last < 0) return null;
+  const since = log.slice(last + 1);
+  if (since.some((line) => line.kind === "claimed" && !line.by.agent)) return "a person had it since";
+  return since.some(resetsWork) ? "a person set that work aside since" : "ours";
+}
+
 /** Whether an Item's log was read for a job already: one whose job was dropped in this tick (`readAgain`) is read by the next, and not started as new before. */
 export function logsRead(store: Store): (item: WorkItem) => boolean {
   const seen = readSeen(store);

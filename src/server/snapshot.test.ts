@@ -4,6 +4,8 @@ import { KEYS } from "../store/keys.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "./snapshot.ts";
 import type { WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
+import { writeOwedPushes } from "../orchestrator/owedPushes.ts";
 import { writePacing } from "../orchestrator/pacing.ts";
 
 test("the snapshot carries the orchestrator's idle reason, and has none when it is empty", () => {
@@ -29,4 +31,23 @@ test("the snapshot carries what waits for a person, counted now, with the caps o
   put(item("2", { needsDecision: true }), item("3", { draft: true }));
   assert.equal(loadSnapshot(store, new Date().toISOString()).waiting?.count, 3);
   store.close();
+});
+
+test("an owed push says who has the Item when that is not this machine (#672)", () => {
+  const store = openStore(":memory:");
+  try {
+    const now = Date.now();
+    const ref = { host: "metaBranch", kind: "work" as const, id: "A-1" };
+    const claimed = (machine: string, until: number): void => void store.put({ ref, title: "One", state: "todo", labels: [], assignees: [], blockedBy: [], holder: { actor: { id: `scopesoup@${machine}`, name: `scopesoup on ${machine}`, bot: true }, until: new Date(until).toISOString() } } as unknown as WorkItem, "test", new Date(now).toISOString());
+    writeOwedPushes(store, [{ item: refKey(ref), branch: "scopesoup/A-1", error: "refused", since: new Date(now).toISOString() }]);
+    const heldBy = (): string | undefined => loadSnapshot(store, new Date(now).toISOString(), "scopesoup@laptop-a").owedPushes?.[0]?.heldBy;
+    claimed("laptop-b", now + 3_600_000);
+    assert.equal(heldBy(), "scopesoup on laptop-b");
+    claimed("laptop-b", now - 1000);
+    assert.equal(heldBy(), undefined, "its claim ran out");
+    claimed("laptop-a", now + 3_600_000);
+    assert.equal(heldBy(), undefined, "this machine keeps it");
+  } finally {
+    store.close();
+  }
 });

@@ -177,6 +177,8 @@ export interface EditOptions extends SharedWrite {
    * the item stays in conflict. Without it an item in conflict cannot be edited.
    */
   resolveConflict?: { supersedes: string[] };
+  /** Lines for the item's log, in the same commit. */
+  lines?: readonly LineWrite[];
 }
 
 export interface ItemVersions {
@@ -1068,6 +1070,26 @@ export function createWriter(config: WriterConfig): Writer {
     return { id, commit: done.commit, changed: done.changed, conflict, sharing, ...(moved ? { movedFrom: moved.from } : {}) };
   }
 
+  /** The log of `id` with `lines` after `old`, which is refused when it does not only append or is too large. `at` is the time of a line that has none. */
+  function appended(id: string, old: string, lines: readonly LineWrite[], at: string): string {
+    // Worked out again on every try (a write retried after another writer moved the ref reads the log afresh). Lines of one batch
+    // each read the log from before the write, not each other.
+    const read = lines.some((one) => one.fieldsFrom) ? loggedLines(parseLog(old).entries) : [];
+    const texts = lines.map((one) => {
+      const fields = one.fieldsFrom ? { ...one.fields, ...one.fieldsFrom(read) } : one.fields;
+      return serializeLogLine({ at: one.at ?? at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(fields ? { fields } : {}) });
+    });
+    // The same line twice is one line: it is not written again.
+    const had = logLines(old);
+    const fresh = texts.filter((text, index) => !had.includes(text) && texts.indexOf(text) === index);
+    if (fresh.length === 0) return old;
+    const next = appendLines(old, fresh);
+    const problem = appendOnlyProblem(old, next);
+    if (problem) throw new RefusedWrite(`The log of ${id} is append-only: ${problem}.`);
+    if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The log of ${id} would be over ${maxAppend} bytes; nothing more is appended to it.`);
+    return next;
+  }
+
   /** Takes the fetched history that was refused: see `Writer.accept`. */
   async function acceptIncoming(): Promise<AcceptReport> {
     if (remote === null) throw new Error("There is no remote, so there is nothing fetched to accept.");
@@ -1321,6 +1343,7 @@ export function createWriter(config: WriterConfig): Writer {
         await refuseMovedId(id);
         const supersedes = new Set(options.resolveConflict?.supersedes ?? []);
         if (options.resolveConflict && supersedes.size === 0) throw new RefusedWrite("A resolution must name the versions put aside that it settles (their blob ids, as versions() gives them).");
+        const at = now();
         return write(async (state) => {
           const path = `items/${id}/item.md`;
           const current = await state.text(path);
@@ -1341,6 +1364,12 @@ export function createWriter(config: WriterConfig): Writer {
           // Only the versions the person saw and settled go; one that came in since stays.
           const settled = aside.filter((file) => supersedes.has(state.tree.get(file)?.sha ?? ""));
           for (const file of settled) changes.set(file, null);
+          if (options.lines) {
+            const log = `items/${id}/log.jsonl`;
+            const old = (await state.text(log)) ?? "";
+            const next = appended(id, old, options.lines, at);
+            if (next !== old) changes.set(log, { text: next });
+          }
           return { id, message: `${id}: ${settled.length > 0 ? "resolve the conflict in item.md" : "edit item.md"}`, changes };
         }, options);
       });
@@ -1367,21 +1396,8 @@ export function createWriter(config: WriterConfig): Writer {
           const path = `items/${id}/log.jsonl`;
           const old = (await state.text(path)) ?? "";
           if (unlessHeld && held(old)) throw new WriteLater(GIVEN_UP);
-          // Worked out again on every try (a write retried after another writer moved the ref reads the log afresh). Lines of one batch
-          // each read the log from before the write, not each other.
-          const read = each.some((one) => one.fieldsFrom) ? loggedLines(parseLog(old).entries) : [];
-          const texts = each.map((one) => {
-            const fields = one.fieldsFrom ? { ...one.fields, ...one.fieldsFrom(read) } : one.fields;
-            return serializeLogLine({ at: one.at ?? at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(fields ? { fields } : {}) });
-          });
-          // The same line twice is one line: it is not written again.
-          const had = logLines(old);
-          const fresh = texts.filter((text, index) => !had.includes(text) && texts.indexOf(text) === index);
-          if (fresh.length === 0) return { id, message: "", changes: new Map() };
-          const next = appendLines(old, fresh);
-          const problem = appendOnlyProblem(old, next);
-          if (problem) throw new RefusedWrite(`The log of ${id} is append-only: ${problem}.`);
-          if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The log of ${id} would be over ${maxAppend} bytes; nothing more is appended to it.`);
+          const next = appended(id, old, each, at);
+          if (next === old) return { id, message: "", changes: new Map() };
           return { id, message: `${id}: append ${[...new Set(each.map((one) => one.kind))].join(", ")}`, changes: new Map<string, PathChange>([[path, { text: next }]]) };
         }, options, stop);
       });

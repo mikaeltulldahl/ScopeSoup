@@ -28,9 +28,13 @@ export function usePerson(): string {
   return person;
 }
 
+/** The server refused a description because a newer one is there than the page showed: nothing was written. */
+export class DescriptionChanged extends Error {}
+
 /** The answer's JSON (null when it has none); rejects with the server's reason when it refused. */
 async function answerOf<T>(response: Response): Promise<T | null> {
-  const body = (await response.json().catch(() => null)) as (T & { error?: { message?: string } }) | null;
+  const body = (await response.json().catch(() => null)) as (T & { error?: { code?: string; message?: string } }) | null;
+  if (body?.error?.code === "BODY_CHANGED") throw new DescriptionChanged(body.error.message);
   if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
   return body;
 }
@@ -176,15 +180,15 @@ export async function postUntriage(ref: string): Promise<void> {
   listeners.forEach((listener) => listener());
 }
 
-/** Settles the triage's rewrite, or sends answers that run the triage again. */
-export async function postRewrite(ref: string, parkedAt: string, answers: string[], action: "accept" | "edit" | "reject", text?: string, labels?: { add: string[]; remove: string[] }): Promise<{ rerun: boolean; settled?: string }> {
-  const body = await sendJson<{ rerun?: boolean; settled?: string }>("/api/rewrite", { ref, parkedAt, answers, action, ...(text !== undefined ? { text } : {}), ...(labels !== undefined ? { labels } : {}) });
+/** Settles the triage's rewrite, or sends answers that run the triage again. `was`: the description the page showed a person who edits. */
+export async function postRewrite(ref: string, parkedAt: string, answers: string[], action: "accept" | "edit" | "reject", text?: string, labels?: { add: string[]; remove: string[] }, was?: string): Promise<{ rerun: boolean; settled?: string }> {
+  const body = await sendJson<{ rerun?: boolean; settled?: string }>("/api/rewrite", { ref, parkedAt, answers, action, ...(text !== undefined ? { text } : {}), ...(labels !== undefined ? { labels } : {}), ...(was !== undefined ? { was } : {}) });
   return { rerun: body?.rerun === true, ...(body?.settled ? { settled: body.settled } : {}) };
 }
 
 /** A person's decision on a rewrite another Item's triage proposed with no question (#171), naming the one shown by its `at`. */
-export async function postProposedRewrite(ref: string, at: string, action: "accept" | "edit" | "reject", text?: string): Promise<void> {
-  await sendJson("/api/proposed-rewrite", { ref, at, action, ...(text !== undefined ? { text } : {}) });
+export async function postProposedRewrite(ref: string, at: string, action: "accept" | "edit" | "reject", text?: string, was?: string): Promise<void> {
+  await sendJson("/api/proposed-rewrite", { ref, at, action, ...(text !== undefined ? { text } : {}), ...(was !== undefined ? { was } : {}) });
 }
 
 /**
@@ -218,8 +222,8 @@ export const postMediaDelete = (ref: string, name: string) => postJson("/api/ite
 
 /** Creates an item, in Backlog, or in To do with `todo` (#211). Resolves with its ref key. */
 export const postItem = (fields: ItemFields, todo = false) => postJson("/api/items", { ...fields, ...(todo ? { todo: true } : {}) });
-/** Changes an item's fields. */
-export const postEdit = (ref: string, fields: Partial<ItemFields> & { state?: string; duplicateOf?: string }) => postJson("/api/item/edit", { ref, ...fields });
+/** Changes an item's fields. `was`: the description the page showed (`editedFields`). */
+export const postEdit = (ref: string, fields: Partial<ItemFields> & { was?: string; state?: string; duplicateOf?: string }) => postJson("/api/item/edit", { ref, ...fields });
 /** A link type as the server takes it (#368); `parent` and `child` set or take away a parent (#386). */
 export type LinkKind = "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith" | "parent" | "child";
 /** Adds, removes or changes (both: the remove first) a link of an Item to another, named by its id (#368). */
