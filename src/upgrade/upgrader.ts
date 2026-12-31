@@ -136,7 +136,10 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
   let running: Promise<void> | null = null;
   let waitTimer: unknown;
   let lookTimer: unknown;
-  /** The switch that goes on: its own number. A cancelled one finds another here and does nothing more, also when a new one has begun. */
+  /**
+   * Goes up at every Upgrade, Go back and Cancel. An upgrade keeps the number it began with as `mine` and compares after each wait: if they
+   * differ, it was cancelled, also when another has begun since, and it does nothing more.
+   */
   let current = 0;
   /** What was running before the pause of the switch under way. */
   let remembered: Resume | null = null;
