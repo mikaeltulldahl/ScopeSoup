@@ -330,6 +330,18 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     }
   }));
 
+  test("while it restarts, Upgrade and Go back are off because a switch is under way: nobody is asked to restart it (#694)", withWork(async (work) => {
+    const r = rig(work);
+    const upgrader = createUpgrader(r.deps);
+    await upgrader.check();
+    upgrader.getLatest();
+    await upgrader.settled();
+    const view = upgrader.view();
+    assert.equal(view.task?.state, "restarting");
+    assert.deepEqual(view.getLatest, { can: false, why: "A switch is under way." });
+    assert.equal(view.back?.why, "A switch is under way.");
+  }));
+
   test("without the launcher the pointer is switched and the person restarts", withWork(async (work) => {
     const r = rig(work, { launcher: false });
     const upgrader = createUpgrader(r.deps);
@@ -350,7 +362,8 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     for (let at = 0; at < 50 && upgrader.view().task?.state !== "waiting"; at++) await new Promise((resolve) => setTimeout(resolve, 20));
     const { task } = upgrader.cancel();
     assert.equal(task?.state, "failed");
-    assert.equal(task?.text, "Cancelled. Agents and merging stay paused: press Resume all to go on.");
+    // True before and after Resume all: the text stays until the next upgrade (#694).
+    assert.equal(task?.text, "Cancelled. Cancel does not start agents and merging again: while they are paused, Resume all at the top of the page does.");
     r.busy.why = null;
     tickTimers(r);
     await upgrader.settled();

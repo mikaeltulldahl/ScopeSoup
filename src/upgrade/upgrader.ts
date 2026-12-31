@@ -163,8 +163,9 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     const home = deps.home;
     const blocked = noHome();
     let getLatest: UpgradeView["getLatest"];
-    if (blocked) getLatest = { can: false, why: blocked };
-    else if (active()) getLatest = { can: false, why: "A switch is under way." };
+    // First: while it restarts, the pointer names the new version already, and `blocked` would ask for a restart.
+    if (active()) getLatest = { can: false, why: "A switch is under way." };
+    else if (blocked) getLatest = { can: false, why: blocked };
     else if (!available) getLatest = { can: false, why: latest ? `This is the newest release (${latest.version}).` : "No newer release is known." };
     else if (!latest?.zip) getLatest = { can: false, why: `The release ${latest?.version} has no scopesoup-${latest?.version}.zip attached.` };
     else if (!latest.zip.sha256 && !latest.checksum) getLatest = { can: false, why: `The release ${latest.version} gives no SHA-256 for its zip, so a download cannot be checked and is not installed. Wait for the next release, or ask whoever publishes the releases to attach scopesoup-${latest.version}.zip.sha256, then check again.` };
@@ -172,7 +173,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     const previous = home && !deps.checkout ? previousFolder(home) : null;
     const backVersion = previous ? versionOfFolder(previous) : null;
     const back: UpgradeView["back"] = backVersion
-      ? { version: backVersion, newer: compareVersions(backVersion, deps.version) > 0, ...(blocked ? { can: false, why: blocked } : active() ? { can: false, why: "A switch is under way." } : { can: true }) }
+      ? { version: backVersion, newer: compareVersions(backVersion, deps.version) > 0, ...(active() ? { can: false, why: "A switch is under way." } : blocked ? { can: false, why: blocked } : { can: true }) }
       : null;
     const state = home ? readState(home) : null;
     return {
@@ -342,7 +343,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       if (waitTimer !== undefined) clearTimer(waitTimer);
       waitTimer = undefined;
       // A download pauses nothing yet.
-      setTask("failed", remembered ? "Cancelled. Agents and merging stay paused: press Resume all to go on." : "Cancelled. Nothing was paused.");
+      setTask("failed", remembered ? "Cancelled. Cancel does not start agents and merging again: while they are paused, Resume all at the top of the page does." : "Cancelled. Nothing was paused.");
       remembered = null;
       deps.record("scopesoup.upgrade_cancelled", { to: task.to });
     }
