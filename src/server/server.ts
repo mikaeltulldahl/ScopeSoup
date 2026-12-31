@@ -1794,11 +1794,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const restarted = await logRestart(item, "todo", "Start over from triage");
     if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
-    const started = store.tx(() => {
-      const job = loadJobs(store)[refKey(item.ref)];
-      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
+    // The Start over is recorded by now, and a tick may have read it there while it was written.
+    const refused = store.tx((): string | undefined => {
+      const jobs = loadJobs(store);
+      const key = refKey(item.ref);
+      const job = jobs[key];
+      // The tick dropped the job for it, and may have begun the Item again already: that is the Start over.
+      if (!job || job.startedAt !== parked.startedAt) return undefined;
+      if (resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over")) return undefined;
+      // The tick went on with the job as if the question was answered, or its work must be pushed first: dropped as a To do pick is.
+      const read = store.get<WorkItem>(item.ref) ?? item;
+      const moved = applyMove(jobs, key, "todo", { ...moveInput(read, buildItemPage(snapshotHere(), key, now())?.lane ?? null), job }, by().who, at);
+      if (!moved.ok) return moved.why;
+      saveJobs(store, jobs);
+      store.appendEvent({ kind: "person.moved", subject: key, actor: by().who, data: { to: "todo", reason: moved.reason, via: "board" } }, at);
+      return undefined;
     });
-    if (!started) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
+    if (refused) return sendError(response, 409, "REFUSED", `${item.ref.id} is not started over: ${refused}.`);
     options.onRefresh?.();
     return sendJson(response, 200, { started: true });
   }
