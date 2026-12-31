@@ -10,9 +10,10 @@ import { patched } from "../hosts/metaBranch/adapter.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import { mapItems } from "../hosts/metaBranch/map.ts";
-import { parseLog } from "../hosts/metaBranch/log.ts";
+import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { conflictName, mergeLogs } from "../hosts/metaBranch/merge.ts";
 import { RefusedWrite, canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
+import { actorOfWriter } from "../model/logWords.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
 import { WriteLater, loggedLines } from "../ports/host.ts";
 import type { Host, LogLineInput, NewWork, Page, SharedWrite, WorkPatch, WriteOutcome, WritePort } from "../ports/host.ts";
@@ -190,10 +191,11 @@ export function metaHost(options: MetaHostOptions): Host {
     clone.fetched(files, version);
   }
 
-  /** Pushes the first `count` writes that wait; when the remote moved, fetches and tries again, at most 5 times (as the writer does). */
-  function push(count: number): void {
+  /** Pushes the first `count` writes that wait; when the remote moved, fetches and tries again, at most 5 times (as the writer does). `check` is asked before each. */
+  function push(count: number, check?: () => void): void {
     if (count === 0) return;
     for (let attempt = 0; attempt < 5; attempt++) {
+      check?.();
       const { files } = clone.commits[count - 1]!;
       if (remote.swap(clone.at, files)) {
         clone.seen = files;
@@ -254,13 +256,22 @@ export function metaHost(options: MetaHostOptions): Host {
   /** Writes `change` on top of what the clone has: pushed at once, or kept for a later push (`onlyShared`: not kept, and thrown). */
   function write(id: string, change: (files: Map<string, MetaFiles>) => void, how: SharedWrite = {}): WriteOutcome {
     const outcome = (shared: WriteOutcome["shared"]): WriteOutcome => ({ work: { host, kind: "work", id }, shared, conflict: !!clone.tip.get(id)?.aside });
+    // Another holds the Item in the log without this line: when it is written, and before it is pushed on top of what came since (#674).
+    const given = (log = ""): void => {
+      const { holder } = foldLog(parseLog(log));
+      if (how.unlessHeld?.(holder && { actor: actorOfWriter(holder.by), ...(holder.until ? { until: holder.until } : {}) })) throw new WriteLater("another holds the item since");
+    };
+    given(clone.tip.get(id)?.log);
     const files = new Map(clone.tip);
     change(files);
+    const { at } = clone;
     clone.commits.push({ base: clone.tip, files });
     clone.version++;
     try {
       pushEarlier(clone.commits.length - 1);
-      push(1);
+      push(1, () => {
+        if (clone.at !== at) given(clone.seen.get(id)?.log);
+      });
       return outcome("shared");
     } catch (error) {
       const kept = error instanceof NotReached && !how.onlyShared;
@@ -351,6 +362,17 @@ export function metaHost(options: MetaHostOptions): Host {
       },
       async getWork(ref) {
         return readAll(false).works.find((w) => w.ref.id === ref.id) ?? null;
+      },
+      async share() {
+        clone.fetchedAt = Date.parse(now());
+        try {
+          fetch();
+          pushEarlier(clone.commits.length);
+          return undefined;
+        } catch (error) {
+          if (!(error instanceof NotReached)) throw error;
+          return error.message;
+        }
       },
       async fetch() {
         clone.fetchedAt = Date.parse(now());
