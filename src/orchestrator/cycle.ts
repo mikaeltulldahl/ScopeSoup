@@ -2800,8 +2800,15 @@ export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<
   try {
     found = await runner.fetchWork(job.branch, head, bring);
   } catch (error) {
-    ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
+    if (job.remoteUnread?.why !== errorText(error)) {
+      job.remoteUnread = { since: job.remoteUnread?.since ?? ctx.at, why: errorText(error) };
+      ctx.commit("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
+    }
     return errorText(error);
+  }
+  if (job.remoteUnread) {
+    delete job.remoteUnread;
+    ctx.commit("orchestrator.remote_read", `${ctx.config.remote} can be read again: ${job.item.id} no longer waits for that.`, key);
   }
   const what = `its work (revision ${head.slice(0, 7)} on ${job.branch})`;
   // `remote` for a hand-over: the branch here could not be moved up (it is checked out, or has other commits); the hand-over reads it as

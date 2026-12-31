@@ -7,16 +7,16 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, laneOf, openBlockers, openChildren, owesQueue, pickedTriage, situate } from "./lanes.ts";
+import { boardWait, currentVerdicts, isApproved, isLive, laneOf, openBlockers, openChildren, owesQueue, situate } from "./lanes.ts";
 import { childMap, openChildrenWords, ringOf, ringWords } from "./links.ts";
 import type { Index, JobStage } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
 import { sameFilesWords } from "./sameFiles.ts";
-import { clearWithoutTriage } from "./statedSize.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import { parkedForAnswer, waitingRun } from "./phase.ts";
 import type { Wait } from "./waits.ts";
-import { STEP_LEVEL, waitsFor, WRITING_WAIT_MS } from "./waits.ts";
+import type { Step } from "./phase.ts";
+import { WRITING_WAIT_MS } from "./waits.ts";
 import { waitingCapWait } from "./waitingCaps.ts";
 import { earlierPark } from "./questions.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
@@ -167,44 +167,127 @@ function pacedWords(ctx: TurnContext): string | undefined {
   return `held back by usage pacing${window}${left > 0 ? `; goes on in ${durationWords(left)}` : ""}`;
 }
 
-/** The end of a waiting card's reason: `free` (its words for a slot) unless pacing holds the start back. */
-function slotWords(ctx: TurnContext, free: string): string {
-  return pacedWords(ctx) ?? free;
+/**
+ * Where Scope Soup runs, an Item with no job starts over from its triage, whatever its own change from before says (its work was dropped,
+ * or a store was lost). A change of someone else's, or one a person handed back, is not started as new.
+ */
+function startsOver(situation: Situation, ctx: TurnContext): boolean {
+  const { item, change } = situation;
+  if (ctx.index.snapshot.level === undefined || ctx.index.jobByWork.has(refKey(item.ref))) return false;
+  return !change || (change.ref.host === item.ref.host && change.ref.id === item.ref.id && personOf(situation) === undefined);
+}
+
+/** W of an Item with what the board knows of the world: the card's words are read from it. */
+function cardWait(situation: Situation, ctx: TurnContext): Wait {
+  const { item, change, lane } = situation;
+  const { snapshot } = ctx.index;
+  const key = refKey(item.ref);
+  const job = ctx.index.jobByWork.get(key);
+  const now = ctx.now.getTime();
+  const { triage, implement, review, mergeQueue } = snapshot;
+  // `paused` is every role's.
+  const on = (state: string): string => (snapshot.paused && state === "started" ? "paused" : state);
+  // Without a job the change says which step is next. With no project configuration the divider says whether a triage is still to come.
+  const next = job || !change || startsOver(situation, ctx) ? undefined : lane === "in-review" && !currentVerdicts(change).some((verdict) => verdict.value === "fail") ? "review" : "implement";
+  // An owed hand-over's work is looked for only while the switch it waits for is on (the implementors' below level 4): a remote that
+  // could not be read before a pause holds nothing now.
+  const looksForWork = job?.phase.at !== "hand-over" || (owesQueue(job, ctx.index) ? mergeQueue === "started" : (snapshot.level ?? 4) >= 2 && on(implement) === "started");
+  return boardWait(item, ctx.index, {
+    now: ctx.now.toISOString(),
+    switches: { triage: on(triage), implement: on(implement), review: on(review), mergeQueue },
+    sameFiles: sameFilesOf(item, ctx)?.waitsForAny ?? [],
+    usageHolds: (role) => snapshot.usage?.status === "rejected" || budgetHold(role, ctx) !== undefined,
+    paceHolds: () => pacedWords(ctx) !== undefined,
+    claimedElsewhere: !!item.holder?.actor.bot && holdStands(item.holder, now) && !(job && item.holder.actor.id === snapshot.claimant),
+    workElsewhere: !!job?.elsewhere || (!!job?.remoteUnread && looksForWork),
+    ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}),
+  }, { ...(next ? { next } : {}), ...(snapshot.level === undefined ? { skipsTriage: !ctx.notTriaged?.has(key) } : {}) });
+}
+
+/** What the tick's budget holds back for the role, while its time has not passed. */
+function budgetHold(role: Step, ctx: TurnContext): { resumeAt?: string } | undefined {
+  const held = ctx.index.snapshot.budgetHeld?.[role];
+  return held && (held.resumeAt === undefined || Date.parse(held.resumeAt) > ctx.now.getTime()) ? held : undefined;
+}
+
+/** The busy Items it waits for before its first implement step, as the snapshot has them. */
+function sameFilesOf(item: WorkItem, ctx: TurnContext): { waitsForAny: string[]; words: string } | undefined {
+  const found = ctx.index.snapshot.sameFiles?.find((each) => refKey(each.subject) === refKey(item.ref));
+  return found && { waitsForAny: [...found.waitsFor, ...(found.mayConflict ?? [])].map(refKey), words: sameFilesWords(found.waitsFor, found.mayConflict) };
+}
+
+/** What a card says of the step that is next: the words before why it has not started, and what it waits for when nothing else holds it. */
+interface NextStep {
+  /** "ready", "triage next", "its review is next". */
+  lead: string;
+  /** The whole reason when only a free slot is missing; `<lead>; waiting for a free agent slot` without it. */
+  free?: string;
+  since?: string;
+  /** Something went wrong before it (a failed check, a culprit): the card is not merely waiting. */
+  blocked?: true;
 }
 
 /**
- * W of an Item whose next step has not started, with or without a job (`waitsFor`), from what the board knows: the level, and what
- * waits for a person against the caps. The causes the board does not hand over (the switches, usage, a claim) it still says in words
- * of its own, ahead of these (#542).
+ * The card of an Item whose next step has not started, in the words of the cause W names (#211, #542). Two things W does
+ * not have are said when nothing before a slot holds it: a session a usage limit cut off, and the close of an Item with nothing left.
  */
-function startWaitOf(item: WorkItem, ctx: TurnContext): Wait {
+function startTurn(w: Extract<Wait, { kind: "start" }>, next: NextStep, situation: Situation, ctx: TurnContext): Draft {
+  const { item, session } = situation;
   const { snapshot } = ctx.index;
   const job = ctx.index.jobByWork.get(refKey(item.ref));
-  return waitsFor({
-    ...(job ? { phase: job.phase, ...(job.picked ? { pick: { by: "a person", to: job.step } } : {}) } : {}),
-    facts: {
-      closed: !isOpen(item), heldByPerson: !!item.holder && !item.holder.actor.bot, answered: false, backlog: !!item.backlog, blockers: [], textHash: itemTextHash(item),
-      ...(clearWithoutTriage(item) ? { skipsTriage: true } : {}),
-    },
-    world: { now: ctx.now.toISOString(), ...(snapshot.level !== undefined ? { level: snapshot.level } : {}), ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}) },
-  });
+  const { lead } = next;
+  const role = w.role as Step;
+  const draft = (actor: TurnActor, tone: Tone, reason: string): Draft => ({ actor, tone, reason, ...(next.since ? { since: next.since } : {}) });
+  const tone: Tone = next.blocked ? "blocked" : "waiting";
+  switch (w.cause) {
+    case "backlog":
+      return draft("nobody", "waiting", IN_BACKLOG);
+    case "text":
+      return textWaitTurn(situation, ctx)!;
+    case "same-files":
+      return draft("nobody", "waiting", sameFilesOf(item, ctx)!.words);
+    case "switch":
+      if (role === "review") return draft("agent", "blocked", `${lead}, but review is paused (Resume on In review)`);
+      if (snapshot.paused) return draft("nobody", "blocked", `${lead}, but agents are paused (press Resume all)`);
+      if (role === "triage") return draft("nobody", "blocked", `${lead}, but triage is paused (Resume on To do)`);
+      // A To do card says only that it is ready: the status line says that implementors are paused.
+      return lead === READY ? draft("nobody", "waiting", lead) : draft("agent", "blocked", `${lead}, but implementors are paused (Resume on In progress)`);
+    case "level":
+      // The same for a To do card and the level.
+      return situation.lane === "in-progress" || situation.lane === "in-review" ? draft("nobody", "blocked", `${lead}, and at level ${snapshot.level} ${role === "review" ? "nobody reviews" : "nothing is built or merged"} (raise the level to go on)`) : draft("nobody", "waiting", lead);
+    case "usage": {
+      if (snapshot.usage?.status === "rejected") return draft("nobody", "blocked", `${lead}, but the usage limit is reached${resetWords(ctx)}`);
+      const at = budgetHold(role, ctx)?.resumeAt;
+      return draft("nobody", "blocked", `${lead}, but the usage budget is reached${at ? `; goes on in ${durationWords(Date.parse(at) - ctx.now.getTime())}` : ""}`);
+    }
+    case "pace":
+      return draft("agent", tone, `${lead}; ${pacedWords(ctx)}`);
+    case "timer": {
+      const timer = waitingRun(job!.phase)!.timer!;
+      const left = durationWords(Date.parse(timer.time) - ctx.now.getTime());
+      if (session?.status === "limit") return { actor: "nobody", tone: "waiting", since: session.lastEventAt ?? session.startedAt, reason: `the ${session.role} session stopped at the usage limit; it resumes in ${left}` };
+      if (timer.failures) return { actor: "agent", tone: "blocked", reason: `the ${role} step failed ${timer.failures === 1 ? "once" : `${timer.failures} times`}; it tries again in ${left}` };
+      return { actor: "agent", tone: "waiting", reason: `its ${role} step starts in ${left}` };
+    }
+    case "claim":
+      return heldTurn(item, ctx);
+    case "elsewhere":
+      return elsewhereTurn(job!)!;
+    case "cap":
+    case "slot":
+    case "next":
+      if (session?.status === "limit") return sessionTurn(session, ctx);
+      // The review found nothing left and the close waits to read the remote (#424): nobody is asked.
+      if (job?.closeWaits) return { actor: "nobody", tone: "blocked", reason: `nothing is left to do, and it is closed as done once the remote can be read; it tries again by itself (${job.closeWaits})` };
+      // A cap on what waits for a person, as the status line says it (#223, #526): nobody's turn on this Item.
+      if (w.cause === "cap") return draft("nobody", "waiting", `${lead}; ${waitingCapWait(role === "triage" ? "triage" : "work", snapshot.waiting!.count, snapshot.waiting!.caps)}`);
+      return draft("agent", tone, next.free ?? `${lead}; waiting for a free agent slot`);
+  }
 }
 
-/**
- * The words for a step held back by a cap on what waits for a person (#223, #526), as the status line says them ("new triage waits: 2
- * things wait for you (it starts below 2)"), or undefined when `w` is not that wait.
- */
-function capWords(w: Wait | undefined, ctx: TurnContext): string | undefined {
-  const { waiting } = ctx.index.snapshot;
-  if (w?.kind !== "start" || w.cause !== "cap" || !waiting) return undefined;
-  return waitingCapWait(w.role === "triage" ? "triage" : "work", waiting.count, waiting.caps) ?? undefined;
-}
-
-/** A step that waits for a session: a cap on what waits for a person holds it (nobody's turn on this Item), else `free`, its words for a slot. */
-function slotTurn(lead: string, free: string, w: Wait | undefined, ctx: TurnContext): Draft {
-  const capped = pacedWords(ctx) ? undefined : capWords(w, ctx);
-  return capped ? { actor: "nobody", tone: "waiting", reason: `${lead}; ${capped}` } : { actor: "agent", tone: "waiting", reason: `${lead}; ${slotWords(ctx, free)}` };
-}
+/** The lead of a To do card whose implement step is next: before its triage it is not ready (#517). */
+const READY = "ready";
+const IN_BACKLOG = "in Backlog: waits for a person to move it to To do";
 
 function batchName(ref: Ref): string {
   return `batch ${ref.id}`;
@@ -265,58 +348,13 @@ function sessionTurn(session: Session, ctx: TurnContext): Draft {
   return { actor: "agent", tone: "moving", since: session.startedAt, reason: `${session.role} session running for ${since(session.startedAt, ctx.now)}${who}${doing}` };
 }
 
-/** In Backlog (#221): nothing starts it; a session there is a triage a person asked for. */
-function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
-  const { item, session } = situation;
-  if (session && isLive(session)) return sessionTurn(session, ctx);
-  if (session) return nextStepTurn(situation, ctx, sessionTurn(session, ctx));
-  if (item.holder && holdStands(item.holder, ctx.now.getTime()) && !item.holder.actor.bot) return heldTurn(item, ctx);
-  const backlog: Draft = { actor: "nobody", tone: "waiting", reason: "in Backlog: waits for a person to move it to To do" };
-  const job = ctx.index.jobByWork.get(refKey(item.ref));
-  // A person's one-off triage (or the triage again after their answer) runs there: its wait for written text, or its timer, is said.
-  if (job?.step !== "triage") return backlog;
-  return textWaitTurn(situation, ctx) ?? nextStepTurn(situation, ctx, job.picked ? askedTriageTurn(ctx) : backlog);
-}
-
-/** A triage a person asked for in Backlog that has not started: why not yet, as a To do card's triage says it (the card's "Triage asked"). */
-function askedTriageTurn(ctx: TurnContext): Draft {
-  const { snapshot } = ctx.index;
-  // A pick runs whatever the switches below the level that shows the triage switch (#156).
-  const switches = (snapshot.level ?? STEP_LEVEL.triage) >= STEP_LEVEL.triage;
-  if (snapshot.paused && switches) return { actor: "nobody", tone: "blocked", reason: "triage asked; agents are paused (press Resume all)" };
-  if (snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `triage asked; the usage limit is reached${resetWords(ctx)}` };
-  if (snapshot.triage !== "started" && switches) return { actor: "nobody", tone: "blocked", reason: "triage asked; triage is paused (Resume on To do)" };
-  return { actor: "agent", tone: "waiting", reason: `triage asked; ${slotWords(ctx, "waiting for a free agent slot")}` };
-}
-
-function todoTurn(situation: Situation, ctx: TurnContext): Draft {
-  const { item, session } = situation;
-  if (session && isLive(session)) return sessionTurn(session, ctx);
-  if (item.state === "waiting") return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
-  const job = ctx.index.jobByWork.get(refKey(item.ref));
-  // A step a person picked runs whatever the switches, below the level that shows its switch (#156): no switch words then. But
-  // not after Stop (every switch stopped), as the tick has it (`switchOnFor`, #482): it waits for Resume all.
-  const level = ctx.index.snapshot.level;
-  const { snapshot } = ctx.index;
-  const stopped = snapshot.triage === "stopped" && snapshot.implement === "stopped" && snapshot.review === "stopped" && snapshot.mergeQueue === "stopped";
-  const pickRuns = !!job?.picked && level !== undefined && level < STEP_LEVEL[job.step] && !stopped;
-  // The step that is next, and what holds it of what W knows here (`startWaitOf`): with a job its step, and with none the triage, or
-  // the implement step of an Item that states its size from level 2. A board with no project configuration has no level and runs no
-  // step: there the divider's reading says whether a triage is still to come.
-  const w = job || level !== undefined ? startWaitOf(item, ctx) : undefined;
-  const step = job?.step ?? (w?.kind === "start" && w.role !== "hand-over" ? w.role : undefined);
-  const triageNext = step ? step === "triage" : !!ctx.notTriaged?.has(refKey(item.ref));
-  // Ready is for an Item whose implement step is next: before its triage it is not (#517).
-  const lead = triageNext ? "triage next" : "ready";
-  if (ctx.index.snapshot.paused && !pickRuns) return { actor: "nobody", tone: "blocked", reason: `${lead}, but agents are paused (press Resume all)` };
-  if (ctx.index.snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `${lead}, but the usage limit is reached${resetWords(ctx)}` };
-  // Its next step is the triage and triage is paused: it waits for that switch, not for a slot.
-  if (triageNext && ctx.index.snapshot.triage !== "started" && !pickRuns) return { actor: "nobody", tone: "blocked", reason: `${lead}, but triage is paused (Resume on To do)` };
-  // No session takes its next step now: the level is below the step's (1 for triage, 2 for implement), or its next step is the implement
-  // and implementors are paused. The status line says which; the card says only what is next.
-  const belowLevel = w?.kind === "start" && w.cause === "level";
-  if (!pickRuns && (belowLevel || (!triageNext && ctx.index.snapshot.implement !== "started"))) return { actor: "nobody", tone: "waiting", reason: lead };
-  return nextStepTurn(situation, ctx, slotTurn(lead, "waiting for a free agent slot", w, ctx));
+/** In Backlog (#221): nothing starts it but a triage a person asked for there, or the triage again after their answer. */
+function waitsInBacklogTurn(situation: Situation, w: Wait, ctx: TurnContext): Draft {
+  const job = ctx.index.jobByWork.get(refKey(situation.item.ref));
+  if (w.kind !== "start" || w.role === "hand-over") return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
+  if (job?.picked) return startTurn(w, { lead: "triage asked" }, situation, ctx);
+  // Not asked for: only its timed waits are said.
+  return startTurn(w.cause === "text" || w.cause === "timer" || w.cause === "claim" ? w : { ...w, cause: situation.session?.status === "limit" ? "slot" : "backlog" }, { lead: "triage next" }, situation, ctx);
 }
 
 /**
@@ -338,77 +376,57 @@ function textWaitTurn(situation: Situation, ctx: TurnContext): Draft | null {
   return textLeft > 0 ? { actor: "nobody", tone: "waiting", reason: `waits until the description written at a person's Accept is read back from ${item.ref.host} (at most ${durationWords(textLeft)} more)` } : null;
 }
 
-/**
- * The last three causes of #211, after the lane's own switch, level and usage words: the retry timer, a claim by an agent (another
- * machine's, or Scope Soup's own left over with no job here: with one, the claim is for its next step, #527), then `slot`, the words for a free agent slot.
- */
-function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draft {
-  const { item, session } = situation;
-  const job = ctx.index.jobByWork.get(refKey(item.ref));
-  const until = job ? waitingRun(job.phase)?.timer : undefined;
-  const timer = until && Date.parse(until.time) > ctx.now.getTime() ? until : undefined;
-  if (job && timer) {
-    const left = durationWords(Date.parse(timer.time) - ctx.now.getTime());
-    if (session?.status === "limit") return { actor: "nobody", tone: "waiting", since: session.lastEventAt ?? session.startedAt, reason: `the ${session.role} session stopped at the usage limit; it resumes in ${left}` };
-    if (timer.failures) return { actor: "agent", tone: "blocked", reason: `the ${job.step} step failed ${timer.failures === 1 ? "once" : `${timer.failures} times`}; it tries again in ${left}` };
-    return { actor: "agent", tone: "waiting", reason: `its ${job.step} step starts in ${left}` };
-  }
-  if (session?.status === "limit") return sessionTurn(session, ctx);
-  const ours = !!job && item.holder?.actor.id === ctx.index.snapshot.claimant;
-  if (item.holder?.actor.bot && !ours && holdStands(item.holder, ctx.now.getTime())) return heldTurn(item, ctx);
-  const away = elsewhereTurn(job);
-  if (away) return away;
-  // The review found nothing left and the close waits to read the remote (#424): nobody is asked.
-  if (job?.closeWaits) return { actor: "nobody", tone: "blocked", reason: `nothing is left to do, and it is closed as done once the remote can be read; it tries again by itself (${job.closeWaits})` };
-  return slot;
-}
-
-/** Its work is on another machine and not pushed yet (#344): nobody is asked; it goes on once that machine pushes it. */
+/** Its work is on another machine and not pushed yet (#344), or the remote could not be read to look for it: nobody is asked; it goes on once that is over. */
 function elsewhereTurn(job: JobStage | undefined): Draft | undefined {
   const away = job?.elsewhere;
+  const unread = job?.remoteUnread;
+  if (!away && unread) return { actor: "nobody", tone: "blocked", since: unread.since, reason: `waits until the git remote can be read again, to look for its work there; it tries again by itself (${unread.why})` };
   return away ? { actor: "nobody", tone: "blocked", since: away.since, reason: `its work (revision ${away.head.slice(0, 7)}) is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` } : undefined;
 }
 
-function progressTurn(situation: Situation, ctx: TurnContext): Draft {
+function progressTurn(situation: Situation, w: Wait, ctx: TurnContext): Draft {
   const { item, change, batch, member, session } = situation;
-  if (batch && member?.state === "culprit") {
-    if (session && isLive(session)) return { ...sessionTurn(session, ctx), reason: `it broke ${batchName(batch.ref)}; ${sessionTurn(session, ctx).reason}` };
-    return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: batch.finishedAt, reason: `it broke ${batchName(batch.ref)} and was taken out; ${slotWords(ctx, "waiting for an implementor session")}` });
-  }
-  if (session && isLive(session)) return sessionTurn(session, ctx);
-  if (change) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: `its pull request is not marked ready for review and no session is running; ${slotWords(ctx, "waiting for a free agent slot")}` });
-  // The change is not read from the host yet (the meta branch before its next sync): the job says which step is next.
   const job = ctx.index.jobByWork.get(refKey(item.ref));
-  if (job) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: `its ${job.step} step ${pacedWords(ctx) ? `is ${pacedWords(ctx)}` : "waits for a free agent slot"}` });
+  if (w.kind !== "start") return { actor: "agent", tone: "waiting", reason: "the next tick goes on with it" };
+  if (batch && member?.state === "culprit") {
+    const lead = `it broke ${batchName(batch.ref)} and was taken out`;
+    return startTurn(w, { lead, free: `${lead}; waiting for an implementor session`, blocked: true, ...(batch.finishedAt ? { since: batch.finishedAt } : {}) }, situation, ctx);
+  }
+  if (change) return startTurn(w, { lead: "its pull request is not marked ready for review and no session is running", since: change.updatedAt }, situation, ctx);
+  // The change is not read from the host yet (the meta branch before its next sync): the job says which step is next.
+  if (job) return startTurn(w, { lead: `its ${job.step} step is next`, free: `its ${job.step} step waits for a free agent slot` }, situation, ctx);
   if (session) return sessionTurn(session, ctx);
   if (item.holder) return heldTurn(item, ctx);
   // Marked In progress by a person (#379): agents start it before anything in To do, when a slot is free.
-  return slotTurn("marked In progress", "waiting for a free agent slot, ahead of To do", ctx.index.snapshot.level !== undefined ? startWaitOf(item, ctx) : undefined, ctx);
+  return startTurn(w, { lead: "marked In progress", free: "marked In progress; waiting for a free agent slot, ahead of To do" }, situation, ctx);
 }
 
-function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {
+function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnContext): Draft {
   const { session } = situation;
-  if (session && isLive(session)) return sessionTurn(session, ctx);
+  const since = change.updatedAt;
   // A pull request that is not an item branch and was not handed back is not Scope Soup's to review.
   if (change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL)) {
-    return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it` };
+    return { actor: "nobody", tone: "waiting", since, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it` };
   }
+  if (w.kind !== "start") return { actor: "agent", tone: "waiting", since, reason: "the next tick goes on with it" };
+  const { level } = ctx.index.snapshot;
+  // What only the host's change says goes before the causes that are Scope Soup's own, but not before a wait of the job itself.
+  // Usage and pacing come before a timer of the job (#211), and hide no wait of its own.
+  const job = ctx.index.jobByWork.get(refKey(situation.item.ref));
+  const timer = job && waitingRun(job.phase)?.timer;
+  const timed = (w.cause === "usage" || w.cause === "pace") && timer !== undefined && Date.parse(timer.time) > ctx.now.getTime();
+  const own = timed || w.cause === "text" || w.cause === "timer" || w.cause === "claim" || w.cause === "elsewhere" || session?.status === "limit";
   // Approved below level 4, where there is no merge queue: its implementor or a person merges it.
-  const level = ctx.index.snapshot.level;
-  if (situation.approved && level !== undefined && level < 4) return nextStepTurn(situation, ctx, queueTurn(situation, change, ctx));
-  const verdicts = currentVerdicts(change);
-  const failed = verdicts.filter((verdict) => verdict.value === "fail");
-  if (failed.some((verdict) => verdict.dimension === "ci")) return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `the checks failed on the current revision; ${slotWords(ctx, "waiting for an implementor session")}` });
-  if (failed.length > 0) {
-    return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `the ${list(failed.map((verdict) => verdict.dimension))} verdict is a fail; ${slotWords(ctx, "waiting for an implementor session")}` });
-  }
+  if (situation.approved && level !== undefined && level < 4 && !own) return queueTurn(situation, change, ctx);
+  const failed = currentVerdicts(change).filter((verdict) => verdict.value === "fail");
+  const fails = failed.some((verdict) => verdict.dimension === "ci") ? "the checks failed on the current revision" : failed.length > 0 ? `the ${list(failed.map((verdict) => verdict.dimension))} verdict is a fail` : undefined;
+  if (fails) return startTurn(w, { lead: fails, free: `${fails}; waiting for ${w.role === "review" ? "a reviewer" : "an implementor"} session`, since, blocked: true }, situation, ctx);
   if (change.verdicts.some((verdict) => verdict.stale && verdict.dimension === "review")) {
-    return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: `it has a new revision since the last review; ${slotWords(ctx, "waiting for a reviewer session")}` });
+    return startTurn(w, { lead: "it has a new revision since the last review", free: `it has a new revision since the last review; waiting for ${w.role === "implement" ? "an implementor" : "a reviewer"} session`, since }, situation, ctx);
   }
   // Below level 3 nobody reviews, and the review switch is not shown: the change waits for its implementor to merge it.
-  if (level !== undefined && level < 3) return nextStepTurn(situation, ctx, belowReviewTurn(change, level, ctx));
-  if (ctx.index.snapshot.review !== "started") return { actor: "agent", tone: "blocked", since: change.updatedAt, reason: "waiting for a reviewer session, and review is paused (Resume on In review)" };
-  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: slotWords(ctx, "waiting for a reviewer session") });
+  if (level !== undefined && level < 3 && !own) return belowReviewTurn(change, level, ctx);
+  return startTurn(w, w.role === "implement" ? { lead: "its implement step is next", free: "waiting for an implementor session", since } : { lead: "its review is next", free: "waiting for a reviewer session", since }, situation, ctx);
 }
 
 /** Below level 2 nothing is built or merged: a change made before waits for the level. */
@@ -430,7 +448,7 @@ function owedTurn(situation: Situation, ctx: TurnContext): Draft {
   const since = situation.change?.updatedAt ?? situation.item.updatedAt;
   if (snapshot.level !== undefined && snapshot.level < 2) return belowBuildTurn(snapshot.level, since);
   if (snapshot.implement !== "started") return { actor: "agent", tone: "blocked", since, reason: "its change is not merged, and implementors are paused (Resume on In progress)" };
-  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since, reason: "Scope Soup looks next whether its change is merged" });
+  return { actor: "agent", tone: "waiting", since, reason: "Scope Soup looks next whether its change is merged" };
 }
 
 function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnContext): Draft {
@@ -557,9 +575,8 @@ function openAsks(ask: ParkedAsk): string {
 }
 
 /**
- * The card's reason. Where several causes hold, the first wins (#211): a person's hold; a running session; parked for a person;
- * blocker; the written text; same files or conflict; then the lane's own words for its switch, level and usage, and `nextStepTurn` for the
- * retry timer, a claim and the slot.
+ * The card's reason. Where several causes hold, the first wins (#211): a person's hold; a running session; parked for a person; then
+ * what W says (`cardWait`), each cause of a step that has not started in its own words (`startTurn`).
  */
 function draft(situation: Situation, ctx: TurnContext): Draft {
   const { item, lane, change, session } = situation;
@@ -576,7 +593,10 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // The host's own state holds it back (its file cannot be read, a status Scope Soup does not know), before anything else.
   if (item.state === "waiting" && (lane === "todo" || lane === "blocked") && !(session && isLive(session))) return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   if (item.holder && !item.holder.actor.bot) return heldTurn(item, ctx);
-  if (session && isLive(session)) return lane === "in-progress" ? progressTurn(situation, ctx) : sessionTurn(session, ctx);
+  if (session && isLive(session)) {
+    const turn = sessionTurn(session, ctx);
+    return lane === "in-progress" && situation.member?.state === "culprit" ? { ...turn, reason: `it broke ${batchName(situation.batch!.ref)}; ${turn.reason}` } : turn;
+  }
   // Its work could not be pushed for a while (#271): anyone who can fix the remote, or push by hand. What it waits for besides (its
   // questions) stays on the Item page as it is.
   const push = ctx.index.jobByWork.get(key)?.push;
@@ -601,35 +621,35 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // A draft an agent proposed (#339): its question, Approve or Deny, is anyone's to answer; no agent starts it meanwhile.
   const draftAsk = draftQuestion(item);
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
-  if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
-  // Its open blockers and its open children hold it alike (#386); a person's Triage pick runs anyway (#156).
-  const picked = pickedTriage(ctx.index.jobByWork.get(key));
-  const blockers = picked ? [] : openBlockers(item, ctx.index);
-  const children = picked ? { known: [], count: 0 } : openChildren(item, ctx.index);
-  if ((blockers.length > 0 || children.count > 0) && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
+  const w = cardWait(situation, ctx);
+  if (lane === "backlog") return waitsInBacklogTurn(situation, w, ctx);
+  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221).
+  if (w.kind === "not-started" && item.backlog) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
+  // Its open blockers and its open children hold it alike (#386).
+  if (w.kind === "blocker" && lane !== "queued" && lane !== "checking") {
     // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (#422): only a person ends that.
     const ring = ringOf(item, ctx.index);
     if (ring) return { actor: "anyone", tone: "yours", waits: "a link to remove", reason: `${ringWords(ring, false, refLabel)}.` };
-    const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
+    const words = openBlockers(item, ctx.index).map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
+    const children = openChildren(item, ctx.index);
     const waits = [...(words.length > 0 ? [`blocked by ${list(words)}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children, refLabel)}`] : [])];
     return { actor: "nobody", tone: "blocked", reason: waits.join("; ") };
   }
   const job = ctx.index.jobByWork.get(key);
-  if (job?.phase.at === "hand-over" && !owesQueue(job, ctx.index)) return elsewhereTurn(job) ?? owedTurn(situation, ctx);
-  const textWait = textWaitTurn(situation, ctx);
-  if (textWait) return textWait;
-  // Triaged, and its paths overlap those of a busy Item, or it may conflict with one: it waits for that one, not for a slot.
-  const sameFiles = ctx.index.snapshot.sameFiles?.find((each) => refKey(each.subject) === key);
-  if (sameFiles) return { actor: "nobody", tone: "waiting", reason: sameFilesWords(sameFiles.waitsFor, sameFiles.mayConflict) };
-  if (lane === "todo" || lane === "blocked") return todoTurn(situation, ctx);
+  if (job && w.kind === "start" && w.role === "hand-over") {
+    // Its work comes first, when that is on another machine; from level 4 the hand-over is to the merge queue, in its lane.
+    if (w.cause === "elsewhere") return elsewhereTurn(job)!;
+    if (!owesQueue(job, ctx.index)) return owedTurn(situation, ctx);
+  }
   // In the merge queue's hands, with or without a pull request: what it waits for is the queue's or the check's, not a claim's.
-  // An owed hand-over to the queue waits first for its work, when that is on another machine.
-  if (lane === "queued") return elsewhereTurn(ctx.index.jobByWork.get(key)) ?? queueTurn(situation, change, ctx);
-  if (lane === "checking") return testTurn(situation, ctx);
-  if (lane === "in-progress" || !change) return progressTurn(situation, ctx);
-  if (lane === "in-review") return reviewTurn(situation, change, ctx);
   if (lane === "queued") return queueTurn(situation, change, ctx);
-  return testTurn(situation, ctx);
+  if (lane === "checking") return testTurn(situation, ctx);
+  if (lane === "todo" || lane === "blocked" || (change && startsOver(situation, ctx))) {
+    if (w.kind !== "start") return { actor: "nobody", tone: "waiting", reason: w.kind === "not-started" ? "put back by a person: the next tick starts it over" : "the next tick goes on with it" };
+    return startTurn(w, { lead: w.role === "triage" ? "triage next" : READY }, situation, ctx);
+  }
+  if (lane === "in-progress" || !change) return progressTurn(situation, w, ctx);
+  return reviewTurn(situation, change, w, ctx);
 }
 
 export function assess(situation: Situation, ctx: TurnContext): Assessment {
