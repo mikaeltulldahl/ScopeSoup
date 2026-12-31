@@ -56,7 +56,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, jobFromHost, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -768,6 +768,19 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     const settle = ctx.deps.actions.settleQuestions;
     if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
     return true;
+  }
+  // Rebuilt here before the machine that asks had posted all of the rewrite's questions: the card shows them now, else Accept passes over them.
+  // Only open ones it does not have, while it has lost none: when some were withdrawn and the rest asked again, the answered ones stay on the host, and are not asked again.
+  const now = ctx.deps.store.get<WorkItem>(job.item) ?? item;
+  const asked = new Set((now.openQuestions ?? []).map((question) => question.id));
+  const missing = goneQuestions(posted, rewrite, now).length > 0 ? 0 : (now.hostRecord?.rewrite?.questions ?? []).filter((question) => question.id !== undefined && asked.has(question.id) && !posted.questions.includes(question.id)).length;
+  const again = missing > 0 ? jobFromHost(now) : null;
+  const waits = rewritePosted(again);
+  if (again && waits?.id === posted.id) {
+    parkJob(job, parkedOf(again)!, askOf(again));
+    notePosted(job, { ...waits, ...(posted.since ? { since: posted.since } : {}) });
+    ctx.commit("orchestrator.rewrite_questions_read", `The triage's rewrite (round ${rewrite.round}) has ${missing} more question${missing > 1 ? "s" : ""} on ${job.item.host} than when it was read here.`, key, { rewrite: posted.id });
+    return false;
   }
   if (posted.questions.length === 0 || posted.answered) return false;
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
@@ -1801,6 +1814,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? [], job.triaging?.blockers);
     delete job.triaging;
     toTriage(job);
+    await endUnasked(ctx, job);
     // An answer with a rewrite goes through the rewrite loop. One without (from earlier) is settled as before.
     if (answer.rewrite !== undefined) return triage(ctx, job, answer, item);
     const [decision, ...more] = answer.decisions ?? [];
@@ -2251,6 +2265,18 @@ async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], sai
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   delete ctx.jobs[key];
   ctx.commit("orchestrator.blocked", said, key, { blockedBy: blockers.map(refKey) });
+}
+
+/**
+ * A rewrite comment whose questions are not on the host (#637) is over once triage ran again. Left without an answer, it would wait for
+ * a person when the description changes, and the needs-decision label would stay.
+ */
+async function endUnasked(ctx: Context, job: Job): Promise<void> {
+  const left = ctx.deps.store.get<WorkItem>(job.item)?.hostRecord?.rewrite;
+  const { answerQuestion } = ctx.deps.actions;
+  if (!left?.unasked || !answerQuestion) return;
+  const answer = `The questions of the triage's rewrite (round ${left.round}) are not on ${job.item.host}, and triage ran again.`;
+  await ctx.act("end the rewrite without its questions", refKey(job.item), () => answerQuestion(job.item, left.id, { answer, proposal: "rejected" }));
 }
 
 /**

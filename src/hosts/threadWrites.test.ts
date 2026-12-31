@@ -732,6 +732,24 @@ export const SITUATIONS: Situation[] = [
       "shows 2 comments, labelled, waits; open c1; rewrite c2, round 1",
     ],
   },
+  {
+    name: "a rewrite that proposes nothing, posted before its questions: nothing waits for a person until they are there (#637)",
+    async play(w) {
+      const { body } = await w.item();
+      const posted = await w.did("the description as it is", () => w.a.postRewrite(w.ref, { round: 1, text: body!, original: body! }));
+      await w.shows();
+      await w.did("its question", () => w.a.askQuestions(w.ref, [{ ...QUESTION, rewrite: posted!.id }]));
+      await w.shows();
+    },
+    gives: [
+      "the description as it is: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "shows 1 comments, labelled; rewrite c1, round 1",
+      "its question: {\"ids\":[\"c2\"],\"numbers\":[1]}",
+      "  read comments, post, read comments",
+      "shows 2 comments, labelled, waits; open c2; rewrite c1, round 1",
+    ],
+  },
 ];
 
 /** Plays it: `lines` in words every host shares, `raw` all that was sent and came back. */
