@@ -1409,7 +1409,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const compare = compareItems(config.bugLabels, jobs, items);
   const waiting: { item: WorkItem; job: Job }[] = [];
   const above: string[] = [];
-  // Items triaged in Backlog: why nothing started only while nothing outside Backlog waits (#517).
+  // One line for each triaged Item in Backlog: no agent implements it before a person moves it to To do. The status line gives these as
+  // the reason that nothing started only when To do is empty (#517).
   const inBacklog: string[] = [];
   // The jobs whose next step follows within a moment, each with a slot kept for it.
   const keeping: Job[] = [];
@@ -1584,7 +1585,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   }
 
   queuedCount = queue.length;
-  // "1 session is running; the 1 session slot is in use" would say one thing twice (#517): the count is said only when it is another one.
+  // Set when the status line says that this many session slots are all in use. When exactly that many sessions run, the line leaves out
+  // "1 session is running", which would name the same slot a second time (#517).
+  // `slotsFull` sets it, adds the reason to the line, and returns its words.
   let slotsNamed: number | undefined;
   const slotsFull = (count: number): string => {
     slotsNamed = count;
