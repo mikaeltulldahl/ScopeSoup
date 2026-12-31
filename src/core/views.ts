@@ -539,7 +539,7 @@ export interface ItemPage {
   item: ItemLink & {
     body?: string;
     state: WorkState;
-    /** The Item is in Backlog, so no agent starts it. `lane` can say otherwise: an unmerged branch or pull request of the Item keeps its card in In review, say. */
+    /** The Item is in Backlog, so no agent starts it unless a person asks for its triage. `lane` can say otherwise: an unmerged branch or pull request of the Item keeps its card in In review, say. */
     backlog?: true;
     hostState: string;
     labels: string[];
