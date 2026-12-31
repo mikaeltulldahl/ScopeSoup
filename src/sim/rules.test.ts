@@ -272,6 +272,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("A4", "a step started while W waited for a switch", () => {
     const before = obs({ items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
+    // Work that was only on another machine: a start once that machine pushed it, and no sooner (#589).
+    const g = new FakeGit();
+    const head = g.commit([g.main], ["src/a.ts"], "work", "agent");
+    const waits = obs({ items: [item("A-1", { kind: "start", role: "review", cause: "elsewhere" }, { job: job("A-1", { at: atStep("review"), head }) })] });
+    const starts = () => obs({ action: tick, git: gitObs(g), started: [started("A-1", "review")] });
+    assert.match(fires("A4", waits, starts()) ?? "", /while W was start\(review, elsewhere\)/);
+    g.remoteBranches.set("scopesoup/A-1", g.main);
+    assert.match(fires("A4", waits, starts()) ?? "", /while W was start\(review, elsewhere\)/, "the branch is there, without that work");
+    g.remoteBranches.set("scopesoup/A-1", head);
+    assert.equal(fires("A4", waits, starts()), null);
   });
   it("A5", "parked as queued with nothing in the queue", () => {
     const left = [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })];
