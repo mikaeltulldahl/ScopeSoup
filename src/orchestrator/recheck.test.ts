@@ -528,6 +528,19 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     assert.equal(w.requests.filter((request) => request.subject.id === other).length, 0);
   });
 
+  test("an Item the same files hold keeps no slot for a timer that ends in a moment (#542)", async () => {
+    const w = world(config({ level: 3, settings: { maxParallelSessions: { value: 2 } } }), [item("1"), item("2"), item("3")]);
+    const jobs = loadJobs(w.store);
+    jobs[refKey(ref("1"))] = waitingJob("1", ["src/core"]);
+    jobs[refKey(ref("2"))] = { ...waitingJob("2", ["src/core"]), at: atStep("implement", { is: "waiting", notBefore: new Date(T0 + 1000).toISOString() }) };
+    // Item 1's work is begun, so it is busy.
+    jobs[refKey(ref("1"))]!.agentSession = "agent-1";
+    w.store.tx(() => saveJobs(w.store, jobs));
+    w.store.addUsageSample({ at: new Date(T0).toISOString(), status: "allowed", windows: [{ kind: "five_hour", utilization: 0.1, resetsAt: new Date(T0 + 2 * 3600_000).toISOString() }] });
+    await w.run();
+    assert.deepEqual(w.requests.map((request) => `${request.role} ${request.subject.id}`), ["implement 1", "triage 3"]);
+  });
+
   test("two machines whose triaged Items name the same files start one, the one triaged first, read from the logs (#296)", async () => {
     const triageLine = (machine: string, minutes: number, paths: string[]): LogRecord => ({
       at: new Date(T0 + minutes * 60_000).toISOString(), by: { who: "scopesoup", machine, agent: true }, kind: "session", fields: { role: "triage", ready: true, paths },
