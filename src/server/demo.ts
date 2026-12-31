@@ -823,6 +823,11 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
     }
     return next;
   };
+  /** `item` with the line in its log, as `appendLog` and a line of `editWork` add it. */
+  const append = (item: WorkItem, line: LogLineInput, at: string): WorkItem => {
+    const fields = line.fieldsFrom ? { ...line.fields, ...line.fieldsFrom((item.log ?? []).map((each) => ({ kind: each.kind, by: each.by, fields: each.fields }))) } : line.fields;
+    return fold(item, { kind: line.kind, by: line.by, ...(fields ? { fields } : {}) }, at);
+  };
   const reader: WorkPort = {
     listWork: async () => ({ items: store.list<WorkItem>("work", host), cursor: "" }),
     getWork: async (asked) => store.get<WorkItem>({ host, kind: "work", id: asked.id }),
@@ -846,7 +851,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
      * The demo keeps the title, the description, the verification, the vote, Backlog or To do, the blockers, the parent, the links (#368, #365) and a close as a duplicate; the
      * board's other edits are not kept on the demo's Items.
      */
-    async editWork(asked, patch) {
+    async editWork(asked, patch, options) {
       const item = await reader.getWork(asked);
       if (!item) throw new Error(`There is no item ${asked.id}.`);
       const at = now().toISOString();
@@ -867,20 +872,21 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
       // A closed draft is no draft (#339).
       if (patch.state === "abandoned") delete rest.draft;
-      store.put({
+      let next: WorkItem = {
         ...rest, ...closed, ...(patch.title !== undefined ? { title: patch.title } : {}), ...(patch.body !== undefined ? { body: patch.body } : {}), ...(patch.verification !== undefined ? { verification: patch.verification ?? undefined } : {}),
         ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
         ...(links.length > 0 ? { links } : {}), ...(blockedBy ? { blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
         updatedAt: at,
-      }, "demo", at);
+      };
+      for (const line of options?.lines ?? []) next = append(next, line, at);
+      store.put(next, options?.lines?.[0]?.by.who ?? "demo", at);
       return outcome(item.ref);
     },
     async appendLog(asked, line) {
       const item = await reader.getWork(asked);
       if (!item) throw new Error(`There is no item ${asked.id}.`);
       const at = now().toISOString();
-      const fields = line.fieldsFrom ? { ...line.fields, ...line.fieldsFrom((item.log ?? []).map((each) => ({ kind: each.kind, by: each.by, fields: each.fields }))) } : line.fields;
-      store.put(fold(item, { kind: line.kind, by: line.by, ...(fields ? { fields } : {}) }, at), line.by.who, at);
+      store.put(append(item, line, at), line.by.who, at);
       return outcome(item.ref);
     },
   };
@@ -1057,7 +1063,7 @@ export function demoUpgrader(now: () => Date = () => new Date(), stepMs = 2500):
     }, at * stepMs));
   };
   const switching = (kind: UpgradeTask["kind"], to: string): [UpgradeTask["state"], string][] => [
-    ["waiting", "Waiting until nothing runs: 1 session still running. Agents and merging are paused, so nothing new starts."],
+    ["waiting", "Waiting until nothing runs: 1 session still running. Agents and merging were paused for this; if they are resumed, their new sessions and batches are waited for too."],
     ["switching", `Switching to ${to}.`],
     ["restarting", `Restarting on ${to}. The board comes back in a moment.`],
     ["done", `Scope Soup ${to} runs now${kind === "upgrade" ? `; ${version} stays for Go back` : ""}. Agents and the merge queue start again as they were.`],
@@ -1084,7 +1090,7 @@ export function demoUpgrader(now: () => Date = () => new Date(), stepMs = 2500):
     cancel() {
       if (task && (task.state === "waiting" || task.state === "downloading")) {
         timers.forEach(clearTimeout);
-        set(task.kind, task.to, "failed", "Cancelled. Agents and merging stay paused: press Start to go on.");
+        set(task.kind, task.to, "failed", task.state === "waiting" ? "Cancelled. Cancel does not start agents and merging again: while they are paused, Resume all at the top of the page does." : "Cancelled. Nothing was paused.");
       }
       return view();
     },

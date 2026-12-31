@@ -12,6 +12,7 @@ import { descriptionChanged } from "../core/rewriteBody.ts";
 import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { jobFromLog } from "../orchestrator/recover.ts";
+import { holdStands } from "../model/people.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { waitsOn } from "../core/sameFiles.ts";
@@ -22,6 +23,7 @@ import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { readPacing, waitingForPerson } from "../orchestrator/pacing.ts";
 import { readControl } from "../store/control.ts";
+import { cutCheckOf } from "../store/queueCheck.ts";
 import { reviewQuestion } from "../core/personReview.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
@@ -47,6 +49,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
   const idle = store.getValue(KEYS.idle);
   const pacing = readPacing(store);
   const paced = pacing?.held;
+  const cutCheck = cutCheckOf(store);
   const proposedRewrites = openProposedRewrites(store);
   const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store));
   const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
@@ -61,7 +64,12 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);
-      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => ({ id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}) }));
+      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => {
+        // Another machine or a person holds the Item: this machine keeps no claim on it.
+        const holder = byKey.get(item)?.holder;
+        const heldBy = holder && holder.actor.id !== self && holdStands(holder, Date.now()) ? holder.actor.name : undefined;
+        return { id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}), ...(heldBy ? { heldBy } : {}) };
+      });
       return owed.length > 0 ? { owedPushes: owed } : {};
     })(),
     ...(queue ? { queue } : {}),
@@ -70,6 +78,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),
+    ...(cutCheck !== undefined ? { cutCheck } : {}),
     sessions: store.list<Session>("session"),
     runners: parse<RunnerState[]>(store.getValue(KEYS.runners), [], Array.isArray),
     usage: store.latestUsageSample(),

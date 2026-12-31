@@ -56,7 +56,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, headIsChange, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, headIsChange, restartedSince, rewriteRounds, wentPast } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -322,24 +322,53 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
   const { actions, store } = ctx.deps;
   const holder = store.get<WorkItem>(job.item)?.holder;
   if (!holder?.actor.bot || holder.actor.id === actions.claimant || !holdStands(holder, Date.parse(ctx.at))) return false;
-  if (asksLate(ctx, job)) {
-    // Ended in the log: nobody is asked what no work waits for.
-    const why = `${holder.actor.name} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
-    const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
-    if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
-    // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
-    if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item), { holder: holder.actor.id });
-  }
+  if (asksLate(ctx, job) && !(await withdrawQuestion(ctx, job, holder.actor.name))) return false;
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
 }
 
+/**
+ * Withdraws the job's questions and drops the job, when they were shared only after another machine had claimed the Item
+ * (`OpenQuestion.late`, #627) and that machine holds the Item or waits for answers to its own question (#628). True when dropped.
+ */
+export async function dropLate(ctx: Context, job: Job): Promise<boolean> {
+  if (!asksLate(ctx, job)) return false;
+  if (await goesOnElsewhere(ctx, job)) return true;
+  const read = jobNow(ctx.deps.store, ctx.jobs, refKey(job.item)) === job ? ctx.deps.store.get<WorkItem>(job.item) : undefined;
+  const others = read ? othersAsk(ctx, read) : undefined;
+  if (!others || !(await withdrawQuestion(ctx, job, "another machine's Scope Soup"))) return false;
+  return dropForOther(ctx, job, `${job.item.id} is out of date here: ${others}`);
+}
+
+/** Ends the job's late question in the log, so that nobody is asked what no work waits for. False: the write failed, or the job changed. */
+async function withdrawQuestion(ctx: Context, job: Job, who: string): Promise<boolean> {
+  const { store } = ctx.deps;
+  const why = `${who} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
+  const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
+  if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
+  // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
+  if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item));
+  return true;
+}
+
 /** Whether the job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`). */
-export function asksLate(ctx: Context, job: Job): boolean {
+function asksLate(ctx: Context, job: Job): boolean {
   const set = parkedOf(job) ? parkSet(job) : undefined;
   return set !== undefined && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.late && question.set === set);
 }
 
 const RESTARTED = "a person started it again on a board since its last session";
+
+/**
+ * The reason to drop the job without taking its session's result, or undefined: the Item's log has more restart lines than
+ * `job.restarts`, so a person put the Item back in To do or Triage on another board after that session started. Holds as well for an
+ * implementor's job that is holding for a quick answer or wrapping up (`keepsOf`). Undefined while a move to To do on this machine's own
+ * board is pending on the job, because the tick carries that one out (`dropAsked`).
+ */
+export function restartedMeanwhile(ctx: Context, job: Job): string | undefined {
+  if (job.restarts === undefined || pickedFor(job, "todo") !== undefined) return undefined;
+  const item = ctx.deps.store.get<WorkItem>(job.item);
+  return item && restartLines(item) > job.restarts ? `a person started it again on a board while its session ${keepsOf(job) ? "waited for an answer" : "ran"}` : undefined;
+}
 
 /**
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
@@ -368,7 +397,9 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
   // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
-  if ((posting || stepAt(job) !== "triage") && restartedSince(read)) return RESTARTED;
+  // A park made after the log's last restart line, which `job.restarts` counts (`escalateMergeBeforePick`), stays.
+  const counted = posting && job.restarts !== undefined && restartLines(read) <= job.restarts;
+  if ((posting || stepAt(job) !== "triage") && !counted && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -703,6 +734,8 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return false;
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
+  // Another machine may have gone on from the same answers: the next tick reads its record. Alone, a triage starts at once.
+  if (!settled.withdrawn && !ctx.jobs[key] && othersLines(ctx.deps.actions.claimant, { ...item, log: item.hostRecord?.log ?? [] }) > 0) readAgain(ctx.deps.store, key);
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
   const settle = ctx.deps.actions.settleQuestions;
   if (settled.withdrawn) await questionsDeleted(ctx, job.item, settled.gone.flatMap((id) => texts[ids.indexOf(id)] ?? []));
@@ -780,6 +813,15 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
+  // Another machine went on past the rewrite, which waits no more: the next tick reads its record, and no triage runs again here.
+  const wentOn = (): boolean => {
+    if (!wentPast(item.hostRecord?.log ?? [], parkedOf(job)!.at)) return false;
+    const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
+    if (!was) return false;
+    if (!ctx.jobs[key]) readAgain(ctx.deps.store, key);
+    ctx.commit("orchestrator.job_released", `Scope Soup went on with ${job.item.id} past the triage's rewrite (round ${rewrite.round}) on ${job.item.host}: nothing is left for this job.`, key, { was });
+    return true;
+  };
   // As the store has it now: the tick's own read of the Item can be from before this tick posted the rewrite.
   let onHost = (ctx.deps.store.get<WorkItem>(job.item) ?? item).hostRecord?.rewrite?.id === posted.id;
   let readNow = false;
@@ -807,6 +849,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage, and the rewrite's
   // questions still open there are answered, so the next triage does not ask them beside these.
   if ((posted.shown || readNow) && !onHost) {
+    if (wentOn()) return true;
     if (!(await holdFor(ctx, job))) return false;
     if ((await endOpenQuestions(ctx, job, item, `The triage's rewrite comment (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
@@ -839,6 +882,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     ctx.commit("orchestrator.rewrite_questions_answered", `The questions of the triage's rewrite (round ${rewrite.round}) were answered on ${job.item.host} with the recommendations: the rewrite waits for a person to accept, edit or reject it.`, key, { round: rewrite.round });
     return false;
   }
+  if (wentOn()) return true;
   if (!(await holdFor(ctx, job))) return false;
   const changed = rewrite.questions.map((question, index) => ({ question, answer: answers[index]! })).filter((each) => !picks(each.answer, each.question.recommendation));
   release(job);
@@ -866,6 +910,7 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
   if (went) {
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
     if (!was) return false;
+    if (!ctx.jobs[key]) readAgain(ctx.deps.store, key);
     ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
     return true;
   }
@@ -891,6 +936,8 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
+  // Another machine went on from the answer already: once the job is gone, the next tick reads in the log how far.
+  const wentOn = othersWentOn(ctx, job, item) !== undefined;
   if (!asked) {
     // A restructuring decided on another machine's board (#418), which starts the Item afresh as it does there. Or its question not
     // read back yet (posted late, after a failed post), but already answered by its set: on this board while its work could not be pushed or
@@ -905,6 +952,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
     const who = proposal ? restructuringDecided(item, proposal.id)?.by : line?.by.who;
     const was = releaseIn(ctx.jobs, key, who ?? ACTOR, "go-on", line ? String(line.fields.answer ?? "") : undefined);
     if (!was) return false;
+    if (!ctx.jobs[key] && wentOn) readAgain(ctx.deps.store, key);
     ctx.commit("orchestrator.job_released", `${who ?? "A person"} ${proposal ? `decided on the restructuring of ${job.item.id}` : `answered: ${String(line?.fields.answer ?? "")}`} (read from the item's log)`, key, { was });
     return true;
   }
@@ -928,6 +976,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const answers = asked.flatMap((each) => (each.answer ? [each.answer.text] : []));
   const was = releaseIn(ctx.jobs, key, said.length > 0 ? asked.find((each) => each.answer)!.answer!.by : ACTOR, "go-on", answers.length > 0 ? answers.join("\n") : undefined);
   if (!was) return false;
+  if (!ctx.jobs[key] && wentOn) readAgain(ctx.deps.store, key);
   ctx.commit("orchestrator.job_released", said.length > 0 ? `${said.join(" | ")} (on another machine's board, read from the item's log)` : `The question${asked.length > 1 ? "s" : ""} ${job.item.id} parked on ${asked.length > 1 ? "are" : "is"} no longer open in its log.`, key, { was });
   return true;
 }
@@ -1382,10 +1431,18 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
  * but not the merge, which a person is told of as any untold merge (#169). The head main holds, new since the round began; null
  * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
  */
-export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
+export async function mergedBeforePick(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
+  return job.sessionStart?.mayMerge === false ? mergedItself(ctx, job, session) : null;
+}
+
+/**
+ * The head of the Item's branch, when the remote's main has it now and did not have it when this implement session's round began: its work
+ * is merged. Null otherwise, and when git cannot say.
+ */
+export async function mergedItself(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
   // A Triage pick rebuilt the job: the session's own record says where main was when it began.
   const base = job.roundBase ?? session.mainAtStart ?? job.base;
-  if (session.role !== "implement" || job.sessionStart?.mayMerge !== false || !base) return null;
+  if (session.role !== "implement" || !base) return null;
   const { runner } = ctx.deps;
   try {
     const tip = (await runner.fetchMain(job.branch)).main;
@@ -1400,6 +1457,9 @@ export async function mergedBeforePick(ctx: Context, job: Job, session: Session)
 /** Parks the job as escalated for what its implementor merged untold (`mergedBeforePick`), in place of the pick that dropped its result. */
 export async function escalateMergeBeforePick(ctx: Context, job: Job, merged: string, by: string, to: string): Promise<void> {
   const main = ctx.config.mainBranch;
+  // The restart lines in the log now came before this park, so they do not make it out of date while its question is owed (`outOfDate`, #651).
+  const item = ctx.deps.store.get<WorkItem>(job.item);
+  if (item) job.restarts = restartLines(item);
   await park(
     ctx, job, "escalated",
     `The implementor merged ${job.branch} to ${main} (${ctx.config.remote}/${main} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge, and its session was over before ${by}'s pick of ${to} reached it. The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, pick ${to} again, or answer here to have it looked at again.`,
