@@ -338,7 +338,7 @@ export type Keeps =
 export type Unpushed = { owed: true } | { since: string; lastError: string };
 
 /** The job's push that has been failing, if it has. */
-export function pushFailing(job: Job | null | undefined): { since: string; lastError: string } | undefined {
+export function pushFailing(job: Pick<Job, "unpushed"> | null | undefined): { since: string; lastError: string } | undefined {
   const unpushed = job?.unpushed;
   return unpushed && "since" in unpushed ? unpushed : undefined;
 }
