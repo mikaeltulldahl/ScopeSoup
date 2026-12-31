@@ -872,15 +872,16 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
   // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
   // hold the Item, or to ask about it, keeps it from being taken here.
-  // Work the session merged itself, as its level let it, is on main whoever holds the Item now: the result is taken, so that the merge is
-  // written and the Item closed, not built again (#681). Not one that stopped to ask: its branch may only have been moved up to main.
+  // One exception (#681): when the session was allowed to merge and did, the Item is not claimed again. Main has the work whoever holds the
+  // Item now, so the result is taken, which writes the merge and closes the Item. A session that stopped to ask is never this exception: it
+  // may only have moved its branch up to main, and main has the branch's head then too.
   const answer = asImplement(readSessionResult(store, ownSession).output);
   const mayHaveMerged = job.sessionStart?.mayMerge === true && (!answer || answer.done || !!answer.mergedAs);
-  const lapsed = !!item && !over && claimLapsed(ctx, job) && !(session && mayHaveMerged && (await mergedItself(ctx, job, session)));
+  const claimAgain = !!item && !over && claimLapsed(ctx, job) && !(session && mayHaveMerged && (await mergedItself(ctx, job, session)));
   if (jobNow(store, jobs, key) !== job) return "gone";
-  if (lapsed) await holdFor(ctx, job);
+  if (claimAgain) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
-  const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
+  const elsewhere = claimAgain ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";

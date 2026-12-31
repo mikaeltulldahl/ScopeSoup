@@ -1386,7 +1386,10 @@ export async function mergedBeforePick(ctx: Context, job: Job, session: Session)
   return job.sessionStart?.mayMerge === false ? mergedItself(ctx, job, session) : null;
 }
 
-/** The head main holds that this implement session put there, new since the round began; null when there is none, or it cannot be read. */
+/**
+ * The head of the Item's branch, when the remote's main has it now and did not have it when this implement session's round began: its work
+ * is merged. Null otherwise, and when git cannot say.
+ */
 export async function mergedItself(ctx: Context, job: Job, session: Session): Promise<string | null> {
   // A Triage pick rebuilt the job: the session's own record says where main was when it began.
   const base = job.roundBase ?? session.mainAtStart ?? job.base;
