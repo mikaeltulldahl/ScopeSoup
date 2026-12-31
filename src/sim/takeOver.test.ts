@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { metaHost } from "./metaHost.ts";
 import { MultiWorld } from "./multi.ts";
 import type { Machine } from "./multi.ts";
 import { workLines } from "../orchestrator/recover.ts";
@@ -45,7 +46,7 @@ async function play(seenBefore: boolean, level = 3): Promise<Play> {
       m.world.runner.end(m.world.liveFor(ID)!, status, output);
       await p.look(m);
     },
-    item: async () => (await b.world.host.work!.getWork(b.world.ref(ID)))!,
+    item: async () => (await metaHost({ remote: world.remote, machine: "observer", idPrefix: "O", now: () => new Date(world.ms).toISOString() }).work!.getWork(b.world.ref(ID)))!,
     roles: (m) => m.world.runner.requests.map((each) => each.role),
   };
   if (seenBefore) {

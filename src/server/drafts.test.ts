@@ -291,7 +291,8 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
     try {
       const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
       const ref = { host: "metaBranch", kind: "work" as const, id: "D-1" };
-      await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
+      await s.other.work!.fetch!().then(() => s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } }));
+      await s.meta.work!.fetch!();
       const issues = fake.issues.size;
       for (const action of ["approve", "deny"] as const) {
         const held = await s.decide(key, "mira", action);
@@ -317,7 +318,7 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
       hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
       write: (write) => ({ ...write, appendLog: async (ref, line) => {
         // laptop-b's Approve pushes its line in the same moment as this one's.
-        if (line.kind === "approving" && (theirs || !pending)) await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
+        if (line.kind === "approving" && (theirs || !pending)) await s.other.work!.fetch!().then(() => s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } }));
         const done = await write.appendLog!(ref, line);
         return pending && line.kind === "approving" ? { ...done, shared: "pending" as const } : done;
       } }),

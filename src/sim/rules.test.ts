@@ -247,6 +247,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", settle(true, "agent")) ?? "", /waits for a timer/);
     assert.equal(fires("A1", at("text", "waits until the description written at a person's Accept is read back from metaBranch (at most 29 min more)")), null);
   });
+  it("A1", "a blocked Item in another lane, unless two versions of its text ask a person first (#665)", () => {
+    const at = (lane: "todo" | "in-progress", conflict: boolean) => obs({ items: [item("A-1", { kind: "blocker", on: ["test:work:B-1"] }, {
+      item: workItem("A-1", { needsDecision: true, ...(conflict ? { hostState: "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-ab12.md" } : {}) }),
+      card: card("A-1", { lane }),
+    })] });
+    assert.equal(fires("A1", at("todo", true)), null);
+    assert.match(fires("A1", at("todo", false)) ?? "", /in todo, not Blocked/, "no conflict");
+    assert.match(fires("A1", at("in-progress", true)) ?? "", /in in-progress, not Blocked/, "not the lane of its stage");
+  });
   it("A1", "this machine's own claim shown as who holds the Item, between two of its steps (#527)", () => {
     const between = (machine: string, reason: string) => {
       const held = workItem("A-1", { holder: { actor: { id: `scopesoup@${machine}`, name: `scopesoup on ${machine}`, bot: true } } });
