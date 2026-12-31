@@ -92,8 +92,13 @@ test("a list that closes its own Item, accepted where there is no job on it: whe
       world.remote.cut = null;
       await world.sync();
       if (first.status !== 200) {
-        assert.ok((await world.page("A-1"))?.proposal, `${what}: ${JSON.stringify(first.json)}, and the page offers nothing`);
-        assert.equal((await accept()).status, 200, what);
+        // The close landed and its answer was lost: this machine sees that at its next fetch, so the page no longer offers the list. The person
+        // was told so.
+        const over = how === "lost" && /It may be done already: reload/.test(JSON.stringify(first.json)) && world.store.get<WorkItem>(world.ref("A-1"))?.state === "abandoned";
+        if (!over) {
+          assert.ok((await world.page("A-1"))?.proposal, `${what}: ${JSON.stringify(first.json)}, and the page offers nothing`);
+          assert.equal((await accept()).status, 200, what);
+        }
       }
       assert.equal(world.store.get<WorkItem>(world.ref("A-1"))?.state, "abandoned", what);
       assert.equal(world.items().length, 2, what);
