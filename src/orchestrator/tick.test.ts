@@ -4279,10 +4279,12 @@ test("a claim behind a person's assignment or on a closed Item goes back once th
   ]);
   w.claimant = mine.id;
   w.claims = true;
-  w.runner.aheadOfRemote = false;
+  // Commits found only here, on the branch of an Item a person has, may be that person's: not pushed.
+  w.runner.aheadOfRemote = true;
   saveJobs(w.store, { [refKey(ref("4"))]: { ...pickedReview("4", { pick: undefined }), startedAt: at } });
   await w.run();
   assert.deepEqual(w.calls.filter((call) => call.startsWith("claim") || call.startsWith("release ")), ["release 1", "release 2"]);
+  assert.deepEqual([readOwedPushes(w.store), w.runner.saved.filter((each) => each.startsWith("push"))], [[], []]);
 });
 
 test("a store lost after a review of nothing committed: its commit is main's own, so nothing merged and the Item goes on (#668)", async () => {
