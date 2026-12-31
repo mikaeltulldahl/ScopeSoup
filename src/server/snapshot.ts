@@ -12,6 +12,7 @@ import { descriptionChanged } from "../core/rewriteBody.ts";
 import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { jobFromLog } from "../orchestrator/recover.ts";
+import { holdStands } from "../model/people.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { waitsOn } from "../core/sameFiles.ts";
@@ -57,12 +58,18 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(paced ? { paced } : {}),
+    ...(pacing?.budgetHeld ? { budgetHeld: pacing.budgetHeld } : {}),
     // Counted as the tick counts it before a new start, from the store as it is now.
     ...(pacing?.caps ? { waiting: { count: waitingForPerson(store.list<WorkItem>("work"), loadJobs(store)), caps: pacing.caps } } : {}),
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);
-      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => ({ id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}) }));
+      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => {
+        // Another machine or a person holds the Item: this machine keeps no claim on it.
+        const holder = byKey.get(item)?.holder;
+        const heldBy = holder && holder.actor.id !== self && holdStands(holder, Date.now()) ? holder.actor.name : undefined;
+        return { id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}), ...(heldBy ? { heldBy } : {}) };
+      });
       return owed.length > 0 ? { owedPushes: owed } : {};
     })(),
     ...(queue ? { queue } : {}),
@@ -206,5 +213,5 @@ export function jobStage(job: Job, now: string): JobStage {
   const phase = phaseOf(job);
   const stage: JobStage["stage"] = phase.at === "queued" ? "queue" : stepAt(job) === "review" || job.reviewedHead ? "review" : job.head || (stepAt(job) === "implement" && job.implement) ? "implement" : "start";
   const push = pushNotice(job, now);
-  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}) };
+  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.remoteUnread ? { remoteUnread: job.remoteUnread } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}) };
 }

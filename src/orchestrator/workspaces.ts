@@ -23,7 +23,7 @@ import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } fr
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
 import { sessionProcess } from "./process.ts";
 import type { Git, ProcessControl } from "./process.ts";
-import { catchUpBranch, catchUpHeld, operationInProgress, startOf } from "./worktree.ts";
+import { catchUpBranch, catchUpHeld, fetchWork, operationInProgress, startOf } from "./worktree.ts";
 
 export const HOLDINGS_KEY = "orchestrator.workspaces";
 const ACTOR = "orchestrator";
@@ -223,6 +223,15 @@ function errorText(error: unknown): string {
 /** Raised by `takeClone` when the item's work is recorded at a commit that no clone of the pool has. */
 export class WorkNotFound extends Error {}
 
+/** No clone can be taken for work that is on the remote, and no Item holds one: each of `clones` waits for a person to clean it up (#618). */
+export class ClonesRefused extends Error {
+  readonly clones: string[];
+  constructor(message: string, clones: string[]) {
+    super(message);
+    this.clones = clones;
+  }
+}
+
 async function revParse(git: Git, repo: string, rev: string): Promise<string | null> {
   const found = await git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], repo);
   return found.code === 0 ? found.stdout.trim() : null;
@@ -247,9 +256,11 @@ async function holdsHead(git: Git, repo: string, branch: string, head: string): 
  * `head`: the item's newest revision, when its work is past implement. With no record of which
  * clone the item had (the store was rebuilt from the item's log), only a clone whose item branch,
  * or detached HEAD, is at that commit is the item's: it is taken, and no other. When no clone of
- * the pool has it, WorkNotFound is thrown.
+ * the pool has it, WorkNotFound is thrown. With `bring` (the work may be on the remote) the branch is then
+ * made at that commit in the first clone that can be taken, whichever it is (#618); when the remote lacks
+ * it too, WorkNotFound, and when only a person can free a clone, ClonesRefused.
  */
-export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, branch: string, head?: string): Promise<string | null> {
+export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, branch: string, head?: string, bring?: { remote: string }): Promise<string | null> {
   const { store, config, git, at } = deps;
   const { paths, projectSubdir } = pool(config);
   const readable = checkHoldings(store, at);
@@ -272,7 +283,7 @@ export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, br
         // Refused by a path check: not a place for the item's work.
       }
     }
-    if (owners.size === 0) {
+    if (owners.size === 0 && !bring) {
       throw new WorkNotFound(`no clone of the pool has ${item.id}'s newest revision ${seek.slice(0, 12)} on ${branch} or as its detached HEAD, so its work is not there to review or merge`);
     }
   }
@@ -283,7 +294,7 @@ export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, br
     if (busy.some((held) => samePath(held, clone))) continue;
     const own = owners.get(clone);
     // The item's work is in a known clone: no other clone is taken, so it never starts on a fresh branch.
-    if (seek && !own) continue;
+    if (seek && !own && owners.size > 0) continue;
     let repo: string;
     try {
       repo = poolRepoPath(config, clone);
@@ -335,6 +346,15 @@ export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, br
         continue;
       }
     }
+    // The work is on the remote only: its branch is made here at that revision, before the clone is the Item's.
+    if (seek && !own && bring) {
+      const found = await fetchWork(git, repo, bring.remote, config.mainBranch, branch, seek, true);
+      if (found === "missing") throw new WorkNotFound(`neither a clone of the pool nor ${bring.remote} has ${item.id}'s newest revision ${seek.slice(0, 12)}, so its work is not there to review or merge`);
+      if (found !== "here") {
+        refused.push(`the clone ${clone} is refused: ${branch} could not be made at ${seek.slice(0, 12)}`);
+        continue;
+      }
+    }
     const key = refKey(item);
     const taken = commit(store, at, (holdings) => {
       // Nothing else may have taken it in the meantime.
@@ -344,9 +364,13 @@ export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, br
     `${item.id} took the clone ${clone}; its sessions work in ${repo} on ${branch}.${own ? ` The clone holds ${item.id}'s newest revision ${seek?.slice(0, 12)} (from the item's log), so it is the item's own.` : ""}${refused.length > 0 ? ` Passed over: ${refused.join("; ")}.` : ""}`,
     { workspace, clone, branch });
     if (taken) return null;
+    // Another Item took the clone meanwhile: the branch made for this one is not left there, or only that clone would count as its own.
+    if (seek && !own && bring) await git(["branch", "-D", branch], repo);
   }
   const held = busy.length;
-  return `no clone of the pool is free (${held} of ${paths.length} held by items under way${refused.length > 0 ? `; ${refused.join("; ")}` : ""})`;
+  const why = `no clone of the pool is free (${held} of ${paths.length} held by items under way${refused.length > 0 ? `; ${refused.join("; ")}` : ""})`;
+  if (seek && bring && owners.size === 0 && held === 0 && refused.length > 0) throw new ClonesRefused(why, [...paths]);
+  return why;
 }
 
 /** Raised by `prepareClone` when the item holds no clone and none is free. */

@@ -140,6 +140,20 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A1", owed(1, "started", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)")), null);
     assert.match(fires("A1", owed(2, "paused", claimed)) ?? "", /owes a hand-over at level 2 \(implementors paused\)/);
     assert.equal(fires("A1", owed(2, "paused", "its change is not merged, and implementors are paused (Resume on In progress)")), null);
+    // A remote that could not be read before the pause is not looked at now, nor at level 4 with the merge queue paused (#542).
+    const unread = "waits until the git remote can be read again, to look for its work there; it tries again by itself (no route to host)";
+    assert.match(fires("A1", owed(2, "paused", unread)) ?? "", /owes a hand-over at level 2/);
+    const four = (mergeQueue: "started" | "paused") => {
+      const o = owed(4, "started", unread);
+      return fires("A1", { ...o, switches: { ...o.switches, mergeQueue }, items: o.items.map((each) => ({ ...each, card: card("A-1", { lane: "queued", actor: "nobody", reason: unread }) })) });
+    };
+    assert.match(four("paused") ?? "", /owes a hand-over and the merge queue is paused/);
+    assert.equal(four("started"), null);
+  });
+  it("A1", "an Item in Backlog with nothing under way whose card promises that the next tick goes on with it (#542)", () => {
+    const put = (reason: string) => fires("A1", obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "not-started" }, { item: { ...item("A-1", { kind: "not-started" }).item, backlog: true }, card: card("A-1", { lane: "in-review", actor: "nobody", reason }) })] }));
+    assert.match(put("the next tick goes on with it") ?? "", /is in Backlog with nothing under way/);
+    assert.equal(put("in Backlog: waits for a person to move it to To do"), null);
   });
   it("A1", "a card that calls an Item ready while its triage is next, with a job or with none yet (#517)", () => {
     const waits = (reason: string, over: Partial<ItemObs> = {}, w: W = { kind: "not-started" }) => obs({ action: { kind: "tick" }, items: [item("A-1", w, { card: card("A-1", { lane: "todo", reason }), ...over })] });
@@ -164,12 +178,29 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Pacing comes before the cap, but only while the snapshot has its hold.
     assert.equal(fires("A1", { ...waits("triage next; held back by usage pacing (5-hour window)", capped), paced: true }), null);
     assert.match(fires("A1", waits("triage next; held back by usage pacing (5-hour window)", capped)) ?? "", /waits until fewer things wait for a person/);
-    // A cap a person changed inside the tick is on the cards after the next one.
-    assert.equal(fires("A1", { ...waits("triage next; waiting for a free agent slot", capped), capsBehind: true }), null);
+    // A cap lowered during the tick is not the one the tick read; one that held before it is.
+    const lowered = { ...waits("triage next; waiting for a free agent slot", capped), action: { kind: "inside-tick" as const, inner: { kind: "caps" as const, triage: 1, work: 1 } }, caps: { triage: 1, work: 1 } };
+    assert.equal(fires("A1", obs({ caps: { triage: 3, work: 5 } }), lowered), null);
+    assert.match(fires("A1", obs({ caps: { triage: 2, work: 5 } }), lowered) ?? "", /waits until fewer things wait for a person/);
     // New work, the first implement step of a job, has its cap too.
     const work: W = { kind: "start", role: "implement", cause: "cap" };
     assert.match(fires("A1", waits("ready; waiting for a free agent slot", { job: job("A-1") }, work)) ?? "", /its implement step waits until fewer things wait for a person/);
     assert.equal(fires("A1", waits("ready; new work waits: 5 things wait for you (it starts below 5)", { job: job("A-1") }, work)), null);
+  });
+  it("A1", "a card in any lane that waits for a slot or a session while something else holds its step (#542)", () => {
+    const at = (cause: Extract<W, { kind: "start" }>["cause"], reason: string) => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "in-progress", reason }) })] });
+    for (const cause of ["switch", "level", "usage", "pace", "claim", "elsewhere", "same-files"] as const) {
+      assert.match(fires("A1", at(cause, "its implement step waits for a free agent slot")) ?? "", new RegExp(`its implement step waits \\(${cause}\\), but the card says`));
+      assert.match(fires("A1", at(cause, "the checks failed on the current revision; waiting for an implementor session")) ?? "", /but the card says/);
+    }
+    assert.equal(fires("A1", at("slot", "its implement step waits for a free agent slot")), null);
+    assert.equal(fires("A1", at("switch", "its implement step is next, but implementors are paused (Resume on In progress)")), null);
+    // Words of pacing stand for a timer or a cap only while the product has such a hold.
+    for (const cause of ["timer", "cap"] as const) {
+      const held = at(cause, "its implement step is next; held back by usage pacing");
+      assert.match(fires("A1", held) ?? "", /but the card says/);
+      assert.equal(fires("A1", { ...held, paced: true }), null);
+    }
   });
   it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
     const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
@@ -287,6 +318,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const idle = obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] });
     assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
     assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
+    // It names the slots only for an Item that waits for one (#542).
+    const says = (idle: string, w: W): string | null => fires("A6", obs({ action: tick, tick: report({ idle }), liveCount: 1, items: [item("A-1", w)] }));
+    const used = "Nothing was started because 1 session is running; the 1 session slot is in use.";
+    const kept = "Nothing was started because the free slot is kept for the next step of work under way.";
+    assert.match(says(used, { kind: "start", role: "implement", cause: "cap" }) ?? "", /no Item waits for a slot/);
+    assert.equal(says(used, SLOT), null);
+    assert.match(says(kept, { kind: "start", role: "implement", cause: "same-files" }) ?? "", /no step of work under way starts in a moment/);
+    assert.equal(says(kept, { kind: "start", role: "review", cause: "timer" }), null);
   });
   it("A7", "everything asked is answered, but the card or the page still asks, or the tick does not go on (#447, #450)", () => {
     const parkedAt = (as: string): JobAt => ({ kind: "parked", step: "triage", parked: { as, reason: "Which?", at: AT } }) as JobAt;
@@ -795,6 +834,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", held, gone()) ?? "", /job went with work on scopesoup\/A-1 only here, neither pushed nor owed/);
     assert.equal(fires("H6", held, gone({ owed: [{ branch: "scopesoup/A-1", error: "refused", since: AT }] })), null, "owed");
     assert.equal(fires("H6", held, gone({}, "abandoned")), null, "a person's abandon");
+    // A lost store takes the job by itself: the first tick after it must have found the work again.
+    const lostStore = gone({ action: { kind: "lose-store" } });
+    assert.equal(fires("H6", held, lostStore), null);
+    assert.equal(fires("H6", held, lostStore, { ...held, action: tick }, held), null, "rebuilt from its log");
+    assert.match(fires("H6", held, lostStore, gone({ action: { kind: "clock", ms: 1000 } }), gone()) ?? "", /job went with work on scopesoup\/A-1 only here/, "not found again");
   });
   it("H6", "a park whose push a person must mend is not their turn at once (#490)", () => {
     const ask: W = { kind: "person", why: "answer", n: 1 };

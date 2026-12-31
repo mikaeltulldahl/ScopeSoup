@@ -30,6 +30,7 @@ import type { Snapshot } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import type { MetaHistory } from "../hosts/metaBranch/history.ts";
+import { parseItem } from "../hosts/metaBranch/item.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
@@ -1794,11 +1795,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const restarted = await logRestart(item, "todo", "Start over from triage");
     if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
-    const started = store.tx(() => {
-      const job = loadJobs(store)[refKey(item.ref)];
-      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
+    // The Start over is recorded by now, and a tick may have read it there while it was written.
+    const refused = store.tx((): string | undefined => {
+      const jobs = loadJobs(store);
+      const key = refKey(item.ref);
+      const job = jobs[key];
+      // The tick dropped the job for it, and may have begun the Item again already: that is the Start over.
+      if (!job || job.startedAt !== parked.startedAt) return undefined;
+      if (resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over")) return undefined;
+      // The tick went on with the job as if the question was answered, or its work must be pushed first: dropped as a To do pick is.
+      const read = store.get<WorkItem>(item.ref) ?? item;
+      const moved = applyMove(jobs, key, "todo", { ...moveInput(read, buildItemPage(snapshotHere(), key, now())?.lane ?? null), job }, by().who, at);
+      if (!moved.ok) return moved.why;
+      saveJobs(store, jobs);
+      store.appendEvent({ kind: "person.moved", subject: key, actor: by().who, data: { to: "todo", reason: moved.reason, via: "board" } }, at);
+      return undefined;
     });
-    if (!started) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
+    if (refused) return sendError(response, 409, "REFUSED", `${item.ref.id} is not started over: ${refused}.`);
     options.onRefresh?.();
     return sendJson(response, 200, { started: true });
   }
@@ -3777,7 +3790,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!current || !write?.resolveConflict) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     try {
       const done = await write.resolveConflict(current.ref, body.text, supersedes);
-      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["the text, settling a conflict"] } }) : done;
+      // The chosen version may open an Item that the log says is closed, or the other way round: the line says so, as each change of the
+      // state does. Else a question asked from now on counts as asked of a closed Item, and nobody sees it (#677). Not when the choice met
+      // another machine's: the Item keeps that one's state until a person settles the new conflict.
+      const settled = "the text, settling a conflict";
+      const chosen = parseItem(body.text, current.ref.id);
+      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [settled] }, fieldsFrom: (log) => {
+        const was = log.findLast((line) => line.kind === "edited" && typeof line.fields.state === "string")?.fields.state ?? "todo";
+        const is = chosen.ok ? chosen.fields.state : was;
+        return !done.conflict && is !== was && [is, was].some((state) => state === "done" || state === "abandoned") ? { changed: [settled, "state"], state: is } : {};
+      } }) : done;
       return written(response, { ...logged, conflict: done.conflict });
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
@@ -4077,7 +4099,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         : []),
       ...(source && !unread ? [stay > 0 ? `The other ${plural(stay, "open issue")} ${stay === 1 ? "stays" : "stay"} on ${where}, off the board.` : moving.length > 0 ? "No open issue stays behind." : "There are no open issues to move."] : []),
       `Other machines then need their own name, email and id prefix ("Set up this machine for the meta branch") before their agents start.`,
-      `Agents here stay paused: restart Scope Soup, then press Start.`,
+      `Agents here stay paused: restart Scope Soup, then press Resume all.`,
     );
     const listed = source ? { items: open.map(({ id, title }) => ({ id, title })) } : {};
     if (body.confirm !== true) return sendJson(response, 200, { problems, lines, ...listed });
@@ -4085,7 +4107,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     let moved: MoveBackReport | undefined;
     const actor = person ?? "board";
     // No new session starts on this machine from here. The old host is read until Scope Soup starts again, so after a move back that
-    // succeeded the switches stay paused (a person presses Start after the restart); they are put back only when it stops.
+    // succeeded the switches stay paused (a person presses Resume all after the restart); they are put back only when it stops.
     const paused = pauseRemembering(store, now().toISOString(), "connect", actor);
     const resume = () => startAgain(store, paused, now().toISOString(), "connect", actor);
     if (moving.length > 0 && source && from && meta && options.metaBranch) {
@@ -4544,7 +4566,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const { hold, moves, remote } = await menuParts(snapshot, page);
         const drop: DropView = {
           lane: page.lane,
-          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          item: { state: page.item.state, ...(page.item.backlog ? { backlog: true as const } : {}), label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
           bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
           sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
           canEdit: (ours && items.write.editWork !== undefined) || onHost,

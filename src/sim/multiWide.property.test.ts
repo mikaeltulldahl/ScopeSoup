@@ -113,3 +113,10 @@ it("seed 264: Accept of a rewrite that proposes no text writes none, so a descri
 it("seed 178: two machines' Items that name the same files do not wait for each other (#296)", async () => {
   await holds150([178], ["H1"]);
 });
+
+// A machine that took over a review could not find the work on its branch and asked a person, without a claim, while the machine at
+// work on the Item still held it by its own clock; and the work was only not brought there, as the Item was opened again since (#618).
+// M9 failed on seed 104.
+it("seed 104: a machine that takes a review over brings the pushed work, and asks a person only once it holds the Item (#618)", async () => {
+  await holds150([104], ["M9"]);
+});
