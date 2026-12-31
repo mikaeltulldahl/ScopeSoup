@@ -459,6 +459,13 @@ export interface Job {
    */
   epoch?: number;
   /**
+   * The number of restart lines (`restartLines`: a person put the Item back in To do or Triage) that this job already accounts for: those
+   * in the Item's log when its newest session started, or when it was escalated for a merge its implementor made against its instructions
+   * (`escalateMergeBeforePick`). A higher number in the log means a restart this job has not acted on, and its session's result is not
+   * taken. Undefined if the session started under a version that did not keep it: the result is then taken.
+   */
+  restarts?: number;
+  /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (#221): the tick closes it, and the answers wait for the triage after a move to To do.
    */

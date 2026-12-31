@@ -15,7 +15,7 @@ import { conflictName, mergeLogs } from "../hosts/metaBranch/merge.ts";
 import { RefusedWrite, canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import { actorOfWriter } from "../model/logWords.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
-import { WriteLater, loggedLines } from "../ports/host.ts";
+import { BodyChanged, WriteLater, loggedLines } from "../ports/host.ts";
 import type { Host, LogLineInput, NewWork, Page, SharedWrite, WorkPatch, WriteOutcome, WritePort } from "../ports/host.ts";
 
 export interface MetaFiles {
@@ -326,8 +326,10 @@ export function metaHost(options: MetaHostOptions): Host {
       const id = idOf(target);
       return write(id, (files) => {
         if (files.get(id)?.aside) throw new RefusedWrite(`${id} is in conflict: item.md was changed on two machines and the other version is kept beside it. Resolve the conflict to edit it.`);
-        const next = patched(fieldsOf(files, id), patch, idOf);
-        files.set(id, { itemMd: serializeItem(id, next), log: files.get(id)!.log });
+        const now = fieldsOf(files, id);
+        if (how?.madeFrom && !how.madeFrom(now.body ?? "")) throw new BodyChanged(`The description of ${id} changed meanwhile.`);
+        const { log } = files.get(id)!;
+        files.set(id, { itemMd: serializeItem(id, patched(now, patch, idOf)), log: `${log}${lines(how?.lines ?? [], log)}` });
       }, how);
     },
     async conflictVersions(target: Ref) {

@@ -130,6 +130,8 @@ export interface AgentRunner {
    * be read; for a branch looked for in every clone of a pool only with `known`, else it counts as having some. Absent where nothing is pushed.
    */
   unpushed?(branch: string, workspace?: string, known?: true): Promise<boolean>;
+  /** The Item branches (`scopesoup/...`) on this machine, in every clone. Throws when one cannot be read. Absent where nothing is pushed. */
+  workBranches?(): Promise<string[]>;
   /** The commit of the remote's branch of that name, fetched now; null when the remote has none. Throws `RemoteUnread` when it cannot be read, shared work or not. */
   pushedHead?(branch: string): Promise<string | null>;
   /**
