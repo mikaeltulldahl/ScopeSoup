@@ -1040,4 +1040,42 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("M11: seed 7005, shrunk: a person's move to To do is read on the other machine, whose first look at the Item is after it", async () => {
+    await holdsOnMachines("M11", 7005, { machines: 2, items: 3, level: 4, slots: 1, steps: 150, profile: "rough", personReviews: true, on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 370132 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "move", item: "1001", v: 210483 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "network", how: "limit", after: 9 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 3776 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "close", item: "1003", state: "abandoned" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("M11: seed 7130, shrunk: the same for an Item the other machine had read before", async () => {
+    await holdsOnMachines("M11", 7130, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "normal", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1001", v: 90571 },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "pick", item: "1003", v: 839468 },
+      { m: 0, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "reopen", item: "1003" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1004", v: 979016 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "move", item: "1004", v: 342492 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1002", act: "close", v: 959610 } },
+      { m: 0, kind: "act", a: { kind: "lane", item: "1001", to: "todo" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });

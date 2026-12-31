@@ -320,6 +320,8 @@ export interface ServerOptions {
     host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
     /** A person's size and paths in Scope Soup's records of the issue (#369). */
     scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
+    /** A person's restart of the Item there (`logRestart`). Throws when it was not written. */
+    restart?(item: Ref, by: { who: string; agent: boolean }, restart: "todo" | "triage", via: string): Promise<boolean>;
   };
   /** The open Items an Item blocks, asked of its host (GitHub's `dependencies/blocking`) once when its page opens. */
   blocking?: { host: string; list(item: Ref): Promise<Ref[]> };
@@ -1359,6 +1361,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const trial = structuredClone(loadJobs(store));
     const tried = applyMove(trial, ref, to, { ...moveInput(work, lane), job: trial[ref] }, who, at);
     if (!tried.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${tried.why}.`);
+    const before = loadJobs(store)[ref];
     if (offered && !offered.why) {
       const problem = await answerByMove(work, MOVE_ANSWERS[to]);
       if (problem) return sendError(response, 502, "WRITE_REFUSED", `${work.ref.id} is not moved: its open question could not be answered in its log (${problem}). Try again.`);
@@ -1373,9 +1376,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const triageWords = to === "triage" ? { ...(triagedBefore ? {} : { first: true }), ...(work.backlog ? { backlog: true } : {}) } : {};
     const done = store.tx(() => {
       const jobs = loadJobs(store);
-      const result = applyMove(jobs, ref, to, { ...moveInput(work, lane), job: jobs[ref] }, who, at);
+      // With no job left, Triage makes its own below: a rebuilt one is not made in Backlog.
+      const followed = (to === "todo" || (to === "triage" && jobs[ref] !== undefined)) && restartFollowed(ref, before);
+      const result = followed ? tried : applyMove(jobs, ref, to, { ...moveInput(work, lane), job: jobs[ref] }, who, at);
       if (!result.ok) return result;
-      saveJobs(store, jobs);
+      if (!followed) saveJobs(store, jobs);
       store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to, reason: result.reason, via: "board", ...triageWords } }, at);
       return result;
     });
@@ -1451,13 +1456,32 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person's To do or Triage move, or Start over, in the Item's log (meta branch): the work so far is dropped and the Item starts
+   * Whether the tick followed a restart that was just written, before the move could drop the job itself: the Item's job from `before` is
+   * gone, or a new one stands there. The move is made then.
+   */
+  function restartFollowed(ref: string, before: Job | undefined): boolean {
+    const work = workByKey(ref);
+    return before !== undefined && work !== undefined && restartedSince(work) !== undefined && loadJobs(store)[ref]?.startedAt !== before.startedAt;
+  }
+
+  /**
+   * A person's To do or Triage move, or Start over, in the Item's log (meta branch) or its record (GitHub, Jira): the work so far is dropped and the Item starts
    * again as new (`todo`) or at triage, so a machine that reads the log again (a lost store, or another machine went on with the Item,
    * #271) starts it there, not at the step its last session named (#277). It carries how many work lines the log has (`workLines`),
    * counted in the host's write, so a work line written after it ends it. Only on an Item Scope Soup has worked on. Returns why the write
    * failed, if it did.
    */
   async function logRestart(work: WorkItem, restart: "todo" | "triage", via: string): Promise<string | undefined> {
+    if (options.hostEdit?.restart && work.ref.host === options.hostEdit.host) {
+      // A machine whose first session runs has no line there yet: its claim, or the job here, says there is work.
+      if (!logOf(work).some((line) => line.by.agent) && !loadJobs(store)[refKey(work.ref)] && !work.holder?.actor.bot) return undefined;
+      try {
+        await options.hostEdit.restart(work.ref, by(), restart, via);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      return undefined;
+    }
     const write = metaOf(work.ref)?.write;
     if (!write?.appendLog || (options.questions && work.ref.host === options.questions.host) || !(work.log ?? []).some((line) => line.by.agent)) return undefined;
     try {
@@ -1792,10 +1816,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // so no question stays open there for a job that is gone (#230, #253).
     const answered = await answerByMove(item, "Start over from triage");
     if (answered) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: its open question could not be answered in its log (${answered}). Try again.`);
+    const before = loadJobs(store)[refKey(item.ref)];
     const restarted = await logRestart(item, "todo", "Start over from triage");
     if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
     const started = store.tx(() => {
+      if (restartFollowed(refKey(item.ref), before)) return true;
       const job = loadJobs(store)[refKey(item.ref)];
       return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
     });

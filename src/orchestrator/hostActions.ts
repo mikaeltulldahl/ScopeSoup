@@ -16,6 +16,7 @@ import { AlreadyAnswered, WriteLater } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import { storeRead } from "../sync/storeRead.ts";
 import type { Actions } from "./ports.ts";
+import { workLines } from "./recover.ts";
 import { inertText } from "./hostText.ts";
 import { mapTexts } from "../model/restructure.ts";
 import { isOwnLabel } from "../model/labels.ts";
@@ -68,6 +69,17 @@ export async function writeLinks(write: WritePort, item: Ref, links: LinkDelta):
   const { host, logged } = splitLinks(write, links);
   if (Object.keys(host).length > 0) await write.editWork!(item, { links: host });
   if (logged.length > 0) await write.logLinks!(item, { links: Object.fromEntries(logged.map((type) => [type, links[type]])) });
+}
+
+/** What the board writes on an issue host by itself (the server's `hostEdit`); nothing where Items are not edited. */
+export function hostEditOf(host: Host, actions: Actions) {
+  const { editItem, writeScope, writeRestart } = actions;
+  if (!editItem) return undefined;
+  const logged = loggedLinkTypes(host.write);
+  return {
+    host: host.info.id, edit: editItem, ...(host.write?.keepsLinks ? { links: host.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}),
+    ...(writeScope ? { scope: writeScope } : {}), ...(writeRestart ? { restart: writeRestart } : {}),
+  };
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -363,6 +375,13 @@ export function createHostActions(deps: HostActionsDeps): Actions {
               if (!mine(item)) return false;
               await write.logLine!(item, { kind: "scope", fields: scope });
               await reread(item);
+              return true;
+            },
+            async writeRestart(item: Ref, by: { who: string; agent: boolean }, restart: "todo" | "triage", via: string) {
+              if (!mine(item)) return false;
+              await write.logLine!(item, { kind: "edited", by, fields: { changed: ["work"], restart, via }, fieldsFrom: (log) => ({ after: workLines(log) }) });
+              // It stands once written: a read that fails leaves it to the next sync.
+              await readAfterWrite(item);
               return true;
             },
           }

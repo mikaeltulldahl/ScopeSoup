@@ -226,6 +226,8 @@ export interface Actions {
    * which every machine reads; then a re-read. `person` is who set them. Throws when the host refuses; false when the item is not on this host.
    */
   writeScope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
+  /** A person's restart (To do, Triage, Start over) in the item's record, as the `edited` line of a meta branch log (#277): every machine reads it. Throws when it was not written. */
+  writeRestart?(item: Ref, by: { who: string; agent: boolean }, restart: "todo" | "triage", via: string): Promise<boolean>;
   /**
    * Posts the questions an item parked on as comments on its host (GitHub, with writes on), with the needs-decision label,
    * and reads the item back into the store. The question ids in order and the host's time of the last; null when the item is not

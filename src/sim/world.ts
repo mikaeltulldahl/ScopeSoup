@@ -12,7 +12,7 @@ import { optionText, refKey } from "../model/types.ts";
 import { logOf, SET_LARGE } from "../orchestrator/scope.ts";
 import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
-import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.ts";
+import { createHostActions, hostEditOf } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
 import { personScope } from "../core/scope.ts";
 import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
@@ -566,11 +566,10 @@ export class SimWorld {
     const { host } = this;
     const actions = this.ticking(this.actions);
     const id = host.info.id;
-    const logged = loggedLinkTypes(host.write);
     return createServer({
       store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
       description: { host: id, replace: actions.replaceDescription! },
-      hostEdit: { host: id, edit: actions.editItem!, ...(host.write?.keepsLinks ? { links: host.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}), ...(actions.writeScope ? { scope: actions.writeScope } : {}) },
+      hostEdit: hostEditOf(host, actions)!,
       labels: { host: id, change: actions.changeLabels! },
       ...(this.requests ? { requests: this.requests } : {}),
       questions: { host: id, answer: actions.answerQuestion!, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}), ...(actions.keepAnswers ? { keep: actions.keepAnswers } : {}) },

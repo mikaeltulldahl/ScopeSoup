@@ -18,7 +18,7 @@ import { SCOPESOUP } from "./hostActions.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { Job, Jobs } from "./jobs.ts";
 import { parkedOf, parkSet } from "./jobs.ts";
-import { othersLines, restartedSince } from "./recover.ts";
+import { othersLines, restartedSince, restartLines } from "./recover.ts";
 
 const KEY = "orchestrator.outbox";
 
@@ -157,9 +157,6 @@ export const blockedLines = (log: WorkItem["log"]) =>
   });
 
 const stale = (line: OwedLine, work: WorkItem, writer: string, at?: string): string | undefined => (line.sent ? undefined : KINDS[line.kind]?.stale?.(line, work, writer, at));
-
-/** A person's restart lines in the store's copy of the log (To do, Triage, Start over; #277): only ever added. */
-export const restartLines = (work: WorkItem): number => (work.log ?? []).filter((each) => each.kind === "edited" && !each.by.agent && (each.fields.restart === "todo" || each.fields.restart === "triage")).length;
 
 /** A line of the store's copy of the log is this machine's own: Scope Soup's, by `writer`. */
 const ownLine = (each: NonNullable<WorkItem["log"]>[number], writer: string): boolean => each.by.agent && `${each.by.who}@${each.by.machine}` === writer;

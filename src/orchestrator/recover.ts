@@ -33,7 +33,7 @@ import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "
 import { atStep, editParked, notePosted, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, rewritePosted, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { approves, personFindings, reviewMove } from "../core/personReview.ts";
-import { asksForSplit } from "./scope.ts";
+import { asksForSplit, logOf } from "./scope.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
 
@@ -164,10 +164,20 @@ export function resetsWork(line: { kind: string; by: { agent: boolean }; fields:
  * fold says where. Undefined when work came since every one, or there was none. Pure.
  */
 export function restartedSince(item: WorkItem): { to: "todo" | "triage"; at: string } | undefined {
-  const count = workLines(item.log ?? []);
-  const restart = [...(item.log ?? [])].reverse().find((line) => line.kind === "edited" && !line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage") && line.fields.after === count);
+  const log = logOf(item);
+  const count = workLines(log);
+  const restart = [...log].reverse().find((line) => line.kind === "edited" && !line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage") && line.fields.after === count);
   return restart ? { to: restart.fields.restart as "todo" | "triage", at: restart.at } : undefined;
 }
+
+/** A person's restart lines in the store's copy of the log or record (To do, Triage, Start over; #277): only ever added. */
+export const restartLines = (work: WorkItem): number => logOf(work).filter((each) => each.kind === "edited" && !each.by.agent && (each.fields.restart === "todo" || each.fields.restart === "triage")).length;
+
+/** `Job.restarts` for a job that takes the Item on, or starts a session, with what `item` says. Nothing on the meta branch. */
+export const restartsRead = (item: WorkItem): Pick<Job, "restarts"> => {
+  const restarts = item.log ? 0 : restartLines(item);
+  return restarts > 0 ? { restarts } : {};
+};
 
 /**
  * How many lines of an Item's log are work that a restart gives way to: Scope Soup's `session` lines, and a person's hand-back (a
@@ -274,6 +284,10 @@ export function jobFromHost(item: WorkItem): Job | null {
     if (parked.as === "needs-decision") editParked(job, { ...parked, questions: ids, askedAt: asked.at });
     return job;
   }
+  // A person started it again since the last session, as `jobFromLog` reads it.
+  const restart = restartedSince(item);
+  if (restart?.to === "todo") return null;
+  if (restart?.to === "triage") return { item: job.item, workspace: job.workspace, branch: job.branch, at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: restart.at };
   // A person's review answered on the host, and nothing done since: Approve hands that revision over, findings go to the implementor.
   const reviewed = reviewAnswered(item, log);
   if (reviewed !== undefined) return afterPersonReview(job, approved, reviewed);
@@ -589,6 +603,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     if (!item.backlog) job.seenInTodo = true;
     // It takes the Item on with what its log says now, other machines' work in it too.
     job.epoch = othersLines(claimant, item);
+    if (!restartedSince(item)) Object.assign(job, restartsRead(item));
     const posted = rewritePosted(job);
     if (posted) notePosted(job, { ...posted, since: ctx.at });
     ctx.jobs[key] = job;

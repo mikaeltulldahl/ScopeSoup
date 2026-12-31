@@ -16,7 +16,7 @@ import { errorText } from "./context.ts";
 import { afterBuild } from "./cycle.ts";
 import type { Job } from "./jobs.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
-import { othersLines } from "./recover.ts";
+import { othersLines, restartsRead } from "./recover.ts";
 import { workBranch, workspaceKey, BRANCH_PREFIX } from "./paths.ts";
 import { atStep, jobNow, sessionIdOf } from "./jobs.ts";
 
@@ -129,7 +129,7 @@ export async function adoptHandbacks(ctx: Context, items: readonly WorkItem[], c
     ctx.forget("orchestrator.handback_waits", key);
     const job: Job = {
       item: item.ref, workspace: workspaceKey(item.ref), branch: handed.branch || workBranch(item.ref),
-      at: atStep("implement"), failures: 0, fixRounds: 0, startedAt: ctx.at, head, epoch: othersLines(ctx.deps.actions.claimant, item),
+      at: atStep("implement"), failures: 0, fixRounds: 0, startedAt: ctx.at, head, epoch: othersLines(ctx.deps.actions.claimant, item), ...restartsRead(item),
       implement: {
         done: true,
         summary: `Handed back by ${handed.by}${handed.note ? `: ${handed.note}` : "."}`,

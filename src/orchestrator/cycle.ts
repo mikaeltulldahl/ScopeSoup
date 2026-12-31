@@ -56,9 +56,9 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, jobFromHost, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, jobFromHost, restartedSince, restartLines, restartsRead, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
+import { loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -354,7 +354,7 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
   // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
-  if ((posting || stepAt(job) !== "triage") && restartedSince(read)) return RESTARTED;
+  if ((posting || stepAt(job) !== "triage") && restartedSince(read) && (read.log || restartLines(read) > (job.restarts ?? 0))) return RESTARTED;
   return undefined;
 }
 
@@ -2873,7 +2873,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     const rewrite = changedRewrite(rewrites.reverse().find((each) => each.rewrite)?.rewrite, now.body, now.verification) || original;
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
-    const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };
+    const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), ...restartsRead(item), at: atStep("triage") };
     // Read as the claim left the store (another machine's rewrite that came with it counts) with the lines owed here, before the job
     // leaves where it is.
     const round = nextRewriteRound(job, withOutbox([store.get<WorkItem>(item.ref) ?? item], loadOutbox(store), ctx.jobs)[0]!);

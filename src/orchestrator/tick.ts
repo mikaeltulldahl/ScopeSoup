@@ -45,7 +45,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { logsRead, othersLines, recoverFromLogs } from "./recover.ts";
+import { logsRead, othersLines, recoverFromLogs, restartsRead } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -1708,7 +1708,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       item: entry.item.ref, workspace: workspaceKey(entry.item.ref), branch: workBranch(entry.item.ref),
       failures: 0, fixRounds: 0, startedAt: at, ...(entry.item.backlog ? {} : { seenInTodo: true as const }),
       // It takes the Item on as this tick read it, before its claim: what the claim's fetch brings in is read back below.
-      epoch: othersLines(deps.actions.claimant, entry.item),
+      epoch: othersLines(deps.actions.claimant, entry.item), ...restartsRead(entry.item),
       ...(skipped ? { triage: { ready: true, size: skipped.size, paths: [] } } : {}), at: atStep(step) };
     // The ceiling as it is now, before anything is taken for the start: a person may have lowered it during this tick.
     const ceilingFirst = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
@@ -1726,6 +1726,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.forget("orchestrator.resource_wait", key);
     let session!: Session;
     let started = false;
+    let known = entry.item;
     let chosen: ImplementModel | undefined;
     let startedAs: { level: number; mayMerge: boolean } | undefined;
     try {
@@ -1804,6 +1805,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           } else if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
           continue;
         }
+        known = read!;
       }
       try {
         const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
@@ -1906,6 +1908,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     jobs[key] = target;
     startSession(target, session.ref.id);
+    Object.assign(target, restartsRead(known));
     // Where main is once the session's branch is cut: a branch head already in it is not taken for a merge, and one new in it is (a
     // session that merged, told or not). `roundBase` is this round's; `base` the work's first. The runner read it before the agent
     // started; main read here, with the session running, may already hold the session's own merge, which then looks like no work at

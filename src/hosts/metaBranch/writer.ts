@@ -21,6 +21,7 @@ import { isSettingsPath, SETTINGS_FILE, SETTINGS_LOG } from "./settings.ts";
 import { isRequestsLog, requestsFile } from "./requests.ts";
 import type { RecordWrite } from "../records.ts";
 import { recordFile, recordOf } from "../records.ts";
+import { recordLines } from "./records.ts";
 import type { CommitInfo, Person } from "./plumbing.ts";
 import {
   changesSince,
@@ -1171,7 +1172,9 @@ export function createWriter(config: WriterConfig): Writer {
             const path = recordFile(write.item);
             if (!path) throw new RefusedWrite(`${write.item.host}:${write.item.kind}:${write.item.id} cannot have a record on the meta branch.`);
             const old = logs.get(path) ?? (await state.text(path)) ?? "";
-            const line = (again?: number): string => serializeLogLine({ at, by: { ...write.by, machine }, kind: write.kind, fields: { ...write.fields, ...(again ? { again } : {}) } });
+            // Worked out again on every try, as in `appendLog`.
+            const fields = { ...write.fields, ...write.fieldsFrom?.(recordLines(old)) };
+            const line = (again?: number): string => serializeLogLine({ at, by: { ...write.by, machine }, kind: write.kind, fields: { ...fields, ...(again ? { again } : {}) } });
             // The newest line of a kind counts, so one written before (a vote back to what it was, in one second) is a line of its own.
             const had = new Set(logLines(old));
             let text = line();

@@ -509,8 +509,8 @@ export interface WritePort {
    * when the rewrite has an answer, and an error when the rewrite comment is gone.
    */
   checkRewrite?(work: Ref, rewrite: string): Promise<void>;
-  /** Adds a line to the log Scope Soup keeps of the item beside its host (GitHub, Jira: src/hosts/records.ts), as Scope Soup's own unless `by` says whose. Throws when it was not written. */
-  logLine?(work: Ref, line: { kind: string; by?: LogLineInput["by"]; fields: Record<string, unknown> }): Promise<Pick<WriteOutcome, "shared" | "problem">>;
+  /** Adds a line to the log Scope Soup keeps of the item beside its host (GitHub, Jira: src/hosts/records.ts), as Scope Soup's own unless `by` says whose. `fieldsFrom` as in `appendLog`. Throws when it was not written. */
+  logLine?(work: Ref, line: { kind: string; by?: LogLineInput["by"]; fields: Record<string, unknown>; fieldsFrom?: LogLineInput["fieldsFrom"] }): Promise<Pick<WriteOutcome, "shared" | "problem">>;
   /** Changes the links, and the parent by its id (null: none), that are kept there because the host cannot keep them. Returns the parent named there before. */
   logLinks?(work: Ref, change: { links?: LinkDelta; parent?: string | null }): Promise<string | null>;
   /**
