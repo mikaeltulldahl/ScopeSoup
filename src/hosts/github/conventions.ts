@@ -267,8 +267,8 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
 
 /**
  * The thread with the answers Scope Soup's record keeps (`keepAnswers`, #472) for the questions and rewrites whose answer comment is
- * gone: the work went on from them, so the question is not open again and the rewrite does not wait again. An answer comment that
- * stands is the answer. Pure.
+ * gone: the work went on from them, so the question is not open again and the rewrite does not wait again, nor when the question comment
+ * is gone too. An answer comment that stands is the answer. Pure.
  */
 export function keepAnswered(subject: Ref, thread: Thread, kept: ReadonlyMap<string, KeptAnswer>): Thread {
   if (kept.size === 0) return thread;
@@ -290,7 +290,11 @@ export function keepAnswered(subject: Ref, thread: Thread, kept: ReadonlyMap<str
       return given === undefined ? each : { ...each, answer: given };
     }),
   }));
-  const waiting = thread.waiting ? rewrites.find((rewrite) => rewrite.id === thread.waiting!.id && !rewrite.answered) ?? null : null;
+  // The record keeps an answer once the work went on from it. One newer than the rewrite whose question comment is gone was to a question of
+  // that rewrite, or a later one: the rewrite is left behind, and does not wait again for want of a question (#543).
+  const there = new Set([...thread.openQuestions.map((question) => question.id), ...answers.map((answer) => answer.to), ...rewrites.map((rewrite) => rewrite.id)]);
+  const leftBehind = (rewrite: ThreadRewrite): boolean => [...kept.keys()].some((to) => !there.has(to) && Number(to) > Number(rewrite.id));
+  const waiting = thread.waiting ? rewrites.find((rewrite) => rewrite.id === thread.waiting!.id && !rewrite.answered && !leftBehind(rewrite)) ?? null : null;
   return { ...thread, openQuestions, answers, rewrites, waiting };
 }
 

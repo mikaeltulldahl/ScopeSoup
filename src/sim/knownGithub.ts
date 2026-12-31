@@ -29,6 +29,7 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 59, long: true, what: "as seed 6" },
   { rule: "M9", seed: 12, long: true, what: "as seed 6, with a triage that said not ready" },
   { rule: "M9", seed: 60, long: true, what: "as seed 12" },
+  { rule: "M9", seed: 11, long: true, what: "as seed 12" },
   { rule: "M9", seed: 21, long: true, what: "as seed 6, with a question whose needs-decision label GitHub did not take" },
   // A job that another machine's work or answer has overtaken stays where it was.
   { rule: "A7", seed: 2, long: false, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
@@ -36,8 +37,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "A7", seed: 14, long: true, what: "as seed 2" },
   { rule: "P7", seed: 38, long: true, what: "the job stays parked on a rewrite that a newer question or rewrite of the other machine has replaced" },
   { rule: "P7", seed: 42, long: true, what: "as seed 38" },
-  { rule: "P7", seed: 11, long: true, what: "a triage taken again on one machine says not ready, and its older rewrite stays on the issue with no job to decide it" },
-  { rule: "H1", seed: 11, long: true, what: "the rewrite of P7 on this seed keeps the Item waiting for ever" },
   { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
   { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
   { rule: "A6", seed: 27, long: true, what: "as seed 35" },
