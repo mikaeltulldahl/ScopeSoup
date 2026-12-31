@@ -6669,6 +6669,7 @@ test("a deleted question comment un-parks the Item, and it starts again at its t
   put(first.items);
   // While the Item parked on the question its comments are listed again each poll: a free 304 when nothing changed.
   const settled = await host.work.listWork(first.cursor);
+  settled.taken!();
   fake.clear();
   const before = fake.notModified;
   const quiet = await host.work.listWork(settled.cursor);

@@ -51,6 +51,8 @@ export interface Store {
   /** Stores an object under its ref. Writes `<kind>.created` or `<kind>.updated` when it changed. */
   put<T extends { ref: Ref }>(object: T, actor: string, at: string): PutResult;
   get<T>(ref: Ref): T | null;
+  /** When the object as it is now was stored: the `at` of the `put` that changed it last. */
+  storedAt(ref: Ref): string | null;
   list<T>(kind: RefKind, host?: string): T[];
   /** Removes an object and writes `<kind>.removed` (with `data`, such as the reason). Returns false when it was not there. */
   remove(ref: Ref, actor: string, at: string, data?: Record<string, unknown>): boolean;
@@ -201,6 +203,7 @@ function storeOn(db: DatabaseSync, format: StoreFormat, known: number): Store {
   };
 
   const selectObject = db.prepare("SELECT json FROM objects WHERE key = ?");
+  const selectStoredAt = db.prepare("SELECT updated_at FROM objects WHERE key = ?");
   const upsertObject = writable(
     "INSERT INTO objects (key, host, kind, json, updated_at) VALUES (?, ?, ?, ?, ?) " +
       "ON CONFLICT (key) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
@@ -279,6 +282,10 @@ function storeOn(db: DatabaseSync, format: StoreFormat, known: number): Store {
     get<T>(ref: Ref): T | null {
       const row = selectObject.get(refKey(ref)) as { json: string } | undefined;
       return row ? (JSON.parse(row.json) as T) : null;
+    },
+
+    storedAt(ref) {
+      return (selectStoredAt.get(refKey(ref)) as { updated_at: string } | undefined)?.updated_at ?? null;
     },
 
     list<T>(kind: RefKind, host?: string): T[] {

@@ -260,7 +260,7 @@ export interface Actions {
   checkRewrite?(item: Ref, id: string): Promise<void>;
   /**
    * Reads the item from its host into the store now, and says whether the rewrite comment `id` is there (waiting, or with its
-   * decision); null when the item is not on this host. Throws when the read fails.
+   * decision); null when the item is not on this host, or the read was older than the store's. Throws when the read fails.
    */
   rewriteThere?(item: Ref, id: string): Promise<boolean | null>;
   /** Removes the needs-decision label once no question is open on the item (answered by a reply on the host). */

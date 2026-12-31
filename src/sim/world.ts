@@ -467,7 +467,7 @@ export class SimWorld {
 
   private makeActions(): ReturnType<typeof createHostActions> {
     if (this.github) this.polls = createSync({ store: this.store, hosts: [this.host], intervalMs: 30_000, now: () => new Date(this.ms), setTimer: () => () => undefined, fullEvery: FULL_EVERY });
-    return createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
+    return createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store, now: () => this.now() });
   }
 
   /** A new process: the adapter and the poll loop remember nothing. */

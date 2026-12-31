@@ -19,6 +19,11 @@ export interface Page<T> {
   movedTo?: Record<string, string>;
   /** True when nothing changed since the cursor (a free conditional request). */
   unchanged?: boolean;
+  /**
+   * Call it once the page and its cursor are kept. Until then the host gives again what this page brought, as a poll can fail after it: a
+   * conditional request alone would call it unchanged.
+   */
+  taken?(): void;
 }
 
 /** "Something changed here." The core always refetches; an event carries no data to trust. */
