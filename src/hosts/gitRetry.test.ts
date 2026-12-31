@@ -25,6 +25,7 @@ test("reads and writes by content are safe to repeat; a ref move only with its o
     ["update-ref", "-d", "refs/scopesoup/incoming", OLD],
     ["config", "user.name"],
     ["config", "--get", "remote.origin.url"],
+    ["config", "--get-regexp", "^http"],
   ]) assert.equal(isSafeToRepeat(args), true, args.join(" "));
   for (const args of [
     ["update-ref", "refs/scopesoup/meta", SHA], // no old value: a repeat could move it again

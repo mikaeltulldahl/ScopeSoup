@@ -342,6 +342,18 @@ export function asksLate(ctx: Context, job: Job): boolean {
 const RESTARTED = "a person started it again on a board since its last session";
 
 /**
+ * The reason to drop the job without taking its session's result, or undefined: the Item's log has more restart lines than
+ * `job.restarts`, so a person put the Item back in To do or Triage on another board after that session started. Holds as well for an
+ * implementor's job that is holding for a quick answer or wrapping up (`keepsOf`). Undefined while a move to To do on this machine's own
+ * board is pending on the job, because the tick carries that one out (`dropAsked`).
+ */
+export function restartedMeanwhile(ctx: Context, job: Job): string | undefined {
+  if (job.restarts === undefined || pickedFor(job, "todo") !== undefined) return undefined;
+  const item = ctx.deps.store.get<WorkItem>(job.item);
+  return item && restartLines(item) > job.restarts ? `a person started it again on a board while its session ${keepsOf(job) ? "waited for an answer" : "ran"}` : undefined;
+}
+
+/**
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
  * questions another machine's Scope Soup posted on the Item are open (meta branch, where a question names its machine), so that machine
  * went on with the Item since this job last waited and now waits for a person's answers itself (#271); or, past triage, a person started
@@ -368,7 +380,9 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
   // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
-  if ((posting || stepAt(job) !== "triage") && restartedSince(read)) return RESTARTED;
+  // A park made after the log's last restart line, which `job.restarts` counts (`escalateMergeBeforePick`), stays.
+  const counted = posting && job.restarts !== undefined && restartLines(read) <= job.restarts;
+  if ((posting || stepAt(job) !== "triage") && !counted && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -1382,7 +1396,7 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
  * but not the merge, which a person is told of as any untold merge (#169). The head main holds, new since the round began; null
  * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
  */
-export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
+export async function mergedBeforePick(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
   return job.sessionStart?.mayMerge === false ? mergedItself(ctx, job, session) : null;
 }
 
@@ -1390,7 +1404,7 @@ export async function mergedBeforePick(ctx: Context, job: Job, session: Session)
  * The head of the Item's branch, when the remote's main has it now and did not have it when this implement session's round began: its work
  * is merged. Null otherwise, and when git cannot say.
  */
-export async function mergedItself(ctx: Context, job: Job, session: Session): Promise<string | null> {
+export async function mergedItself(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
   // A Triage pick rebuilt the job: the session's own record says where main was when it began.
   const base = job.roundBase ?? session.mainAtStart ?? job.base;
   if (session.role !== "implement" || !base) return null;
@@ -1408,6 +1422,9 @@ export async function mergedItself(ctx: Context, job: Job, session: Session): Pr
 /** Parks the job as escalated for what its implementor merged untold (`mergedBeforePick`), in place of the pick that dropped its result. */
 export async function escalateMergeBeforePick(ctx: Context, job: Job, merged: string, by: string, to: string): Promise<void> {
   const main = ctx.config.mainBranch;
+  // The restart lines in the log now came before this park, so they do not make it out of date while its question is owed (`outOfDate`, #651).
+  const item = ctx.deps.store.get<WorkItem>(job.item);
+  if (item) job.restarts = restartLines(item);
   await park(
     ctx, job, "escalated",
     `The implementor merged ${job.branch} to ${main} (${ctx.config.remote}/${main} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge, and its session was over before ${by}'s pick of ${to} reached it. The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, pick ${to} again, or answer here to have it looked at again.`,

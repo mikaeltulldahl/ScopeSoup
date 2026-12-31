@@ -31,8 +31,8 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, mergedItself, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
+import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, restartLines, withOutbox } from "./outbox.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, mergedItself, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, restartedMeanwhile, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers, readsBeforeQueue, remoteRead } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -918,6 +918,18 @@ function deletedText(item: WorkItem): string {
 }
 
 /**
+ * Drops the job because a person restarted the Item on another board (`why`, from `restartedMeanwhile`), its work pushed first. If its
+ * implementor (`session`) merged to main against its instructions, the job is escalated for that merge instead, as for a pick here (#485).
+ */
+async function dropRestarted(ctx: Context, key: string, job: Job, why: string, session: Pick<Session, "role" | "mainAtStart"> | null): Promise<void> {
+  const merged = session ? await mergedBeforePick(ctx, job, session) : null;
+  if (jobNow(ctx.deps.store, ctx.jobs, key) !== job) return;
+  if (!merged) return void (await dropForOther(ctx, job, `${job.item.id} is out of date here: ${why}`));
+  ctx.commit("orchestrator.result_dropped", `The result of the ${stepAt(job)} session of ${job.item.id} is not taken: ${why}.`, key, sessionIdOf(job) ? { session: sessionIdOf(job) } : {});
+  await escalateMergeBeforePick(ctx, job, merged, "a person", "To do or Triage on another board");
+}
+
+/**
  * Takes the result of the job's own session once that is over ("taken": the job moved on). "gone": another machine goes on with the Item,
  * settling the result closed the job, or a person changed the job first: the next tick takes the result, or not, as their change says.
  */
@@ -933,8 +945,8 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
   // hold the Item, or to ask about it, keeps it from being taken here.
   // One exception (#681): when the session was allowed to merge and did, the Item is not claimed again. Main has the work whoever holds the
-  // Item now, so the result is taken, which writes the merge and closes the Item. A session that stopped to ask is never this exception: it
-  // may only have moved its branch up to main, and main has the branch's head then too.
+  // Item now, so the result is taken, which writes the merge and closes the Item (not when a person restarted it since, below). A session
+  // that stopped to ask is never this exception: it may only have moved its branch up to main, and main has the branch's head then too.
   const answer = asImplement(readSessionResult(store, ownSession).output);
   const mayHaveMerged = job.sessionStart?.mayMerge === true && (!answer || answer.done || !!answer.mergedAs);
   const claimAgain = !!item && !over && claimLapsed(ctx, job) && !(session && mayHaveMerged && (await mergedItself(ctx, job, session)));
@@ -944,6 +956,12 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   const elsewhere = claimAgain ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
+    return "gone";
+  }
+  // A person restarted the Item on another board while the session ran: its result is not taken, and the Item starts again from its first step.
+  const again = item && !over ? restartedMeanwhile(ctx, job) : undefined;
+  if (again) {
+    await dropRestarted(ctx, key, job, again, session);
     return "gone";
   }
   // Before the job moves on (and frees its clone): the remote's main moved only fast-forward, whoever pushed.
@@ -1140,6 +1158,13 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // An implementor holding the Item for a quick answer (#5): it keeps its slot while it holds; once the hold is over it wraps up, and
   // the wrap-up's end pushes the work and ends the hold. Within the hold an answer releases it (its own session goes on).
   if (keepsOf(job) && item && !over) {
+    // Not ended by `endHold`: its session line would come after the person's restart, which would then count as carried out (#651).
+    const again = restartedMeanwhile(ctx, job);
+    const wrapUp = sessionNamed(store, wrapUpOf(job));
+    if (again && !(wrapUp && isLive(wrapUp))) {
+      await dropRestarted(ctx, key, job, again, wrapUp ?? { role: "implement" });
+      return "not-running";
+    }
     const held = await keepHold(ctx, key, job, item);
     if (held === "wrapping") return "running";
     if (held === "changed" || !still()) return "not-running";
@@ -1827,6 +1852,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.forget("orchestrator.resource_wait", key);
     let session!: Session;
     let started = false;
+    // The restart lines in the Item as the session is given it, for `job.restarts`: one that comes later is not counted.
+    let restarts = 0;
     let chosen: ImplementModel | undefined;
     let startedAs: { level: number; mayMerge: boolean } | undefined;
     try {
@@ -1943,6 +1970,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // The Item as the store has it now: the claim read it from the host, maybe with a person's edit there since this tick's read
         // (#486). The session is given that text, and a triage keeps it, so the edit does not make it out of date as soon as it settles.
         const current = store.get<WorkItem>(entry.item.ref) ?? entry.item;
+        restarts = restartLines(current);
         // The texts as this triage finds them, kept with its answer.
         if (step === "triage") job.triaging = triagingOn(current, store.list<WorkItem>("work"));
         // Checked again with no await before the start: a chat turn a person began meanwhile keeps the item.
@@ -2020,6 +2048,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     jobs[key] = target;
     startSession(target, session.ref.id);
+    target.restarts = restarts;
     // Where main is once the session's branch is cut: a branch head already in it is not taken for a merge, and one new in it is (a
     // session that merged, told or not). `roundBase` is this round's; `base` the work's first. The runner read it before the agent
     // started; main read here, with the session running, may already hold the session's own merge, which then looks like no work at
