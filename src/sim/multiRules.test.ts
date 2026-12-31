@@ -347,6 +347,17 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
   });
 });
 
+describe("M7: Items with no person's request", () => {
+  it("lets one session's drafts appear together, and fires for as many Items that are none (#665)", () => {
+    const created = (agent: boolean, draft?: string) => JSON.stringify({ at: iso(1), by: { who: "scopesoup", machine: "laptop-a", agent }, kind: "created", ...(draft ? { draft, proposedBy: KEY, role: "triage" } : {}) });
+    const grown = (...logs: string[]): MultiObs => ({ ...obs([machine("laptop-a")], [], 2), remote: new Map([["A-1", { itemMd: "", log: "" }], ...logs.map((log, i) => [`DA-${i + 1}`, { itemMd: "", log }] as const)]) });
+    const run = (...logs: string[]) => firesOf("M7", obs([machine("laptop-a")], [], 1), grown(...logs));
+    assert.equal(run(created(true, "ab1"), created(true, "ab2"), created(true, "ab3")), null);
+    assert.match(run(created(true), created(true)) ?? "", /2 Item\(s\) appeared on the meta remote with no person's request/);
+    assert.match(run(created(true, "ab1"), created(true), created(false, "ab2")) ?? "", /2 Item\(s\) appeared/);
+  });
+});
+
 describe("M5 and a text changed on two machines (#589)", () => {
   const md = (body: string): string => `---\nid: A-1\ntitle: Item 1\nstate: todo\n---\n\n${body}\n`;
   const wrote = (body: string) => ({ texts: new Map([[KEY, { title: "Item 1", body }]]) });

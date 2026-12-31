@@ -302,18 +302,22 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M7",
-    why: "Items appear only by a person's request on some machine, and never disappear from the meta remote.",
+    why: "Items appear only by a person's request on some machine (or as an agent's drafts, as E1), and never disappear from the meta remote.",
     check(o, memo) {
       const had = (memo.items as number | undefined) ?? o.remote.size;
       const made = o.machines.reduce((n, m) => n + m.ledger.requests.filter((r) => r.path === "/api/items" && r.status === 200).length, 0) + o.filed.length
         // Made by a restructuring a person accepted, on one list for all machines; O1 checks that each was made once.
         + [...(o.machines[0]?.ledger.restructured?.values() ?? [])].reduce((n, each) => n + each.writes.filter((write) => !write.before).length, 0);
       const madeBefore = (memo.made as number | undefined) ?? made;
+      // An agent's draft names its source in its `created` line; one session may propose several, all made in one step (#665).
+      const known = (memo.known as Set<string> | undefined) ?? new Set(o.remote.keys());
+      const drafts = [...o.remote].filter(([id, file]) => !known.has(id) && parseLog(file.log).entries.some((line) => line.kind === "created" && line.by.agent === true && typeof line.data.draft === "string")).length;
+      memo.known = new Set(o.remote.keys());
       memo.items = o.remote.size;
       memo.made = made;
       if (o.remote.size < had) return "an Item disappeared from the meta remote";
       // Filed by the racer inside a swap: its record lands a moment after its write, so one step of slack.
-      if (o.remote.size - had > made - madeBefore + 1) return `${o.remote.size - had - (made - madeBefore)} Item(s) appeared on the meta remote with no person's request`;
+      if (o.remote.size - had > made - madeBefore + drafts + 1) return `${o.remote.size - had - (made - madeBefore) - drafts} Item(s) appeared on the meta remote with no person's request`;
       return null;
     },
   },

@@ -357,6 +357,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const idle = obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] });
     assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
     assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
+    // A person moved it while the tick started its session (#665); a request on another Item, or before the tick, excuses nothing.
+    const inside = (id: string, action: Action = { kind: "inside-tick", inner: { kind: "move", item: "A-1", v: 1 } }) => obs({ action, tick: report({ idle: "Nothing to do." }), items: [item("A-1", SLOT)], requests: [{ step: 1, path: "/api/item/move", body: { to: "triage" }, status: 200, response: {}, item: id }] });
+    assert.equal(fires("A6", inside("A-1")), null);
+    assert.match(fires("A6", inside("A-2")) ?? "", /waits only for a slot/);
+    assert.match(fires("A6", inside("A-1", tick)) ?? "", /waits only for a slot/);
   });
   it("A7", "everything asked is answered, but the card or the page still asks, or the tick does not go on (#447, #450)", () => {
     const parkedAt = (as: string): JobAt => ({ kind: "parked", step: "triage", parked: { as, reason: "Which?", at: AT } }) as JobAt;

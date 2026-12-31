@@ -464,7 +464,10 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      // A person's request taken inside the tick, also while it started the Item's session (which that request ended, #665): the next tick,
+      // asked for at once, goes on from it.
+      const asked = (key: string): boolean => o.action.kind === "inside-tick" && o.requests.some((r) => r.status === 200 && r.item !== undefined && key.endsWith(`:${r.item}`));
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !asked(i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
