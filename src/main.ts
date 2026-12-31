@@ -121,7 +121,8 @@ import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
 import type { Store } from "./store/store.ts";
 import { createSync, keepCurrentHosts, type HostScope } from "./sync/index.ts";
-import { createSyncNow } from "./sync/syncNow.ts";
+import { answered, createSyncNow } from "./sync/syncNow.ts";
+import { FETCH_WITHIN_MS } from "./ports/host.ts";
 import { homeOf, markInUse, revertFailedStart, unmarkInUse } from "./upgrade/home.ts";
 import { DEFAULT_REPO } from "./upgrade/releases.ts";
 import { createUpgrader } from "./upgrade/upgrader.ts";
@@ -210,7 +211,21 @@ async function main(): Promise<void> {
   };
   /** Set below; the fetch carries out the picks requested of this machine once it is there. */
   let server: ScopeSoupServer | undefined;
-  await fetchShared();
+  // A remote that hangs holds no start up (the board would not be there to say so): settings this clone read before are used after a
+  // few seconds, as when the remote cannot be reached, and the fetch goes on. A clone without them has nothing to start on: it waits.
+  const firstRound = fetchShared();
+  await answered(firstRound, FETCH_WITHIN_MS, async () => {
+    const repository = sharedWith();
+    if (!repository?.machine) return firstRound;
+    const report = lateShare(repository.remote, FETCH_WITHIN_MS, shareState, iso());
+    if (!shared.read(repository.repoPath).ok) {
+      console.log(`${report?.problem ?? repository.remote}. This clone has no shared settings yet, so Scope Soup waits for them.`);
+      return firstRound;
+    }
+    if (report) shareState = recordShare(store, report, iso(), repository.machine);
+    console.log(`${report?.problem ?? repository.remote}: starting with the shared settings as this clone has them.`);
+    firstRound.catch((error: unknown) => console.log(`Fetching the shared settings: ${error instanceof Error ? error.message : String(error)}`));
+  });
   const sharedTimer = setInterval(() => void fetchShared(), 60_000);
   sharedTimer.unref();
   const config = existsSync(configFile) ? createConfigLoader(configFile, undefined, { shared, sharedTtlMs: 2000 }) : null;
