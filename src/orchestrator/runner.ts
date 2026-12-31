@@ -748,6 +748,13 @@ export function createRunner(deps: RunnerDeps): Runner {
       return path !== null && existsSync(path) && (await hasUncommitted(git, path));
     },
 
+    async workBranches() {
+      const config = deps.config();
+      const found = new Set<string>();
+      for (const repo of config.workspaces.kind === "pool" ? poolRepos(config) : [config.repoPath]) for (const branch of (await localBranches(git, repo, BRANCH_PREFIX)).keys()) found.add(branch);
+      return [...found].sort();
+    },
+
     async pushedHead(branch) {
       const config = deps.config();
       const repo = await repoWithBranch(config, branch);

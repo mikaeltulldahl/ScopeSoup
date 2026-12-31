@@ -519,6 +519,14 @@ export function readAgain(store: Store, key: string): void {
   if (read !== undefined) store.setValue(SEEN_KEY, JSON.stringify(seen));
 }
 
+/** Whether no tick read the Items' logs in this store yet: it is new, or the one before it was lost. */
+export const isNewStore = (store: Store): boolean => (store.getValue(SEEN_KEY) ?? null) === null;
+
+/** Whether this machine's Scope Soup wrote in the Item's log: an agent worked on it here. Pure. */
+export function workedHere(claimant: string | undefined, item: WorkItem): boolean {
+  return (item.log ?? item.hostRecord?.log ?? []).some((line) => isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
+}
+
 /** Whether an Item's log was read for a job already: one whose job was dropped in this tick (`readAgain`) is read by the next, and not started as new before. */
 export function logsRead(store: Store): (item: WorkItem) => boolean {
   const seen = readSeen(store);

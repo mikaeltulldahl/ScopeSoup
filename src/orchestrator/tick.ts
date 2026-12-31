@@ -44,7 +44,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { logsRead, othersLines, recoverFromLogs, restartedSince } from "./recover.ts";
+import { isNewStore, logsRead, othersLines, recoverFromLogs, restartedSince, workedHere } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -261,6 +261,53 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
       ctx.say("orchestrator.action_failed", `Could not release the claim: ${errorText(error)}`, key);
     }
   }
+}
+
+/** The Item branches a new store has not looked at yet (JSON); "new" until they are listed. */
+const FOUND_HERE_KEY = "orchestrator.branches_to_look_at";
+/** How many of them are looked at in one tick: each reads the remote. */
+const LOOKS_A_TICK = 10;
+
+/**
+ * A new store knows no job and no owed push of the one before it (it was lost). The Items' logs bring back the jobs, and
+ * `releaseClaimsHeldForNothing` looks at this machine's own claims; an Item another machine took meanwhile, or that nobody holds, is
+ * neither (#672). So a new store looks once at the Item branches on this machine: commits of an open Item with no job here that are found
+ * nowhere else are owed as any other push, merged into the branch and never forced. Only where this machine's agents worked on the Item and no
+ * person holds it: a person's own commits on such a branch are theirs to push. What cannot be read, or whose Item is not
+ * read yet, is looked at again at the next tick.
+ */
+async function oweWorkFoundHere(ctx: Context, items: readonly WorkItem[], newStore: boolean): Promise<void> {
+  const { actions, runner, store } = ctx.deps;
+  if (!actions.claims || !runner.workBranches || !runner.unpushed) return;
+  const known = store.getValue(FOUND_HERE_KEY) ?? (newStore ? "new" : "[]");
+  let left: string[] | undefined;
+  try {
+    left = known === "new" ? await runner.workBranches() : (JSON.parse(known) as string[]);
+  } catch {
+    // Listed at the next tick.
+  }
+  const byBranch = new Map(items.map((item) => [workBranch(item.ref), item.ref]));
+  for (const branch of (left ?? []).filter((each) => byBranch.has(each)).slice(0, LOOKS_A_TICK)) {
+    const ref = byBranch.get(branch)!;
+    const wanted = (): WorkItem | undefined => {
+      const item = store.get<WorkItem>(ref);
+      if (!item || item.state === "done" || item.state === "abandoned" || ctx.jobs[refKey(ref)] || (item.holder && !item.holder.actor.bot)) return undefined;
+      return workedHere(actions.claimant, item) && !readOwedPushes(store).some((each) => each.branch === branch) ? item : undefined;
+    };
+    if (wanted()) {
+      let local: boolean;
+      try {
+        local = await runner.unpushed(branch, undefined, true);
+      } catch {
+        break;
+      }
+      const item = local ? wanted() : undefined;
+      if (item) owePush(ctx, { item: ref, branch }, "Not tried yet.", `${ref.id} has work on ${branch} found only here, and no job`, restartedSince(item) ? true : undefined);
+    }
+    left = left!.filter((each) => each !== branch);
+  }
+  const now = left ? JSON.stringify(left) : "new";
+  if (now !== store.getValue(FOUND_HERE_KEY)) store.setValue(FOUND_HERE_KEY, now);
 }
 
 /**
@@ -1246,6 +1293,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   noteBlockersChanged(ctx, seq0);
   // A new store (data/ deleted): jobs and answers come back from the items' logs (meta branch). One whose change main holds already
   // merged while nothing here knew (the merge queue pushed it before its notice was taken, then the store was lost).
+  const newStore = isNewStore(store);
   for (const key of recoverFromLogs(ctx, items)) {
     await mergedMeanwhile(ctx, key);
     // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
@@ -1329,6 +1377,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // This machine's claim on an Item it has no work under way for goes back: its job closed, the store was lost, or it parked on
   // questions in this tick (step 1b, the questions about other Items, a lost claim, the queue) and only waits for a person (#271).
   await releaseClaimsHeldForNothing(ctx, items);
+  // Work a lost store left here on Items this machine has no claim on (another machine took them since).
+  await oweWorkFoundHere(ctx, items, newStore);
   // The pushes this machine owes for jobs that went: one a tick, whether or not claims are shared now.
   await retryOwedPushes(ctx, items);
   // The needs-decision labels left on the host by an answer whose write failed after it landed (#588): one a tick.

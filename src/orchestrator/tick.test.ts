@@ -120,6 +120,8 @@ interface FakeRunner extends AgentRunner {
   attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
+  /** The Item branches on this machine. */
+  branches?: string[];
   /** Whether there is work only here cannot be read. */
   unpushedUnread?: true;
   /** The remote's branch cannot be read (`pushedHead`). */
@@ -227,6 +229,9 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       if (runner.saveFails) throw new Error("the remote did not answer");
       runner.saved.push(`push ${branch}`);
       runner.aheadOfRemote = false;
+    },
+    async workBranches() {
+      return runner.branches ?? [];
     },
     async unpushed() {
       if (runner.unpushedUnread) throw new Error("the remote did not answer");
@@ -4235,6 +4240,57 @@ test("claims across machines: the store was lost with a job whose work is only h
   const none = lost(false);
   await none.run();
   assert.deepEqual([readOwedPushes(none.store), none.calls.filter((call) => call.startsWith("release"))], [[], ["release 1"]]);
+});
+
+test("claims across machines: the store was lost, and another machine took the Item before the first tick: the work found only here is owed (#672)", async () => {
+  const other = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(T0 + 50 * 60_000).toISOString() };
+  const worked = (who: string, agent: boolean) => [{ at: new Date(T0 - 60_000).toISOString(), by: { who, agent, machine: "laptop-a" }, kind: "claimed", fields: {} }];
+  const lost = (over: Parameters<typeof item>[1], branches = ["scopesoup/1"]) => {
+    const w = world(config(), [item("1", { log: worked("scopesoup", true), ...over })]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    w.runner.branches = branches;
+    return w;
+  };
+  const owed = (w: ReturnType<typeof lost>) => readOwedPushes(w.store).map((each) => [each.item, each.branch]);
+  const w = lost({ holder: other });
+  w.runner.saveFails = true;
+  await w.run();
+  assert.deepEqual(owed(w), [[refKey(ref("1")), "scopesoup/1"]]);
+  assert.equal(w.job("1"), undefined, "the other machine goes on with it");
+  // Pushed (merged into the other machine's branch, as `pushBranch` does) once the remote takes it.
+  w.runner.saveFails = false;
+  w.clock.ms += 31 * 60_000;
+  await w.run();
+  assert.deepEqual([w.runner.saved.filter((each) => each.startsWith("push")), owed(w)], [["push scopesoup/1"], []]);
+  // Looked for once: what a job here leaves later is that job's to push.
+  w.runner.aheadOfRemote = true;
+  await w.run();
+  assert.deepEqual(owed(w), []);
+  // The remote cannot be read at first: looked for again until it can.
+  const unread = lost({ holder: other });
+  unread.runner.saveFails = true;
+  unread.runner.unpushedUnread = true;
+  await unread.run();
+  assert.deepEqual(owed(unread), []);
+  delete unread.runner.unpushedUnread;
+  await unread.run();
+  assert.deepEqual(owed(unread).length, 1);
+  // The Item is read into the new store only after its first tick.
+  const late = lost({ holder: other }, ["scopesoup/2"]);
+  late.runner.saveFails = true;
+  await late.run();
+  late.store.put(item("2", { holder: other, log: worked("scopesoup", true) }), "sync", new Date(T0).toISOString());
+  await late.run();
+  assert.deepEqual(owed(late), [[refKey(ref("2")), "scopesoup/2"]]);
+  // Closed, a person's own (they hold it, or no agent of this machine worked on it), or a branch that no Item here has: left alone.
+  const ada = { actor: { id: "ada", name: "Ada" } };
+  for (const w of [lost({ holder: other, state: "abandoned" }), lost({ holder: ada }), lost({ log: worked("Ada", false), backlog: true }), lost({ holder: other }, ["scopesoup/9"])]) {
+    w.runner.saveFails = true;
+    await w.run();
+    assert.deepEqual(owed(w), []);
+  }
 });
 
 test("claims across machines: a wait for a person's answers holds no claim; the step after the answer claims, and a job another machine won is dropped here without acting (#271)", async () => {
