@@ -20,7 +20,7 @@ export interface Readiness {
   held: { item: WorkItem; reason: string; as: HeldAs }[];
 }
 
-/** The kinds of reasons an Item is not ready, as the status line counts them. */
+/** Why an Item in To do cannot start now, in the five kinds that the status line counts: "2 wait for a person, 1 is blocked". */
 export type HeldAs = "person" | "blocked" | "agent" | "queue" | "working";
 
 const HELD_WORDS: Record<HeldAs, [one: string, more: string]> = {
@@ -31,7 +31,7 @@ const HELD_WORDS: Record<HeldAs, [one: string, more: string]> = {
   working: ["has work under way", "have work under way"],
 };
 
-/** The held Items as the status line says them (#596): how many wait for what. The cards say why each does. */
+/** "2 wait for a person, 1 is blocked": how many Items of each kind, for the status line. No ids and no reasons, which can be long: each Item's card has its own (#596). */
 export function heldCounts(held: Readiness["held"]): string {
   return (Object.keys(HELD_WORDS) as HeldAs[]).flatMap((as) => {
     const n = held.filter((each) => each.as === as).length;
@@ -39,7 +39,7 @@ export function heldCounts(held: Readiness["held"]): string {
   }).join(", ");
 }
 
-/** What a job's Item waits for, for the count. */
+/** The kind for an Item that has a job: "working" also when only a comment on its host is still to be posted, which Scope Soup does by itself. */
 function jobHeldAs(item: WorkItem, job: Job): HeldAs {
   const parked = parkedOf(job);
   if (item.draft) return "person";

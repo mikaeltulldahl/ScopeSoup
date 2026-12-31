@@ -1507,7 +1507,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         continue;
       }
       const notBefore = waitingOf(job)!.notBefore!;
-      // Another machine has it: its step does not follow here in a moment, so it keeps no slot (#595).
+      // Another machine has claimed the Item, so its next step runs there: no session slot of this machine is kept free for it (#595).
       const elsewhere = item.holder?.actor.bot === true && holdStands(item.holder, Date.parse(at)) && item.holder.actor.id !== deps.actions.claimant ? item.holder.actor.name : undefined;
       if (elsewhere !== undefined) {
         reasons.push(`${item.ref.id} is held by ${elsewhere}`);
