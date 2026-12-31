@@ -1422,7 +1422,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const compare = compareItems(config.bugLabels, jobs, items);
   const waiting: { item: WorkItem; job: Job }[] = [];
   const above: string[] = [];
-  // Items triaged in Backlog: why nothing started only while nothing outside Backlog waits (#517).
+  // One line for each triaged Item in Backlog: no agent implements it before a person moves it to To do. The status line gives these as
+  // the reason that nothing started only when To do is empty (#517).
   const inBacklog: string[] = [];
   // The jobs whose next step follows within a moment, each with a slot kept for it.
   const keeping: Job[] = [];
@@ -1520,7 +1521,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         continue;
       }
       const notBefore = waitingOf(job)!.notBefore!;
-      // Another machine has it: its step does not follow here in a moment, so it keeps no slot (#595).
+      // Another machine has claimed the Item, so its next step runs there: no session slot of this machine is kept free for it (#595).
       const elsewhere = item.holder?.actor.bot === true && holdStands(item.holder, Date.parse(at)) && item.holder.actor.id !== deps.actions.claimant ? item.holder.actor.name : undefined;
       if (elsewhere !== undefined) {
         reasons.push(`${item.ref.id} is held by ${elsewhere}`);
@@ -1598,7 +1599,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   }
 
   queuedCount = queue.length;
-  // "1 session is running; the 1 session slot is in use" would say one thing twice (#517): the count is said only when it is another one.
+  // Set when the status line says that this many session slots are all in use. When exactly that many sessions run, the line leaves out
+  // "1 session is running", which would name the same slot a second time (#517).
+  // `slotsFull` sets it, adds the reason to the line, and returns its words.
   let slotsNamed: number | undefined;
   const slotsFull = (count: number): string => {
     slotsNamed = count;

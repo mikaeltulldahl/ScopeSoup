@@ -80,8 +80,8 @@ export function older(a: WorkItem, b: WorkItem): number {
 }
 
 /**
- * The Item has had its triage: a `session` line of the triage (`role: triage`) in its log, whoever wrote it, that ended with an answer
- * (one cut off by the usage limit, failed or stopped is still to come, #601), or
+ * The Item has had its triage: a `session` line of the triage (`role: triage`) in its log, whoever wrote it, that ended with a result
+ * (not one that the usage limit cut off, that failed or that was stopped, #601), or
  * a stored triage result, or its job is past the triage. Pure.
  */
 export function hasTriage(item: WorkItem, job: Job | undefined): boolean {

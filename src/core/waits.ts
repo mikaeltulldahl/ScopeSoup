@@ -141,7 +141,8 @@ export function waitsFor(input: WaitInput): Wait {
     case "queued":
       return { kind: "queue" };
     case "hand-over":
-      // Another machine that has the Item makes it, whatever this machine's merge queue switch says (#595).
+      // When another machine has claimed the Item, that machine hands it over, even while the merge queue is paused on this one (#595).
+      // `workElsewhere` is the other case: nobody else has claimed it, but its commits are only on another machine.
       return { kind: "start", role: "hand-over", cause: input.world.claimedElsewhere ? "claim" : input.world.workElsewhere ? "elsewhere" : "next" };
   }
 }

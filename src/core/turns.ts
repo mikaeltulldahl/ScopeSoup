@@ -645,7 +645,7 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   }
   const job = ctx.index.jobByWork.get(key);
   if (job && w.kind === "start" && w.role === "hand-over") {
-    // Not in the queue yet, and another machine has the Item: that one hands it over (#595).
+    // Approved but not in the merge queue yet, and another machine has claimed the Item: that machine puts it in, so the card names it (#595).
     if (w.cause === "claim") return heldTurn(item, ctx);
     // Its work comes first, when that is on another machine; from level 4 the hand-over is to the merge queue, in its lane.
     if (w.cause === "elsewhere") return elsewhereTurn(job)!;
