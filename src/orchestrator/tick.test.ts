@@ -4265,6 +4265,43 @@ test("a store lost after the queue pushed an Item's change: the job rebuilt from
   assert.deepEqual([v.job("1")?.at.kind === "merged", v.reasons("orchestrator.merged"), v.closes], [false, [], []]);
 });
 
+test("a store lost after a review of nothing committed: its commit is main's own, so nothing merged and the Item goes on (#668)", async () => {
+  const line = (minute: number, kind: string, fields: Record<string, unknown>, by: LogRecord["by"] = { who: "scopesoup", machine: "laptop-a", agent: true }): LogRecord => ({ at: new Date(T0 - (10 - minute) * 60_000).toISOString(), by, kind, fields });
+  const built = line(1, "session", { role: "implement", outcome: "succeeded", next: "review" });
+  const review = (verdict: string, findings: string[], next?: string) => [line(2, "review", { sha: HEAD, verdict, findings }), line(3, "session", { role: "review", outcome: "succeeded", ...(next ? { next } : {}) })];
+  const rebuilt = async (log: LogRecord[], cfg = config()) => {
+    const w = world(cfg, [item("1", { log })]);
+    w.closesItself = true;
+    w.runner.main = MAIN_MERGED;
+    await w.run();
+    return { w, merged: [w.job("1")?.at.kind === "merged", w.calls.filter((call) => call.startsWith("appendLog 1 merged")).length, w.closes.length] };
+  };
+  // It has findings: the implementor gets them.
+  const found = await rebuilt([built, ...review("fail", ["[must] The greeting is still missing."], "implement")]);
+  assert.deepEqual(found.merged, [false, 0, 0]);
+  assert.deepEqual(roles(found.w), ["implement"]);
+  assert.match(found.w.runner.requests[0]?.message ?? JSON.stringify(found.w.runner.requests[0]?.vars), /The greeting is still missing/);
+  // It agrees that nothing is left, and the Item was not closed yet; or its session line was lost: looked at again, not closed.
+  assert.deepEqual((await rebuilt([built, ...review("pass", [], "review")])).merged, [false, 0, 0]);
+  assert.deepEqual((await rebuilt([built, review("pass", [])[0]!])).merged, [false, 0, 0]);
+  // An approved change whose revision line an outage lost goes on to its merge, and has merged (#268).
+  assert.deepEqual((await rebuilt([built, ...review("pass", [])])).merged, [true, 1, 1]);
+  assert.deepEqual((await rebuilt([built, review("pass", [])[0]!, line(3, "session", { role: "review", outcome: "succeeded", next: "implement", merge: true })])).merged, [true, 1, 1]);
+  // Its revision merged, but a person reopened the Item or put it back in To do since: the new work has not (#344).
+  const person = { who: "Ada", agent: false };
+  const merged = [built, line(1, "revision", { sha: HEAD, branch: "scopesoup/1" }), ...review("pass", [])];
+  const triaged = line(6, "session", { role: "triage", outcome: "succeeded", ready: true, size: "small", next: "implement" });
+  for (const again of [[line(4, "edited", { state: "done" }, person), line(5, "edited", { state: "todo" }, person)], [line(5, "edited", { restart: "todo", after: 4 }, person)]]) {
+    const { w, merged: closed } = await rebuilt([...merged, ...again, triaged]);
+    assert.deepEqual([closed, roles(w)], [[false, 0, 0], ["implement"]]);
+  }
+  // The implementor commits nothing again: checked by a review, as on the machine of the first round.
+  const { w: second } = await rebuilt([built, ...review("fail", ["[must] The greeting is still missing."], "implement")], config({ level: 3 }));
+  second.runner.commitsAhead = async () => 0;
+  await step(second, "1", "succeeded", { done: true, summary: "Item 1 is already done on main." });
+  assert.deepEqual([roles(second), second.reasons("orchestrator.retry_scheduled")], [["implement", "review"], []]);
+});
+
 test("claims across machines: the store was lost with a job whose work is only here, and the log starts the Item as new: the claim stays and the push is owed until it is through", async () => {
   const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(T0 + 50 * 60_000).toISOString() };
   const lost = (aheadOfRemote: boolean) => {
