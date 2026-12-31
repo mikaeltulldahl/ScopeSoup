@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { metaHost } from "./metaHost.ts";
 import { MultiWorld } from "./multi.ts";
 import type { Machine } from "./multi.ts";
+import { parkedOf } from "../orchestrator/jobs.ts";
 import { workLines } from "../orchestrator/recover.ts";
 import { TOO_LARGE } from "../orchestrator/scope.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
@@ -513,5 +514,31 @@ describe("approved or finished work goes on as on the machine that did it (#437)
     assert.ok(pushed && b.world.git.contains(late, pushed) === true, "the late commit is on the remote's branch");
     const kept = b.world.store.eventsAfter(0, 10_000).filter((each) => each.kind === "orchestrator.branch_kept");
     assert.match(String((kept[0]?.data as { reason?: string } | undefined)?.reason), /A-1 is done, and scopesoup\/A-1 is kept: it holds work that is not on main/);
+  });
+});
+
+describe("a question asked offline by a machine that had lost the Item", () => {
+  const asks = (question: string) => ({
+    ready: false, notReadyReason: "It is not clear.", size: "small", paths: ["src/a.ts"], blockers: [], questions: [{ question, options: ["Yes", "No"], recommendation: "Yes" }],
+  });
+
+  it("is withdrawn when the machine that went on waits for a person itself, and both wait for that one's (#628)", async () => {
+    const p = await play(false);
+    const open = async () => (await p.item()).openQuestions?.map((each) => each.question);
+    p.a.link.down = 1000;
+    await p.end(p.a, asks("Metres or feet?"));
+    assert.equal(await open(), undefined, "only in laptop-a's clone");
+    // Its claim runs out: laptop-b takes the Item over, asks, and lets it go to wait.
+    p.world.setClock(p.world.ms + 3 * 60 * 60_000);
+    await p.look(p.b);
+    await p.end(p.b, asks("How big?"));
+    assert.deepEqual(await open(), ["How big?"]);
+    assert.equal((await p.item()).holder, undefined);
+    p.a.link.down = 0;
+    for (let n = 0; n < 3; n++) for (const m of [p.a, p.b]) await p.look(m);
+    assert.deepEqual(await open(), ["How big?"]);
+    assert.ok((await p.item()).log?.some((line) => line.kind === "question" && line.fields.question === "Metres or feet?"), "it had reached the log");
+    for (const m of [p.a, p.b]) assert.match(parkedOf(m.world.jobs()[m.world.key(ID)])?.reason ?? "", /^How big\?/);
+    assert.deepEqual([p.roles(p.a), p.roles(p.b)], [["triage"], ["triage"]]);
   });
 });
