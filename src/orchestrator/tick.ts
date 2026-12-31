@@ -1084,7 +1084,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     if (held === "wrapping") return "running";
     if (held === "changed" || !still()) return "not-running";
   }
-  // Asked while another machine had the Item already (this one was offline): that machine goes on with it, and the question is withdrawn.
+  // The job's question was shared only after another machine had claimed the Item (this one was offline): it is withdrawn.
   if (item && !over && (await dropLate(ctx, job))) return "not-running";
   // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session. A wait
   // that holds no claim (rebuilt from the log) claims the Item first; when another machine's Scope Soup holds it, that machine goes on

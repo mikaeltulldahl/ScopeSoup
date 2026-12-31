@@ -327,8 +327,8 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
 }
 
 /**
- * The job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`, #627): they
- * are withdrawn and the job goes, as that machine goes on with the Item, or let it go to wait for answers to its own question (#628).
+ * Withdraws the job's questions and drops the job, when they were shared only after another machine had claimed the Item
+ * (`OpenQuestion.late`, #627) and that machine holds the Item or waits for answers to its own question (#628). True when dropped.
  */
 export async function dropLate(ctx: Context, job: Job): Promise<boolean> {
   if (!asksLate(ctx, job)) return false;

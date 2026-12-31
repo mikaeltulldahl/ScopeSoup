@@ -51,7 +51,8 @@ export function jobFromLog(item: WorkItem): Job | null {
 
   // 1. Waits for the answer.
   const every = (item.openQuestions ?? []).filter(isScopeSoup);
-  // Not a late one while another stands: its own machine withdraws it (#628). Alone it is waited for: the machine that took the Item may be gone.
+  // A late question (`OpenQuestion.late`) is left out while another is open: the machine that asked it withdraws it (#628). When it is the
+  // only one it is waited for: the machine that claimed the Item may be gone.
   const inTime = every.filter((question) => !question.late);
   const open = inTime.length > 0 ? inTime : every;
   const asked = open[open.length - 1];

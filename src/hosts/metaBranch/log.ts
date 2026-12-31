@@ -168,8 +168,8 @@ export interface QuestionLine {
   /** The Item branch a closed Item's question asks about (#342): it is asked while the Item is closed, and stays open until answered or reopened. */
   branch?: string;
   /**
-   * Another machine's agent holds the Item, or let it go to wait for its own open question, and its claim was in the file before this
-   * question: its asker had lost the Item.
+   * Another machine's agent claimed the Item before this question was in the file, so the machine that asked had lost it. The other one
+   * holds the Item, or released it to wait for answers to its own open question.
    */
   late?: true;
 }
@@ -567,7 +567,7 @@ export function foldLog(log: ParsedLog): LogPicture {
     const since = picture.openQuestions.filter((open) => !open.branch && lineOf.get(open)! > from);
     // A restructuring that a person has begun to carry out is theirs to finish.
     const begun = (open: QuestionLine): boolean => picture.restructurings.some((each) => each.id === open.proposal?.id);
-    // It works on the Item, or waits for a person itself. Otherwise it gave the Item up, and the question stays.
+    // The machine that claimed last holds the Item, or waits for its own question. Otherwise it gave the Item up, and no question is late.
     if (picture.holder || since.some((open) => sameActor(open.by, taker))) {
       for (const open of since) if (open.by.agent === true && !sameActor(open.by, taker) && !begun(open)) open.late = true;
     }
