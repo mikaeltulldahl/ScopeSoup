@@ -219,6 +219,8 @@ export const RULES: Rule[] = [
       const answered = (memo.answered ??= {}) as Record<string, true>;
       if (o.action.kind === "sync") for (const key of Object.keys(answered)) delete answered[key];
       for (const r of o.requests) if (r.status === 200 && r.item && (r.path.startsWith("/api/answer") || r.path === "/api/rewrite")) answered[`${o.host}:work:${r.item}`] = true;
+      // The same for a question this machine withdrew: its line is on the host, and the store has it at the next sync (#665).
+      for (const e of o.events) if (e.kind === "orchestrator.question_withdrawn" && e.subject) answered[e.subject] = true;
       return first(o.items, (i) => {
         // One W: the one the product's views and tick read agrees with the checker's.
         const differs = productDiffers(i);

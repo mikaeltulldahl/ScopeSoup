@@ -256,6 +256,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", at("todo", false)) ?? "", /in todo, not Blocked/, "no conflict");
     assert.match(fires("A1", at("in-progress", true)) ?? "", /in in-progress, not Blocked/, "not the lane of its stage");
   });
+  it("A1", "a blocked Item this machine withdrew its question from, until its next sync (#665)", () => {
+    const at = (host: Partial<WorkItem>, over: Partial<Observation> = {}) => obs({ machine: "laptop-a", ...over, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, {
+      item: workItem("A-1", { needsDecision: true }), host: workItem("A-1", host), card: card("A-1", { lane: "todo", actor: "anyone" }),
+    })] });
+    const withdrawn = { action: tick, events: [event(key("A-1"), "orchestrator", "orchestrator.question_withdrawn")] };
+    assert.equal(fires("A1", at({}, withdrawn)), null);
+    assert.match(fires("A1", at({})) ?? "", /in todo, not Blocked/, "nothing was withdrawn");
+    assert.match(fires("A1", at({ needsDecision: true }, withdrawn)) ?? "", /in todo, not Blocked/, "the host still has the question");
+  });
   it("A1", "this machine's own claim shown as who holds the Item, between two of its steps (#527)", () => {
     const between = (machine: string, reason: string) => {
       const held = workItem("A-1", { holder: { actor: { id: `scopesoup@${machine}`, name: `scopesoup on ${machine}`, bot: true } } });
