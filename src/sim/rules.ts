@@ -14,8 +14,9 @@ import type { ItemWrite } from "./metaHost.ts";
 import type { Request, Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { W } from "./waits.ts";
-import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
+import { implementBegun, isBusy, newWork, personHolds, stageLane, STEP_LEVEL, unreadChildKey, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { actorParts } from "../core/holdings.ts";
 import { personScope } from "../core/scope.ts";
@@ -58,6 +59,8 @@ const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
+/** What a session is told, as it reads it. */
+export const told = (request: { vars: Record<string, string>; message?: string }): string => [...Object.values(request.vars), request.message ?? ""].join("\n");
 /** The card says that its step waits only for a free slot. */
 const saysSlot = (reason: string): boolean => /(waiting|waits) for (a free agent slot|an implementor session|a reviewer session)/.test(reason);
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
@@ -94,6 +97,16 @@ function ringIn(edges: ReadonlyMap<string, readonly string[]>): string | undefin
     }
     return false;
   });
+}
+
+/** Whether the only change of a wait for blockers since `before` is that a child not read here yet is now read (`known`: read since), and is waited for by its id. */
+function becameKnown(before: string, i: ItemObs, known: readonly string[]): boolean {
+  if (i.w.kind !== "blocker") return false;
+  const unread = unreadChildKey(i.id);
+  const was = (/^blocker\((.*)\)$/.exec(before)?.[1] ?? "").split(",");
+  const now = i.w.on.map((key) => key.split(":").pop()!);
+  const kids = known.filter((id) => now.includes(id));
+  return was.includes(unread) && !now.includes(unread) && kids.length > 0 && was.every((id) => id === unread || now.includes(id)) && now.every((id) => was.includes(id) || kids.includes(id));
 }
 
 /** The action is a tick with a person acting at one of its awaits other than a session start (#451). */
@@ -134,6 +147,19 @@ function lapsedTo(i: ItemObs, machine: string | undefined): boolean {
   const mine = claims.filter((line) => (line.by.machine ?? "") === me).at(-1);
   const theirs = claims.filter((line) => line.by.machine === other).at(-1);
   return !!mine && !!theirs && Date.parse(theirs.at) >= Date.parse(mine.fields.until as string);
+}
+
+/** When this machine's newest claim on the Item runs out, by the Item's log (undefined: it has none). */
+const claimEnds = (i: ItemObs, machine: string | undefined): number | undefined => {
+  const mine = logLines(i).filter((line) => line.kind === "claimed" && line.by.agent && line.by.machine === (machine ?? "laptop-a") && typeof line.fields.until === "string").at(-1);
+  return mine && Date.parse(mine.fields.until as string);
+};
+const logLines = (i: ItemObs): LogRecord[] => i.host?.log ?? i.item.log ?? [];
+
+/** Whether another machine's Scope Soup claimed the Item at `ends` or later, and then asked a person or ended a session on it. */
+function wentOnAfter(i: ItemObs, machine: string | undefined, ends: number): boolean {
+  const theirs = logLines(i).filter((line) => line.by.agent && line.by.machine !== undefined && line.by.machine !== (machine ?? "laptop-a") && Date.parse(line.at) >= ends);
+  return theirs.some((line, n) => (line.kind === "question" || line.kind === "session") && theirs.slice(0, n).some((claim) => claim.kind === "claimed" && claim.by.machine === line.by.machine));
 }
 
 /** Whether the host's log has an answer to a question of the set the Item's job is parked on (`<parks>@<parked at>`). */
@@ -326,6 +352,9 @@ export const RULES: Rule[] = [
     why: "One count of what is asked: the job's open asks and the host's open question lines agree; none open unless a person is asked (#194, #209). Answers a sync read (another machine's board) are settled by the next tick (#248).",
     check(o, prev, memo) {
       const rebuild = toRebuild(o, prev, memo);
+      // A job parked on this machine's question goes when another machine's Scope Soup holds the Item, and is rebuilt from the log as
+      // after a lost store: at the first tick that finds the Item free.
+      for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject && (e.data as { holder?: unknown }).holder !== undefined && parkedOf(prevOf(prev, e.subject)?.job)) rebuild[e.subject] = true;
       // A question answered while its implementor wrapped up, or while its work waited to be pushed (#5, #271): that finishes first, and
       // the tick after the one that ended it settles the answer, so whoever wins the claim then goes on. Ticks since then, by Item.
       const kept = (memo.kept ??= {}) as Record<string, number>;
@@ -391,6 +420,8 @@ export const RULES: Rule[] = [
         if (!before) return null;
         const w = before.w;
         if (w.kind === "not-started" || (w.kind === "start" && w.cause === "slot")) return null;
+        // A held implementor's wrap-up starts no step (#5): it goes on in its own session, also while its question waits to be posted.
+        if (w.kind === "posting" && s.role === "implement" && s.request.message === WRAP_UP && keepsOf(before.job)?.is === "holding" && s.request.resume === before.job?.agentSession && o.started.find((each) => each.item === s.item) === s) return null;
         if (actedOn(o, s.item) || (w.kind === "start" && ((w.cause === "switch" && prev.switches[s.role] !== "started" && switchedOn(o, prev, s.role)) || (w.cause === "level" && levelIn(o, prev) > prev.level)))) return null;
         // A session that ended is settled by the tick first, and what follows may start in the same tick.
         if (w.kind === "session" && w.settling) return null;
@@ -459,7 +490,10 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      // The level was raised inside the tick: the line names the level the tick had read, and the Item among those at a step above it.
+      const raised = (i: ItemObs): boolean => !!prev && meanwhile(o) && i.w.kind === "start" && prev.level < STEP_LEVEL[i.w.role] && STEP_LEVEL[i.w.role] <= o.level
+        && new RegExp(`above level ${prev.level} \\([^)]*\\) \\((?:[^)]*, )?${i.id} at ${i.w.role}\\b`).test(o.tick!.idle!);
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !raised(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
@@ -487,7 +521,7 @@ export const RULES: Rule[] = [
   {
     id: "B1",
     why: "No answer lost or doubled: an accepted answer is in the store's answers, as many times as the person gave it, and in the prompt of every later session on the Item.",
-    check(o, _prev, memo) {
+    check(o, prev, memo) {
       const known = new Set(o.answers.map((a) => `${a.subject.host}:${a.subject.kind}:${a.subject.id}|${a.answer}`));
       // After the store is lost, the answers given before reach the sessions through the Item's log (G3); the prompts are checked below.
       if (o.action.kind === "lose-store") memo.lostAt = o.step;
@@ -505,8 +539,12 @@ export const RULES: Rule[] = [
       return first(o.started, (s) => {
         // Line breaks aside: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
         const flat = (text: string): string => text.replace(/\\[nrt]|\s/g, " ").replace(/ +/g, " ");
-        const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
-        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)));
+        const prompt = flat(told(s.request));
+        // A held implementor is resumed to wrap up when nobody answered in time, as far as this store knew before the tick: on GitHub the
+        // board can say that an answer failed which landed, and the tick reads it as it claims. The next session is told.
+        const wraps = s.request.resume !== undefined && s.request.message === WRAP_UP;
+        const known = (a: { text: string }): boolean => (prevOf(prev, s.item)?.item.answers ?? []).some((each) => each.answer === a.text) || (prev?.answers ?? []).some((each) => refKey(each.subject) === s.item && each.answer === a.text);
+        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)) && !(wraps && !known(a)));
         return missing ? `the ${s.role} session on ${s.item.split(":").pop()} is not told the answer "${missing.text}" (step ${missing.step})` : null;
       });
     },
@@ -533,7 +571,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B4",
-    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284). A triage's link proposal is off every board at once, and off the host by the next tick (#419).",
+    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284). A triage's link proposal is off every board at once, and off the host by the next tick (#419) that finds no person holding the Item.",
     check(o, _prev, memo) {
       // Per closed Item, how many ticks this machine had run when it first read it closed; a reopen forgets it.
       const ticks = ((memo.ticks as number | undefined) ?? 0) + (isTick(o) ? 1 : 0);
@@ -554,6 +592,9 @@ export const RULES: Rule[] = [
       // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read, or at a fetch since
       // this machine's last tick. The excuse lasts until the next tick; the observations after it judge the question as any other.
       const justRead = (id: string): boolean => !!o.machine && readAt[id] === ticks && (isTick(o) || !!atFetch[id]);
+      // Per Item a person holds, how many ticks had run when they were last seen to: Scope Soup writes nothing on it until they let go.
+      const heldAt = (memo.heldAt ??= {}) as Record<string, number>;
+      for (const i of o.items) if (i.item.holder && !i.item.holder.actor.bot) heldAt[i.id] = ticks;
       const shut = o.items.filter(isClosed).map((i) => i.id);
       const closed = shut.filter((id) => !justRead(id));
       const shown = first(o.items, (i) => {
@@ -568,10 +609,12 @@ export const RULES: Rule[] = [
         const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!o.machine && !!q.by.agent && !!q.by.machine && q.by.machine !== o.machine;
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
           // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
-          const words = q.question.replace(/"[^"]*"/g, '""');
-          // The host has a link proposal until the first tick after the close was read; no board shows it (above).
-          const waits = linksAsked(q.question).filter((id) => readAt[id] === ticks);
-          const named = closed.find((id) => !waits.includes(id) && new RegExp(`\\b${id}\\b`).test(words));
+          // Nor does what Scope Soup adds at the end for the Item whose agent asked it.
+          // The host has a link proposal until the first tick after the close was read, and after a person let the Item go; no board
+          // shows it (above). What else the question says of the closed Item is judged.
+          const waits = (id: string): boolean => readAt[id] === ticks || heldAt[i.id] === ticks;
+          const words = q.question.replace(/Triage proposes a link: \S+ [a-z ]+ (\S+) (?=")/g, (all, id: string) => (waits(id) ? "" : all)).replace(/ \(asked by [a-z]+ of \S+\)$/, "").replace(/"[^"]*"/g, '""');
+          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(words));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
         }
         return null;
@@ -1046,7 +1089,9 @@ export const RULES: Rule[] = [
       // Escalated once is handled: what a person answers to the escalation is theirs to decide.
       const escalated = (memo.escalated ??= {}) as Record<string, true>;
       return first(o.git.mainMoves.filter((m) => m.how === "session untold"), (m) => {
-        // Judged by the machine whose implementor merged (multiplayer: another machine's session is that machine's to escalate).
+        // Judged by the machine whose implementor merged (multiplayer: another machine's session is that machine's to escalate, also when
+        // one ran on the Item here).
+        if (o.machine && m.machine && m.machine !== o.machine) return null;
         if (!o.sessions.some((s) => s.role === "implement" && `${s.subject.host}:${s.subject.kind}:${s.subject.id}` === m.item)) return null;
         const i = o.items.find((each) => each.key === m.item);
         // Escalated here, or by another machine (multiplayer): its question line in the Item's shared log says so.
@@ -1096,6 +1141,9 @@ export const RULES: Rule[] = [
       const last = ((memo.last ??= {}) as Record<string, string>);
       // What each Item was at the last tick.
       const ticked = ((memo.ticked ??= {}) as Record<string, string>);
+      // How many open children each Item had then, and which of its children were read here, open or not.
+      const children = ((memo.children ??= {}) as Record<string, { count: number; read: string[] }>);
+      const childrenOf = (i: ItemObs): string[] => o.items.filter((each) => each.item.parent && refKey(each.item.parent) === i.key).map((each) => each.id);
       const state = (i: ItemObs): string => `${wText(i.w)}|${i.job ? stepAt(i.job) : "none"}`;
       let found: string | null = null;
       for (const i of o.items) {
@@ -1106,11 +1154,16 @@ export const RULES: Rule[] = [
         // so: the comparison waits for that tick (#255), unless something was said about the Item already.
         if (!isTick(o) && was !== undefined && was !== now && (w0!.startsWith("blocker(") || now.startsWith("blocker(")) && !subjects[i.key]) continue;
         last[i.key] = now;
+        const had = children[i.key];
+        const read = childrenOf(i);
+        children[i.key] = { count: i.item.openChildren, read };
         // A wait for a blocker that began and ended between two ticks (a sync read it, a person closed the blocker) is no change to the
         // tick, which finds the Item as it last saw it, and says nothing (#304).
         const sawBefore = ticked[i.key];
         if (isTick(o)) ticked[i.key] = now;
         if (isTick(o) && w0!.startsWith("blocker(") && sawBefore === now) continue;
+        // A child known only by the parent's count is now read under its own name: the same wait, on the same number of children.
+        if (was !== undefined && had?.count === i.item.openChildren && was.split("|")[1] === now.split("|")[1] && becameKnown(w0!, i, read.filter((id) => !had.read.includes(id)))) continue;
         if (found || was === undefined || was === now) continue;
         // Changes that follow from the world alone (the clock, a switch, usage, a slot) are said once on the status line.
         if (w0!.startsWith(`start(`) && now.startsWith("start(") && w0!.split(",")[0] === now.split(",")[0]) continue;
@@ -1207,6 +1260,8 @@ export const RULES: Rule[] = [
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
         if (on) return `after a restart the ${on} switch is started`;
         memo.before = Object.fromEntries(prev.items.map((i) => [i.key, i.w]));
+        // When this machine's claims ran out: the first tick may claim again before it reads who went on with an Item.
+        memo.claimEnds = Object.fromEntries(prev.items.map((i) => [i.key, claimEnds(i, o.machine)]));
         // The step each job was at: a wait on a blocker does not name it.
         memo.steps = Object.fromEntries(prev.items.filter((i) => i.job).map((i) => [i.key, stepAt(i.job!)]));
         // A wait that ends by itself at a tick (questions that could not be posted are posted again, #230) is not the restart's.
@@ -1258,6 +1313,10 @@ export const RULES: Rule[] = [
         const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))
           || (e.kind === "orchestrator.job_dropped" && (e.data as { holder?: unknown }).holder !== undefined && i.w.kind === "not-started" && lapsedTo(i, o.machine))) && e.subject === i.key);
         if (asked) return null;
+        // Or that machine went on with it, asked a person or ended its session, and let it go before this one was back: the job here is
+        // out of date and dropped (`othersAsk`, `othersWentOn`), whoever holds the Item now.
+        const ends = ((memo.claimEnds as Record<string, number | undefined> | undefined) ?? {})[i.key];
+        if (w.kind === "session" && i.w.kind === "not-started" && ends !== undefined && wentOnAfter(i, o.machine, ends) && o.events.some((e) => e.kind === "orchestrator.job_dropped" && e.subject === i.key)) return null;
         if (((memo.answered as string[] | undefined) ?? []).includes(i.key) && o.events.some((e) => e.kind === "orchestrator.job_released" && e.subject === i.key)) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;
@@ -1649,9 +1708,10 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== "todo" || before !== "backlog") return null;
-        // Or a person moved its parent, and the answer says it came along (#362).
+        // Or a person moved its parent, and the answer says it came along (#362): also when the parent's own move is asked of the machine
+        // that works on it (202), as this board moves the children itself.
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
-        const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
+        const moved = o.requests.some((r) => (r.item === i.id ? r.status === 200 && personIntoTodo(r) : (r.status === 200 || r.status === 202) && movedTo(r) === "todo" && cameAlong(r)));
         return moved ? null : `${i.id} moved from Backlog to To do with no person's move`;
       });
     },

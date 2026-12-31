@@ -59,7 +59,7 @@ export class GitOrigin {
   newest = new Map<string, string>();
   newestOn = new Map<string, string>();
   main = "";
-  mainMoves: { sha: string; how: string; item?: string }[] = [];
+  mainMoves: { sha: string; how: string; item?: string; machine?: string }[] = [];
   count = 0;
 }
 
@@ -78,8 +78,8 @@ export class FakeGit {
   had = new Set<string>();
   /** Refs deleted, with who asked: the footprint rules read it. */
   deleted: { ref: string; madeBy?: Owned; unmerged: boolean }[] = [];
-  /** How each commit got onto main: "session told", "session untold", "queue", "person". */
-  mainMoves: { sha: string; how: string; item?: string }[];
+  /** How each commit got onto main: "session told", "session untold", "queue", "person"; with several machines, on which. */
+  mainMoves: { sha: string; how: string; item?: string; machine?: string }[];
 
   /** The remote's main. */
   get main(): string {
@@ -180,7 +180,7 @@ export class FakeGit {
   /** Merges a branch head into main (a merge commit), as a session or the queue does. */
   mergeToMain(head: string, how: string, item: string): string {
     this.main = this.commit([this.main, head], [], `merge ${item}`, how === "queue" ? "queue" : "merge");
-    this.mainMoves.push({ sha: this.main, how, item });
+    this.mainMoves.push({ sha: this.main, how, item, ...(this.machine ? { machine: this.machine } : {}) });
     return this.main;
   }
 

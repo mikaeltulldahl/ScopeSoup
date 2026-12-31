@@ -15,6 +15,7 @@ import { answeredInLog, askOf, keepsOf, parkedOf } from "../orchestrator/jobs.ts
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
+import { told } from "./rules.ts";
 import { recordOf } from "./waits.ts";
 import type { Ledger } from "./world.ts";
 
@@ -45,6 +46,8 @@ export interface MachineObs {
   main: string;
   /** The step of this machine's last sync with the meta remote up. */
   syncedAt: number;
+  /** On GitHub: the Items whose claim it let go, in a line that waits here since its last sync with the records' remote up. */
+  releasing?: string[];
   /** The blockers this machine's tick and board read (an owed line too), by Item key: blocker ids, sorted. */
   blockers: Record<string, string[]>;
   /** The Items whose log this machine still owes lines, its outbox (written again by its ticks, #337 step 3). */
@@ -61,6 +64,8 @@ export interface MultiObs {
   host?: "github";
   /** On GitHub: whether an answer's comment still stands there, as a person may delete it. */
   answerStands?(answer: { item: string; text: string }): boolean;
+  /** And whether it was there and is deleted, which an answer that was never posted is not. */
+  answerDeleted?(answer: { item: string; text: string }): boolean;
   /** The meta remote's files, by Item id. */
   remote: ReadonlyMap<string, MetaFiles>;
   requestLines: string[];
@@ -167,8 +172,11 @@ export const MULTI_RULES: MultiRule[] = [
           }
           const x = answers(first, key);
           const y = answers(other, key);
+          // GitHub does not say that a comment of a closed issue was deleted, so a machine that read the answer before keeps it (as P1 allows).
+          const kept = (answer: string): boolean => o.host === "github" && (a.state === "done" || a.state === "abandoned") && !(o.answerStands?.({ item: key, text: answer }) ?? true) && o.answerDeleted?.({ item: key, text: answer }) === true;
           const more = (these: string[], those: string[]): string[] => those.reduce((left, each) => (left.includes(each) ? left.toSpliced(left.indexOf(each), 1) : left), these);
-          if (JSON.stringify(x) !== JSON.stringify(y)) return `the machines act on different answers on ${idOf(key)}: only ${first.name} has ${JSON.stringify(more(x, y).map((each) => each.slice(0, 120)))}, only ${other.name} ${JSON.stringify(more(y, x).map((each) => each.slice(0, 120)))}`;
+          const [onlyX, onlyY] = [more(x, y), more(y, x)].map((only) => only.filter((answer) => !kept(answer)));
+          if (onlyX!.length + onlyY!.length > 0) return `the machines act on different answers on ${idOf(key)}: only ${first.name} has ${JSON.stringify(onlyX!.map((each) => each.slice(0, 120)))}, only ${other.name} ${JSON.stringify(onlyY!.map((each) => each.slice(0, 120)))}`;
         }
       }
       return null;
@@ -283,7 +291,7 @@ export const MULTI_RULES: MultiRule[] = [
           const key = refKey(s.request.subject);
           // Line breaks aside, as B1: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
           const flat = (text: string): string => squash(text.replace(/\\[nrt]/g, " "));
-          const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
+          const prompt = flat(told(s.request));
           for (const other of o.machines) {
             if (other === m) continue;
             const missing = other.ledger.answers.find((a) => a.item === key && a.step < s.step && !prompt.includes(flat(a.text)) && (o.answerStands?.(a) ?? true));
@@ -352,7 +360,9 @@ export const MULTI_RULES: MultiRule[] = [
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
           const holder = agentOn(o, idOf(key));
           const holds = holder?.machine === m.name && holder.until > m.now;
-          if (!waits || !holds || m.down || m.live.includes(key)) {
+          // Let go while the records' remote was down: the line waits here, and the first sync after the outage takes it along. No tick does.
+          const releasing = m.releasing?.includes(key) === true;
+          if (!waits || !holds || m.down || m.live.includes(key) || releasing) {
             delete seen[id];
             delete seen[`${id}|answered`];
             continue;
@@ -389,6 +399,8 @@ export const MULTI_RULES: MultiRule[] = [
       for (const m of o.machines) {
         for (const a of m.ledger.answers) note(a.item, a.step);
         for (const r of m.ledger.requests) {
+          // On GitHub a person also decides on a rewrite that waits by deleting its comment: the Item is triaged again.
+          if (r.item && r.onGithub && r.path === "/api/item/delete-comment" && r.body.rewrite === true) note(refKey(itemRef(o, r.item)), r.step);
           if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/scope|start-over|rewrite|proposal)$/.test(r.path)) continue;
           const item = m.items.find((each) => each.ref.id === r.item);
           if (r.path === "/api/item/scope" && (r.body.size === "large" || r.step <= sized || !split.includes(r.item))) continue;
@@ -418,8 +430,8 @@ export const MULTI_RULES: MultiRule[] = [
         for (const entry of entries.slice(read[id] ?? 0)) {
           if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
           // GitHub's records name Scope Soup as the writer of what a person did on a board: an edit (all but the blockers a triage found),
-          // the links they set or accepted, and their answer, which on the meta branch are the person's lines.
-          if (o.host === "github" && (entry.kind === "answered" || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
+          // the links they set or accepted, a size they set (the line names them), and their answer, which on the meta branch are the person's lines.
+          if (o.host === "github" && (entry.kind === "answered" || (entry.kind === "scope" && typeof entry.data.person === "string") || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
           // Nor does a machine go on that ends its own question (a size set smaller, #369): whoever wins the claim then does.
           if (entry.kind === "answer" && entries.some((each) => each.kind === "question" && each.by.machine === entry.by.machine && Date.parse(each.at) === Date.parse(String(entry.data.to)))) continue;
           // A session's end line is the write-up of the session it ends: the step that session started at.

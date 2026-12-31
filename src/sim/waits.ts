@@ -61,7 +61,7 @@ export interface WaitInput {
   workElsewhere?: boolean;
 }
 
-const STEP_LEVEL: Record<Role, number> = { triage: 1, implement: 2, review: 3 };
+export const STEP_LEVEL: Record<Role, number> = { triage: 1, implement: 2, review: 3 };
 
 const closed = (item: WorkItem): boolean => item.state === "done" || item.state === "abandoned";
 

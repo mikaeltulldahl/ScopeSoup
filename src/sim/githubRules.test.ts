@@ -3,12 +3,20 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { GITHUB_RULES } from "./githubRules.ts";
+import type { CardView } from "../core/views.ts";
+import type { LogRecord, OpenQuestion, ScopeSoupEvent, WorkItem } from "../model/types.ts";
+import type { Job, JobAt } from "../orchestrator/jobs.ts";
+import { atStep } from "../orchestrator/jobs.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
+import { GithubSite, SimGithub } from "./github.ts";
+import { answerDeleted, GITHUB_RULES } from "./githubRules.ts";
 import type { MultiAction, MultiOptions } from "./multi.ts";
 import { playMulti } from "./multi.ts";
+import type { GithubObs, ItemObs, Observation, StartObs } from "./observe.ts";
 import type { RunOptions } from "./play.ts";
 import { play } from "./play.ts";
-import type { Action } from "./world.ts";
+import type { W } from "./waits.ts";
+import type { Action, Ledger } from "./world.ts";
 
 type Shrunk = Omit<RunOptions, "items" | "level" | "slots"> & { items: number; level: number; slots: number };
 
@@ -1023,5 +1031,276 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "tick" } },
       { m: 0, kind: "act", a: { kind: "on-github", item: "1004", act: "reply", v: 3 } },
     ]);
+  });
+});
+
+// Built by hand: what a corrected rule reads as right, and beside it the real violation it still fails on.
+
+const AT = "2026-11-18T10:00:00.000Z";
+const at = (seconds: number): string => new Date(Date.parse(AT) + seconds * 1000).toISOString();
+const ref = (id: string) => ({ host: "github", kind: "work" as const, id });
+const key = (id: string): string => `github:work:${id}`;
+const tick: Action = { kind: "tick" };
+const poll: Action = { kind: "sync" };
+const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: `Item ${id}`, state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT, ...over });
+const jobAt = (id: string, where: JobAt = atStep("triage"), over: Partial<Job> = {}): Job => ({ item: ref(id), workspace: "w", branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: AT, at: where, ...over });
+const cardOf = (id: string, over: Partial<CardView> = {}): CardView => ({ ref: ref(id), label: id, title: `Item ${id}`, key: key(id), lane: "todo", actor: "agent", reason: "", tone: "neutral", unblocks: 0, needsDecision: false, ...over }) as CardView;
+/** An Item as the store has it (`mine`), and as GitHub has it (`there`; the same, when not given). */
+const seen = (id: string, w: W, mine: Partial<WorkItem> = {}, over: Partial<ItemObs> = {}, there: Partial<WorkItem> = mine): ItemObs => ({ key: key(id), id, item: work(id, mine), host: work(id, there), w, paths: [], used: [], live: [], ...over });
+const ledger = (over: Partial<Ledger> = {}): Ledger => ({ requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over });
+const github = (over: Partial<GithubObs> = {}): GithubObs => ({
+  posted: [], asked: new Map(), labels: new Map(), soupClosed: new Map(), bodies: new Map(), touched: [], login: "scopesoup", skews: new Map(), polled: false, full: false, rightsUnread: false, linksUnread: false, limited: false, recordsDown: false,
+  recordsOffline: false, troubles: 0, closed: new Set(), mine: () => [], ...over,
+});
+const watch = (action: Action, items: ItemObs[], over: Partial<Observation> = {}, there: Partial<GithubObs> = {}): Observation => ({
+  host: "github", machine: "laptop-a", seed: 1, step: 1, action, at: AT, level: 4, slots: 2, switches: { triage: "started", implement: "started", review: "started", mergeQueue: "started" }, usageReserve: false, overPace: false, kickBlocked: false,
+  waiting: 0, caps: { triage: 2, work: 5 }, retriageShare: 0.05, fair: false, items, sessions: [], started: [], liveCount: 0, events: [], lastSeq: 0, answers: [], tick: null, tickError: null, git: {} as Observation["git"], ledger: ledger(), requests: [],
+  remote: { refusedRewrites: 0, down: false, items: 0, retries: 0 }, queued: [], draining: false, fairTicks: 0, github: github(there), ...over,
+});
+/** Runs the rule over the observations in order with one memo, and returns the first thing it says is wrong. */
+function fires(id: string, ...steps: Observation[]): string | null {
+  const rule = GITHUB_RULES.find((each) => each.id === id)!;
+  const memo = {};
+  let prev: Observation | undefined;
+  for (const o of steps) {
+    const found = rule.check(o, prev, memo);
+    if (found) return found;
+    prev = o;
+  }
+  return null;
+}
+const event = (kind: string, id: string, data: Record<string, unknown> = {}): ScopeSoupEvent => ({ seq: 1, at: AT, kind, subject: key(id), actor: "orchestrator", data });
+const question = (id: string, text = "Which one?"): OpenQuestion => ({ id, at: AT, question: text, by: { who: "scopesoup", agent: true, machine: "laptop-a" } }) as OpenQuestion;
+const parkedAt = (over: Record<string, unknown> = {}): JobAt => ({ kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Which one?", at: AT }, ...over }) as JobAt;
+const questionsAt = (...questions: string[]): JobAt => ({ kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Which one?", at: AT, questions } }) as JobAt;
+const holds: W = { kind: "person", why: "holds" };
+const notStarted: W = { kind: "not-started" };
+const asksOne: W = { kind: "person", why: "answer", n: 1 };
+const session: W = { kind: "session", role: "triage" };
+/** Another machine's Scope Soup's claim. */
+const theirs = (until: string): WorkItem["holder"] => ({ actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until });
+
+describe("a corrected rule on GitHub still fails on the real violation beside it (#543)", { concurrency: 1 }, () => {
+  test("K3 and K4: a link the records keep is on the machine that wrote it while their remote cannot be reached", () => {
+    const line: LogRecord = { at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "links", fields: { add: { related: ["1002"] }, remove: {} } };
+    const mine = (item: { id: string }): LogRecord[] => (item.id === "1001" ? [line] : []);
+    const edited = { step: 1, path: "/api/item/link", item: "1001", body: { ref: key("1001"), add: { type: "related", item: key("1002") } }, status: 200, response: {} };
+    // GitHub cannot be read either: `host` is null.
+    const added = (there: Partial<GithubObs>, host: null | WorkItem = null): Observation => watch({ kind: "sync" }, [seen("1001", notStarted, {}, { host }), seen("1002", notStarted, {}, { host })], { requests: [edited] }, there);
+    assert.equal(fires("K3", added({ recordsOffline: true, mine })), null);
+    assert.match(fires("K3", added({ recordsOffline: true })) ?? "", /was answered as added, but the host does not have it/, "written nowhere");
+    assert.match(fires("K3", added({ mine }, work("1001"))) ?? "", /was answered as added, but the host does not have it/, "the remote can be reached, and does not have it");
+
+    const rewrite = { original: "Old.", text: "New.", round: 1, questions: [{ question: "Triage proposes a link: 1001 is related to 1002.", options: [{ label: "Accept" }, { label: "Reject" }], link: { type: "related", item: ref("1002") } }] };
+    const before = watch(poll, [seen("1001", asksOne, {}, { job: jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite } })) }), seen("1002", notStarted)]);
+    const accepted = (there: Partial<GithubObs>): Observation => watch(poll, [seen("1001", notStarted, {}, { job: jobAt("1001") }), seen("1002", notStarted)], {
+      requests: [{ step: 2, path: "/api/rewrite", item: "1001", body: { ref: key("1001"), action: "accept", answers: ["Accept"] }, status: 200, response: {} }],
+    }, there);
+    assert.equal(fires("K4", before, accepted({ recordsOffline: true, mine })), null);
+    assert.match(fires("K4", before, accepted({ recordsOffline: true })) ?? "", /accepted link "1001 related 1002" is not on the host/, "written nowhere");
+    assert.match(fires("K4", before, accepted({ mine })) ?? "", /accepted link "1001 related 1002" is not on the host/, "the remote can be reached, and does not have it");
+  });
+
+  test("P7: a rewrite decided on GitHub and not read here, one posted half before a person took the Item, and one deleted under a person's hold", () => {
+    const waits = { needsDecision: true, hostRecord: { rewrite: { id: "50000" } } } as Partial<WorkItem>;
+    const decided = { needsDecision: false, hostRecord: {} } as Partial<WorkItem>;
+    const four = (item: ItemObs, there: Partial<GithubObs> = {}): Observation[] => [poll, tick, tick, tick].map((action) => watch(action, [item], {}, there));
+    const orphan = /rewrite comment 50000 waits on GitHub, and no job here is parked on it, after 3 ticks/;
+    assert.equal(fires("P7", ...four(seen("1001", notStarted, waits, {}, decided))), null, "P1 says when it must be read");
+    assert.match(fires("P7", ...four(seen("1001", notStarted, waits))) ?? "", orphan);
+    // With a job here parked on it or not.
+    for (const job of [undefined, jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite: { original: "a", text: "b", questions: [], round: 1 }, posted: { id: "50000", at: AT } } }))]) {
+      const keeps = (full: boolean): Observation => watch(poll, [seen("1001", notStarted, waits, job ? { job } : {}, decided)], {}, { polled: true, full });
+      assert.equal(fires("P1", keeps(false)), null);
+      assert.match(fires("P1", keeps(true)) ?? "", /1001's waiting rewrite is 50000 in the store after a poll that read everything, and nothing on GitHub/, "a poll read every issue, and the store keeps it");
+    }
+
+    const posting = (w: W, machine: string): Observation[] => four(
+      seen("1001", w, waits, { job: jobAt("1001", { kind: "parked", step: "triage", parked: { as: "escalated", reason: "github could not be written", at: AT, retry: "post" } } as JobAt) }),
+      { posted: [{ issue: 1001, step: 1, machine, comment: { id: 50000, body: "", user: { login: "scopesoup" } } as GithubObs["posted"][number]["comment"] }] },
+    );
+    assert.equal(fires("P7", ...posting(holds, "laptop-a")), null);
+    assert.match(fires("P7", ...posting({ kind: "posting" }, "laptop-a")) ?? "", orphan, "nobody holds it: a tick posts the rest");
+    assert.match(fires("P7", ...posting(holds, "laptop-b")) ?? "", orphan, "the job here posts another comment");
+    assert.match(fires("P7", ...four(seen("1001", holds, waits))) ?? "", orphan, "held, with no job that posts it");
+
+    // A tick each 15 seconds: a read can be behind for the first ten.
+    const deleted = (...ws: W[]): Observation[] => ws.map((w, n) => ({ ...watch(n === 0 ? poll : tick, [seen("1001", w, {}, { job: jobAt("1001", parkedAt({ ask: { is: "rewrite", rewrite: { original: "a", text: "b", questions: [], round: 1 }, posted: { id: "50000", at: AT } } })) })]), at: new Date(Date.parse(AT) + n * 15_000).toISOString() }));
+    assert.equal(fires("P7", ...deleted(holds, holds, holds, holds, holds)), null);
+    assert.match(fires("P7", ...deleted(holds, holds, holds, asksOne, asksOne, asksOne)) ?? "", /parked on the rewrite comment 50000, which is gone from GitHub, after 3 ticks/, "let go since");
+  });
+
+  test("A3: a question open again on an issue with no job here, until the next tick", () => {
+    const asked = { openQuestions: [question("50000")] };
+    const open = (action: Action, over: Partial<ItemObs> = {}): Observation => watch(action, [seen("1001", notStarted, asked, over)]);
+    const closed = watch(tick, [seen("1001", { kind: "nothing" }, { ...asked, state: "done" })]);
+    const answered = watch(tick, [seen("1001", notStarted, { answers: [{ to: "50000", answer: "yes", at: AT, by: "ada-gh" }] as unknown as WorkItem["answers"] })]);
+    const unasked = /1001 has 1 open question line\(s\) on the host, but W is not-started/;
+    assert.equal(fires("A3", closed, open(poll), open(poll)), null, "reopened");
+    assert.equal(fires("A3", answered, open(tick)), null, "its answer was deleted, read by the tick itself");
+    assert.match(fires("A3", closed, open(poll), open(tick)) ?? "", unasked, "a tick started with it read, and rebuilt no job");
+    assert.match(fires("A3", answered, open(tick), open(tick)) ?? "", unasked);
+    const parked = watch(poll, [seen("1001", asksOne, asked, { job: jobAt("1001", questionsAt("50000")) })]);
+    assert.match(fires("A3", parked, open(poll)) ?? "", unasked, "open all along: its job was dropped");
+  });
+
+  test("J5: a child GitHub did not move, and one whose lane was changed on GitHub and not read before the move", () => {
+    const move = (children: object): Observation["requests"][number] => ({ step: 2, path: "/api/item/edit", item: "1001", body: { ref: key("1001"), lane: "todo" }, status: 200, response: { children } });
+    const child = (backlog: boolean, there = backlog): ItemObs => seen("1002", notStarted, { parent: ref("1001"), ...(backlog ? { backlog: true } : {}) }, { card: cardOf("1002", { lane: backlog ? "backlog" : "todo" }) }, { parent: ref("1001"), ...(there ? { backlog: true } : {}) });
+    const parent = seen("1001", notStarted, { openChildren: 1 }, { card: cardOf("1001") });
+    const moved = (children: object): Observation => watch(poll, [parent, child(true)], { requests: [move(children)] });
+    const before = watch(poll, [parent, child(true)]);
+    const stayed = /1001 was moved to todo at step 2, and its open child 1002 stayed in Backlog/;
+    assert.equal(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "fetch failed" }] })), null);
+    assert.equal(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "GitHub 502 on /repos/harbour/tides/issues/1002: Server Error" }] })), null);
+    assert.match(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "under way in Backlog" }] })) ?? "", stayed, "nothing runs on it");
+    assert.match(fires("J5", before, moved({ moved: [], stayed: [{ item: "1002", why: "GitHub 422 on /repos/harbour/tides/issues/1002: Validation Failed" }] })) ?? "", stayed, "Scope Soup's own request was wrong");
+    assert.match(fires("J5", before, moved({ moved: [], stayed: [] })) ?? "", stayed, "the board did not say so");
+    assert.equal(fires("J5", watch(poll, [parent, child(false, true)]), moved({ moved: [], stayed: [] })), null, "in To do here, put in Backlog on GitHub");
+  });
+
+  test("B1: a reply while GitHub does not say who may answer, and the same words again after their comment was deleted", () => {
+    const comment = (id: number, body: string, over: object = {}): GithubObs["posted"][number] => ({ issue: 1001, step: 1, comment: { id, body, user: { login: "ada-gh" } } as GithubObs["posted"][number]["comment"], ...over });
+    const given = ledger({ answers: [{ step: 2, item: key("1001"), text: "no 20" }] });
+    const asked = new Map([["1001", [{ asked: { id: 50003, n: 1, question: "Which one?", options: [], withdrawn: false }, answer: { comment: 50006, text: "no 20", reply: true } }]]]);
+    const known = [{ subject: ref("1001"), answer: "no 20" }] as unknown as Observation["answers"];
+    const read = watch(poll, [seen("1001", notStarted)], { ledger: given, answers: known }, { asked });
+    const reread = (rightsUnread: boolean, openQuestions: OpenQuestion[]): Observation => watch(poll, [seen("1001", asksOne, { openQuestions })], { ledger: given }, { asked, rightsUnread });
+    const lost = /the answer "(no 20|Go on.)" on 1001 \(step 2\) is not in the store's answers/;
+    assert.equal(fires("B1", read, reread(true, [question("50003")])), null);
+    assert.match(fires("B1", read, reread(false, [question("50003")])) ?? "", lost, "GitHub says who may answer");
+    assert.match(fires("B1", read, reread(true, [])) ?? "", lost, "its question is not open again");
+    assert.match(fires("B1", read, reread(true, [question("50003")]), read, reread(false, [question("50003")])) ?? "", lost, "taken again since");
+
+    const marked = 'Go on.\n<!-- scopesoup:answer {"v":1,"to":null,"answer":"Go on."} -->';
+    const go = ledger({ answers: [{ step: 2, item: key("1001"), text: "Go on." }] });
+    const step = (has: boolean, ...posted: GithubObs["posted"][number][]): Observation => watch(poll, [seen("1001", notStarted)], { ledger: go, answers: (has ? [{ subject: ref("1001"), answer: "Go on." }] : []) as unknown as Observation["answers"] }, { posted });
+    const first = comment(50000, marked);
+    const gone = comment(50000, marked, { deleted: 3 });
+    const second = comment(50001, marked);
+    assert.equal(fires("B1", step(true, first), step(true, gone), step(false, gone), step(false, gone, second)), null, "the second is not read here yet");
+    assert.match(fires("B1", step(true, first), step(false, first)) ?? "", lost, "its comment stands");
+    assert.match(fires("B1", step(true, first), step(false, gone), step(true, gone, second), step(false, gone, second)) ?? "", lost, "the second was read, and lost");
+  });
+
+  test("B4: a question about a closed Item waits for the tick that can claim it", () => {
+    const link = question("50010", 'Triage proposes a link: 1003 conflicts with 1002 "Item 2".');
+    const step = (action: Action, there: Partial<GithubObs> = {}, over: Partial<Observation> = {}): Observation => watch(action, [seen("1003", asksOne, { openQuestions: [link] }), seen("1002", { kind: "nothing" }, { state: "done" })], over, there);
+    const stale = /1003 still asks "Triage proposes a link: 1003 conflicts/;
+    assert.equal(fires("B4", step(poll), step(tick, { recordsDown: true }), step(tick, { limited: true }), step(tick, {}, { remote: { refusedRewrites: 0, down: true, items: 0, retries: 0 } })), null);
+    assert.match(fires("B4", step(poll), step(tick, { recordsDown: true }), step(tick)) ?? "", stale, "this tick could have withdrawn it");
+    assert.match(fires("B4", step(poll), step(tick)) ?? "", stale);
+  });
+
+  test("P4: ticks that cannot claim the Item do not count, and those that can do", () => {
+    const step = (action: Action, there: Partial<GithubObs> = {}, holder?: WorkItem["holder"]): Observation =>
+      watch(action, [seen("1002", { kind: "answered" }, {}, { job: jobAt("1002", questionsAt("50000")) }, holder ? { holder } : {})], {}, there);
+    const late = /1002 still waits on questions that are all answered or deleted, after 3 ticks/;
+    const run = (there: Partial<GithubObs>, holder?: WorkItem["holder"]): Observation[] => [poll, tick, tick, tick, tick].map((action) => step(action, there, holder));
+    assert.equal(fires("P4", ...run({ limited: true })), null, "a rate limit");
+    assert.equal(fires("P4", ...run({ recordsDown: true })), null, "the records' remote is down");
+    assert.equal(fires("P4", ...run({}, theirs(at(7200)))), null, "another machine has the Item");
+    assert.match(fires("P4", ...run({})) ?? "", late);
+    assert.match(fires("P4", ...run({}, theirs(at(-1)))) ?? "", late, "that machine's claim ran out");
+    assert.match(fires("P4", ...run({ limited: true }), step(tick), step(tick), step(tick)) ?? "", late, "the limit is over");
+  });
+
+  test("A7: a tick whose claim failed goes on at the next one", () => {
+    const answered = (action: Action, troubles: number, events: ScopeSoupEvent[] = []): Observation => watch(action, [seen("1003", { kind: "answered" }, {}, { job: jobAt("1003", questionsAt("50002")) })], { events }, { troubles });
+    const failed = event("orchestrator.claim_lost", "1003", { reason: "1003 waits: the claim could not be written: fetch failed." });
+    const stuck = /everything 1003 asked was answered before the tick, and the tick did not go on from it/;
+    assert.equal(fires("A7", answered(poll, 1), answered(tick, 2, [failed])), null);
+    assert.match(fires("A7", answered(poll, 1), answered(tick, 2)) ?? "", stuck, "another request failed, not this claim");
+    assert.match(fires("A7", answered(poll, 1), answered(tick, 1, [failed])) ?? "", stuck, "it says so, and no request failed");
+    assert.match(fires("A7", answered(poll, 1), answered(tick, 2, [failed]), answered(tick, 2)) ?? "", stuck, "the next tick");
+  });
+
+  test("F3: an issue the tick before read closed is closed here now, and its slot is filled", () => {
+    const live = [{ id: "s1", role: "triage" as const }];
+    const running = watch(poll, [seen("1001", session, {}, { job: jobAt("1001"), live }), seen("1002", notStarted)]);
+    const read = watch(tick, [seen("1001", { kind: "nothing" }, { state: "done" }, { job: jobAt("1001"), live }), seen("1002", notStarted)]);
+    const stopped = [event("orchestrator.stopped", "1001"), event("orchestrator.job_closed", "1001"), event("orchestrator.claim_released", "1001")];
+    const start = { session: "s2", item: key("1002"), role: "triage", request: {} } as unknown as StartObs;
+    const created: ScopeSoupEvent = { seq: 2, at: AT, kind: "session.created", actor: "orchestrator", data: { subject: ref("1002") } };
+    const next = (events: ScopeSoupEvent[], starts: StartObs[] = []): Observation => watch(tick, [seen("1001", { kind: "nothing" }, { state: "done" }), seen("1002", starts.length > 0 ? session : notStarted, {}, starts.length > 0 ? { job: jobAt("1002"), live: [{ id: "s2", role: "triage" as const }] } : {})], { events, started: starts });
+    assert.equal(fires("F3", running, read, next(stopped)), null);
+    assert.equal(fires("F3", running, read, next([...stopped, created, event("orchestrator.started", "1002")], [start])), null);
+    assert.match(fires("F3", running, read, next([created, event("orchestrator.started", "1002")], [start])) ?? "", /wrote session.created/, "no session ended, so no slot was freed");
+    assert.match(fires("F3", running, read, next([...stopped, { ...stopped[0]! }])) ?? "", /wrote orchestrator.stopped about 1001/, "it had one session");
+    assert.match(fires("F3", running, read, next([...stopped, { ...stopped[1]! }])) ?? "", /wrote orchestrator.job_closed about 1001/, "it had one job");
+    assert.match(fires("F3", running, read, next([...stopped, { ...stopped[2]! }])) ?? "", /wrote orchestrator.claim_released about 1001/, "it had one claim");
+    assert.match(fires("F3", running, read, next([...stopped, event("orchestrator.step", "1002")])) ?? "", /wrote orchestrator.step about 1002/, "another Item");
+    assert.match(fires("F3", running, read, next([...stopped, created, { ...created, seq: 3 }], [start])) ?? "", /wrote session.created/, "a second session on it");
+    assert.match(fires("F3", running, read, next([...stopped, created, event("orchestrator.job_closed", "1002")], [start])) ?? "", /wrote orchestrator.job_closed about 1002/, "more than its start");
+    assert.match(fires("F3", running, read, read, next(stopped)) ?? "", /wrote orchestrator.stopped about 1001/, "read two ticks before");
+  });
+
+  test("H2: a ring through a link a person made on GitHub is theirs, and one of Scope Soup's own is not", () => {
+    // 1001 waits for its child 1003, and 1003 is blocked by 1001; the cards say what a person owes the two first.
+    const ring = (made: boolean): Observation => watch(tick, [
+      seen("1001", { kind: "blocker", on: [key("1003")] }, { openChildren: 1 }, { card: cardOf("1001", { lane: "blocked", actor: "anyone", reason: "Accept, edit or reject the rewrite" }) }),
+      seen("1003", { kind: "blocker", on: [key("1001")] }, { parent: ref("1001"), blockedBy: [ref("1001")] }, { card: cardOf("1003", { lane: "blocked", actor: "anyone", reason: "Accept, edit or reject the rewrite" }) }),
+    ], made ? { requests: [{ step: 1, path: "/api/item/link", item: "1003", body: { add: { type: "blockedBy", item: "1001" } }, status: 200, response: {}, onGithub: true }] } : {});
+    assert.equal(fires("H2", ring(true)), null);
+    assert.match(fires("H2", ring(false)) ?? "", /1001 waits for itself through its blockers/);
+    // The person's link came first, and closed no ring: the parent 1001 was given to 1003 after it, by Scope Soup.
+    const first = watch(poll, [seen("1001", notStarted), seen("1003", { kind: "blocker", on: [key("1001")] }, { blockedBy: [ref("1001")] })], ring(true).requests.length > 0 ? { requests: ring(true).requests } : {});
+    assert.match(fires("H2", first, ring(false)) ?? "", /1001 waits for itself through its blockers/, "Scope Soup closed it");
+    const mute = ring(true).items.map((i) => ({ ...i, card: cardOf(i.id, { lane: "blocked", reason: "Waits" }) }));
+    assert.match(fires("H2", { ...ring(true), items: mute }) ?? "", /1001 waits for itself through its blockers/, "no card gives it to a person");
+    // The person's link is removed on the board, or the ring is ended another way; later Scope Soup closes one again.
+    const without = watch(tick, [seen("1001", { kind: "blocker", on: [key("1003")] }, { openChildren: 1 }), seen("1003", notStarted, { parent: ref("1001") })]);
+    const unringed = watch(tick, [seen("1001", notStarted), seen("1003", { kind: "blocker", on: [key("1001")] }, { blockedBy: [ref("1001")] })]);
+    for (const between of [without, unringed]) assert.match(fires("H2", ring(true), between, ring(false)) ?? "", /1001 waits for itself through its blockers/, "a new ring");
+  });
+
+  test("M1: an answer is deleted only when a comment that is that answer is, or the question it names", () => {
+    const posted = (id: number, body: string, deleted?: number): GithubObs["posted"][number] => ({ issue: 1001, step: 1, comment: { id, body, user: { login: "scopesoup" } }, ...(deleted ? { deleted } : {}) }) as GithubObs["posted"][number];
+    const answer = (id: number, to: number, text: string, deleted?: number): GithubObs["posted"][number] => posted(id, `<!-- scopesoup:answer ${JSON.stringify({ v: 1, to, n: 1, answer: text, by: "Ada" })} -->`, deleted);
+    const asked = `Which? yes 20, no 20: leave it <!-- scopesoup:question ${JSON.stringify({ v: 1, n: 1, question: "Which?", options: ["yes 20", "no 20: leave it"] })} -->`;
+    const gone = (text: string, ...comments: GithubObs["posted"]): boolean => answerDeleted(comments, { item: key("1001"), text });
+    assert.equal(gone("no 20: leave it", answer(2, 1, "no 20: leave it", 5)), true);
+    assert.equal(gone("no 20: leave it", posted(1, asked, 5), answer(2, 1, "no 20: leave it")), true, "its question is deleted");
+    assert.equal(gone("no 20: leave it", posted(2, "no 20: leave it", 5)), true, "a reply on GitHub");
+    assert.equal(gone("no", answer(2, 1, "no 20: leave it", 5)), false, "another answer is deleted");
+    assert.equal(gone("no 20: leave it", posted(1, asked, 5)), false, "only the question that offers it, and it was never posted");
+  });
+
+  test("A4: a held implementor's wrap-up runs while its question waits to be posted, and no other implementor starts then", () => {
+    const start = (over: object): Observation => watch(tick, [seen("1004", { kind: "session", role: "implement" })], { started: [{ session: "s", item: key("1004"), role: "implement", limitAtStart: 2, request: { role: "implement", subject: ref("1004"), attempt: 1, workspace: "w", branch: "b", vars: {}, ...over } } as unknown as StartObs] });
+    const asks = (keeps: object): Observation => watch(poll, [seen("1004", { kind: "posting" }, {}, { job: jobAt("1004", { kind: "parked", step: "implement", parked: { as: "escalated", reason: "github could not be written", at: AT, retry: "post" }, ...keeps } as JobAt, { agentSession: "agent-1" }) })]);
+    const posting = asks({ keeps: { is: "holding", until: AT } });
+    assert.equal(fires("A4", posting, start({ resume: "agent-1", message: WRAP_UP })), null);
+    assert.match(fires("A4", posting, start({})) ?? "", /implement started on 1004 while W was posting/);
+    assert.match(fires("A4", posting, start({ resume: "agent-2", message: WRAP_UP })) ?? "", /implement started on 1004 while W was posting/, "another agent's session");
+    const once = start({ resume: "agent-1", message: WRAP_UP });
+    assert.match(fires("A4", posting, { ...once, started: [once.started[0]!, { ...once.started[0]!, session: "s3" }] }) ?? "", /implement started on 1004 while W was posting/, "twice");
+    assert.match(fires("A4", asks({}), start({ resume: "agent-1", message: WRAP_UP })) ?? "", /implement started on 1004 while W was posting/, "its implementor did not hold it");
+    assert.match(fires("A4", posting, start({ resume: "agent-1", message: "Answered: yes." })) ?? "", /implement started on 1004 while W was posting/);
+  });
+
+  test("H5: seed 61026, shrunk: a machine that restarted during a rate limit is told the time that is left, and starts once it is over", async () => {
+    const act = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
+    await holdsOnMachines("H5", 61026, { machines: 2, items: 3, level: 4, slots: 1, steps: 150, profile: "normal", on: "github" }, [
+      act(1, { kind: "network", how: "limit", after: 2 }), act(1, { kind: "tick" }), act(0, { kind: "on-github", item: "1001", act: "label", v: 674204 }), act(0, { kind: "on-github", item: "1001", act: "label", v: 820965 }),
+      act(1, { kind: "on-github", item: "1001", act: "close", v: 754984 }), act(0, { kind: "on-github", item: "1001", act: "describe", v: 699809 }), act(1, { kind: "restart" }), act(1, { kind: "tick" }),
+      act(1, { kind: "fair" }), act(1, { kind: "tick" }), act(1, { kind: "tick" }),
+    ]);
+    const slot = { kind: "start", role: "triage", cause: "slot" } as W;
+    const idle = { ...watch(tick, [seen("1001", slot)]), tick: { idle: "" } } as Observation;
+    assert.match(fires("H5", watch(poll, [seen("1001", slot)]), idle) ?? "", /1001 waited only for a slot, a slot was free, and the tick did not start it/, "no limit holds");
+  });
+
+  test("P1: GitHub's clock never runs back between two machines' writes, and a label a poll missed is still found", async () => {
+    // laptop-b's clock is behind laptop-a's by what laptop-a's own requests took.
+    const site = new GithubSite(1, Date.parse(AT));
+    const one = (machine: string, ms: number): SimGithub => new SimGithub({ ms: () => ms, skew: 0, pass: () => {}, step: () => 1, down: () => false, machine, count: () => {} }, site);
+    const id = [...site.fake.issues.keys()][0]!;
+    const written = async (by: SimGithub): Promise<string> => (await by.person("POST", `/${id}/labels`, { labels: ["bug"] }), site.fake.issues.get(id)!.updated_at);
+    assert.equal(await written(one("laptop-a", Date.parse(AT) + 9000)), "2026-11-18T10:00:09Z");
+    assert.equal(await written(one("laptop-b", Date.parse(AT) + 2000)), "2026-11-18T10:00:09Z");
+    assert.equal(await written(one("laptop-b", Date.parse(AT) + 12_000)), "2026-11-18T10:00:12Z");
+    const missed = watch(poll, [seen("1003", notStarted, {}, {}, { labels: ["priority:major"] })], {}, { polled: true });
+    assert.match(fires("P1", missed) ?? "", /1003's labels is nothing in the store after a poll that read everything, and priority:major on GitHub/);
   });
 });

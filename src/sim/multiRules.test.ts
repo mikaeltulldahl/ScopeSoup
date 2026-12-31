@@ -5,10 +5,12 @@ import { describe, it } from "node:test";
 import type { WorkItem } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
+import type { MultiAction } from "./multi.ts";
+import { playMulti } from "./multi.ts";
 import type { MachineObs, MultiObs } from "./multiRules.ts";
 import { MULTI_RULES } from "./multiRules.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
-import type { Ledger } from "./world.ts";
+import type { Action, Ledger } from "./world.ts";
 
 const T0 = Date.parse("2026-11-18T10:00:00.000Z");
 const iso = (minutes: number): string => new Date(T0 + minutes * 60_000).toISOString();
@@ -218,6 +220,13 @@ describe("M6: answers travel", () => {
     assert.match(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement()] })], []), {}) ?? "", /not told the answer "This one."/);
     assert.equal(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement({ resume: "agent-1", message: WRAP_UP })] })], []), {}), null);
   });
+
+  it("reads an answer with quotation marks in it as the session does", () => {
+    const quoted = ledger({ answers: [{ step: 2, item: KEY, text: 'Accept\n\n> It is related to A-2 "Item 2".' }] });
+    const told = (history: string): string | null => rule.check(obs([machine("laptop-a", { ledger: quoted }), machine("laptop-b", { started: [implement({ vars: { history } })] })], []), {});
+    assert.equal(told('A person answered: Accept > It is related to A-2 "Item 2".'), null);
+    assert.match(told('A person answered: Accept > It is related to A-2 "Item 3".') ?? "", /not told the answer/);
+  });
 });
 
 describe("M12: a move goes to the machine that holds the Item (#281)", () => {
@@ -350,4 +359,109 @@ describe("M16: what a person answered is over on every machine (#437)", () => {
     assert.equal(set("Ada set it. It stays held for a split: the remote did not answer.", [split, size("small")]), null);
     assert.equal(set("Ada set it.", [split, size("small"), person(2, "answer", { answer: "Size set to small.", toSet: "1@x" })]), null);
   });
+});
+
+describe("on GitHub, the rules across machines read what a person did there, and what still waits for the records (#543)", () => {
+  const issue = { ...item, ref: { host: "github", kind: "work", id: "A-1" } as const };
+  const GH = "github:work:A-1";
+  const gh = (over: Partial<MachineObs> & { name: string }): MachineObs => machine(over.name, { items: [issue], ...over });
+  const on = (machines: MachineObs[], log: string[], step = 1, over: Partial<MultiObs> = {}): MultiObs => ({ ...obs(machines, log, step), host: "github", ...over });
+  const triage = (step: number) => ({ step, request: { ...started(step).request, subject: issue.ref } });
+  const asking: Job = { ...parked, item: issue.ref };
+
+  it("M9: a size a person set on the other board is theirs, though the line names Scope Soup as its writer", () => {
+    const a = gh({ name: "laptop-a", jobs: { [GH]: { ...asking, at: atStep("triage") } }, started: [triage(2)] });
+    const b = gh({ name: "laptop-b" });
+    const went = on([{ ...a, started: [triage(2)] }, b], [claimed(0, "laptop-a")], 2);
+    const then = (...lines: string[]): string | null => fires(went, on([a, b], [claimed(0, "laptop-a"), ...lines], 3));
+    assert.equal(then(line(1, "laptop-b", "scope", { size: "small", paths: [], person: "Ada" })), null);
+    assert.match(then(line(1, "laptop-b", "scope", { size: "small", paths: [] })) ?? "", /laptop-a went on after the last person's input on it \(step 0\), and laptop-b wrote a scope line on it too/, "a triage's size");
+    assert.match(then(line(1, "laptop-b", "scope", { size: "small", paths: [], person: "Ada" }), line(1, "laptop-b", "revision", { sha: "b1" })) ?? "", /laptop-b wrote a revision line on it too/, "and it went on itself");
+  });
+
+  it("M9: a claim let go while the records' remote was down stands there until this machine's next sync, and no longer", () => {
+    const held = [claimed(0, "laptop-b")];
+    const b = (ticks: number, over: Partial<MachineObs> = {}) => gh({ name: "laptop-b", jobs: { [GH]: asking }, onlineTicks: ticks, ...over });
+    const kept = /A-1 only waits for a person's answers on laptop-b/;
+    assert.equal(fires(on([b(3, { releasing: [GH] })], held), on([b(4, { releasing: [GH] })], held), on([b(9, { releasing: [GH] })], held)), null);
+    assert.match(fires(on([b(3)], held), on([b(4)], held)) ?? "", kept, "no release written");
+    assert.match(fires(on([b(3, { releasing: [GH] })], held), on([b(4)], held), on([b(5)], held)) ?? "", kept, "it synced, and the release did not go out");
+    assert.match(fires(on([b(3, { releasing: ["github:work:A-2"] })], held), on([b(4, { releasing: ["github:work:A-2"] })], held)) ?? "", kept, "another Item's release");
+  });
+
+  it("M9: a person's deletion of a rewrite that waits is their input, and one machine goes on after it", () => {
+    const deleted = (body: object) => ledger({ requests: [{ step: 3, path: "/api/item/delete-comment", item: "A-1", body: { comment: 50000, asked: false, ...body }, status: 200, response: {}, onGithub: true }] });
+    const a = (over: Partial<MachineObs> = {}) => gh({ name: "laptop-a", jobs: { [GH]: asking }, ...over });
+    const b = (over: Partial<MachineObs> = {}) => gh({ name: "laptop-b", ...over });
+    const log = [claimed(0, "laptop-a"), line(1, "laptop-a", "released"), claimed(2, "laptop-b")];
+    const first = on([a({ started: [triage(2)] }), b()], log.slice(0, 2), 2);
+    const after = (body: object, more: Partial<MachineObs> = {}) => on([a({ started: [triage(2)], ledger: deleted(body), ...more }), b({ started: [triage(4)] })], log, 4);
+    assert.equal(fires(first, after({ rewrite: true })), null);
+    assert.match(fires(first, after({ rewrite: false })) ?? "", /laptop-a went on after the last person's input on it \(step 0\), and laptop-b started a triage session on it too, at step 4/, "another comment");
+    const both = on([a({ started: [triage(2), triage(5)], ledger: deleted({ rewrite: true }) }), b({ jobs: { [GH]: asking }, started: [triage(4)] })], log, 5);
+    assert.match(fires(first, after({ rewrite: true }, { jobs: {} }), both) ?? "", /laptop-b went on after the last person's input on it \(step 3\), and laptop-a started a triage session on it too, at step 5/);
+  });
+
+  it("M9: a deleted comment counts as that decision only when its rewrite still waits", async () => {
+    // Two rounds of a triage: the first rewrite (50000) was answered, and the second (50003) waits.
+    const act = (a: Action): MultiAction => ({ m: 0, kind: "act", a });
+    const deletes = async (v: number): Promise<unknown> => {
+      let body: unknown;
+      await playMulti(1, { machines: 2, items: 1, level: 4, slots: 1, steps: 80, profile: "calm", on: "github", inspect: (world) => { body = world.machines[0]!.world.ledger.requests.find((r) => r.path === "/api/item/delete-comment")?.body; } }, undefined, [
+        act({ kind: "tick" }), act({ kind: "end", item: "1001", v: 2 }), act({ kind: "tick" }), act({ kind: "answer", item: "1001", v: 5 }), act({ kind: "tick" }), act({ kind: "tick" }),
+        act({ kind: "end", item: "1001", v: 0 }), act({ kind: "tick" }), act({ kind: "on-github", item: "1001", act: "delete-comment", v }),
+      ], "M9");
+      return body;
+    };
+    assert.deepEqual(await deletes(7), { ref: GH.replace("A-1", "1001"), comment: 50000, asked: false, rewrite: false });
+    assert.deepEqual(await deletes(4), { ref: GH.replace("A-1", "1001"), comment: 50003, asked: false, rewrite: true });
+  });
+
+  it("M1: only one machine still has an answer whose comment a person deleted from a closed issue", () => {
+    const has = (state: "done" | "todo", answers: string[]) => (name: string) => gh({ name, items: [{ ...issue, state }], answers: answers.map((answer) => ({ subject: issue.ref, answer })) as unknown as MachineObs["answers"] });
+    const end = (state: "done" | "todo", stands: boolean, deleted = !stands): string | null => firesOf("M1", on([has(state, ["yes 0"])("laptop-a"), has(state, [])("laptop-b")], [], 9, { final: true, answerStands: () => stands, answerDeleted: () => deleted }));
+    assert.equal(end("done", false), null);
+    assert.match(end("done", true) ?? "", /act on different answers on A-1: only laptop-a has \["yes 0"\], only laptop-b \[\]/, "its comment stands: laptop-b missed it");
+    assert.match(end("done", false, false) ?? "", /act on different answers on A-1/, "it was never posted");
+    assert.match(end("todo", false) ?? "", /act on different answers on A-1/, "an open issue is read again");
+  });
+});
+
+const on = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
+
+it("G1: seed 930003, shrunk: another machine took an Item whose claim here had run out, asked a person and let go, before this one restarted (#543)", async () => {
+  const result = await playMulti(930003, { machines: 3, items: 4, level: 3, slots: 2, steps: 150, profile: "normal" }, undefined, [
+    on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 10_800_000 }),
+    on(2, { kind: "tick" }), on(2, { kind: "end", item: "A-1", v: 837869 }), on(2, { kind: "tick" }),
+    on(0, { kind: "restart" }), on(0, { kind: "tick" }),
+  ], "G1");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "G1").map((f) => f.message), []);
+});
+
+it("E4: seed 7010 at level 4, shrunk: the other machine's implementor merged untold, and this machine had run a session on the Item (#543)", async () => {
+  const result = await playMulti(7010, { machines: 2, items: 4, level: 4, slots: 2, steps: 150, profile: "calm", long: false, personReviews: true, reviewers: "parallel" }, undefined, [
+    on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-1", v: 981999 }), on(1, { kind: "tick" }), on(1, { kind: "end", item: "A-4", v: 192707 }),
+    on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 1860000 }), on(0, { kind: "tick" }), on(1, { kind: "sync" }),
+    on(0, { kind: "clock", ms: 10800000 }), on(1, { kind: "tick" }), on(1, { kind: "end", item: "A-1", v: 407599 }), on(0, { kind: "sync" }),
+    on(0, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "tick" }),
+    // The machine that merged says so.
+    on(1, { kind: "tick" }), on(1, { kind: "tick" }), on(1, { kind: "tick" }),
+  ], "E4");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "E4").map((f) => f.message), []);
+});
+
+it("A3: seed 7012 at level 4, shrunk: another machine holds the Item, so the job parked on a question here goes until the Item is free (#543)", async () => {
+  const result = await playMulti(7012, { machines: 3, items: 4, level: 4, slots: 1, steps: 150, profile: "calm", long: false, personReviews: true }, undefined, [
+    on(1, { kind: "tick" }), on(2, { kind: "tick" }), on(2, { kind: "end", item: "A-2", v: 345950 }), on(2, { kind: "tick" }), { m: 1, kind: "fetch" },
+    on(1, { kind: "end", item: "A-1", v: 982988 }), on(1, { kind: "answer", item: "A-2", v: 601586 }), on(0, { kind: "sync" }),
+    { m: 0, kind: "offline", steps: 12 }, on(1, { kind: "tick" }), on(2, { kind: "tick" }), on(1, { kind: "sync" }), on(1, { kind: "tick" }),
+    on(1, { kind: "tick" }), on(1, { kind: "sync" }), on(2, { kind: "answer", item: "A-1", v: 430711 }), on(2, { kind: "tick" }),
+    { m: 1, kind: "fetch" }, on(1, { kind: "sync" }), on(0, { kind: "tick" }), on(1, { kind: "tick" }), on(0, { kind: "tick" }),
+    on(0, { kind: "end", item: "A-2", v: 18227 }), on(0, { kind: "tick" }), { m: 1, kind: "fetch" }, on(0, { kind: "clock", ms: 60000 }),
+    on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-2", v: 235607 }), on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 10800000 }),
+    on(1, { kind: "tick" }), on(0, { kind: "tick" }),
+    // The Item is free again, and the job is rebuilt from its log.
+    on(1, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "tick" }),
+  ], "A3");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "A3").map((f) => f.message), []);
 });

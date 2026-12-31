@@ -1144,8 +1144,10 @@ export class SimWorld {
         const comment = open.length > 0 && r.chance(0.6) ? r.pick(open) : r.pick(github.comments(id))?.id;
         if (comment === undefined) return this.skip();
         const asked = open.includes(comment);
+        // The triage's rewrite that waits for a decision, not an older one.
+        const rewrite = (await github.read()).get(this.key(id))?.hostRecord?.rewrite?.id === String(comment);
         github.deleteComment(comment);
-        this.did(id, "/api/item/delete-comment", { comment, asked });
+        this.did(id, "/api/item/delete-comment", { comment, asked, rewrite });
         return done(asked ? "delete-question" : "delete-comment");
       }
       case "edit-comment": {
