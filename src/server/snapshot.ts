@@ -55,6 +55,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(paced ? { paced } : {}),
+    ...(pacing?.budgetHeld ? { budgetHeld: pacing.budgetHeld } : {}),
     // Counted as the tick counts it before a new start, from the store as it is now.
     ...(pacing?.caps ? { waiting: { count: waitingForPerson(store.list<WorkItem>("work"), loadJobs(store)), caps: pacing.caps } } : {}),
     ...(() => {
@@ -203,5 +204,5 @@ export function jobStage(job: Job, now: string): JobStage {
   const phase = phaseOf(job);
   const stage: JobStage["stage"] = phase.at === "queued" ? "queue" : stepAt(job) === "review" || job.reviewedHead ? "review" : job.head || (stepAt(job) === "implement" && job.implement) ? "implement" : "start";
   const push = pushNotice(job, now);
-  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}), ...(phase.at === "hand-over" && job.handOverWaits ? { handOverWaits: job.handOverWaits } : {}) };
+  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}), ...(job.remoteUnread ? { remoteUnread: job.remoteUnread } : {}), ...(job.nothingLeft?.waits ? { closeWaits: job.nothingLeft.waits } : {}) };
 }

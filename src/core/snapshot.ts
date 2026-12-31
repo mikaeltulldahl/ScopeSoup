@@ -67,6 +67,8 @@ export interface Snapshot {
   usageHistory?: UsageSample[];
   /** Usage pacing holds the next session back (the orchestrator's last tick, #223). */
   paced?: PaceHold;
+  /** The roles whose start a usage budget holds back (the orchestrator's last tick), each with when it goes on, when that is known (#542). */
+  budgetHeld?: Partial<Record<Step, { resumeAt?: string }>>;
   /**
    * How many things wait for a person now, and the caps on new triage and new work as the orchestrator's last tick had them (#223): a
    * card whose step they hold back says so. Absent before the first tick.
@@ -128,10 +130,10 @@ export interface JobStage {
   push?: { since: string; error: string };
   /** Its work is on another machine and not pushed yet, as the tick last looked (#344): the revision, and since when. */
   elsewhere?: { head: string; since: string };
+  /** The remote could not be read when the tick last looked for its work: since when, and why. */
+  remoteUnread?: { since: string; why: string };
   /** The review found nothing left, and the Item is not closed yet because the remote cannot be read (#424): why. It is tried again every tick. */
   closeWaits?: string;
-  /** The approved change is not handed over yet, as the remote cannot be read (#619): why. Tried again by itself. */
-  handOverWaits?: string;
   /** How many times the job parked: a question line of a lower park number is one it settled already (`earlierPark`). */
   parks?: number;
 }

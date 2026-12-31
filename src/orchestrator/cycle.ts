@@ -28,7 +28,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { keepsOf, leaveOut, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { keepsOf, leaveOut, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, owesHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -1169,7 +1169,6 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   handOverTaken(job);
   if (pickedFor(job, "merge-queue") !== undefined) leaveOut(job);
   delete job.apartAsked;
-  delete job.handOverWaits;
   if (ctx.config.level < 4) return sessionMerged(ctx, job, item, askedBy);
   if (await reviewedOnMain(ctx, job)) return;
   // A person's Merge queue pick was checked against the job as it was then: only the revision the reviewer approved goes to the
@@ -2858,9 +2857,14 @@ export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<
   try {
     found = await runner.fetchWork(job.branch, head, bring);
   } catch (error) {
-    ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
+    if (job.remoteUnread?.why !== errorText(error)) {
+      job.remoteUnread = { since: job.remoteUnread?.since ?? ctx.at, why: errorText(error) };
+      ctx.commit("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
+    }
     return errorText(error);
   }
+  // Here already, the remote was not read: a hand-over that reads it for itself says when it can be.
+  if (found !== "here" || !readsBeforeQueue(ctx, job)) remoteRead(ctx, job);
   const what = `its work (revision ${head.slice(0, 7)} on ${job.branch})`;
   // `remote` for a hand-over: the branch here could not be moved up (it is checked out, or has other commits); the hand-over reads it as
   // it is, and its catch-up merges the remote's in, as before.
@@ -2916,11 +2920,21 @@ export function parkClones(ctx: Context, job: Job, refused: ClonesRefused): Prom
   return park(ctx, job, { as: "escalated", retry: "hand-over" }, reason);
 }
 
+/** The owed hand-over of an approved change to the merge queue reads the remote first, where work is shared: commits may have been pushed to its branch (#619). */
+export const readsBeforeQueue = (ctx: Context, job: Job): boolean => ctx.config.level >= 4 && !!ctx.deps.actions.claims && owesHandOver(job) && !!job.review && passes(job.review);
+
 /** The owed hand-over waits until the remote can be read, with the reason on the card; said once. */
 export function waitForRemote(ctx: Context, job: Job, why: string): void {
-  if (job.handOverWaits === why) return;
-  job.handOverWaits = why;
+  if (job.remoteUnread?.why === why) return;
+  job.remoteUnread = { since: job.remoteUnread?.since ?? ctx.at, why };
   ctx.commit("orchestrator.remote_wait", `The hand-over of ${job.item.id} waits: ${why}. It is tried again when ${ctx.config.remote} answers.`, refKey(job.item));
+}
+
+/** The remote was read: the job no longer waits for that. */
+export function remoteRead(ctx: Context, job: Job): void {
+  if (!job.remoteUnread) return;
+  delete job.remoteUnread;
+  ctx.commit("orchestrator.remote_read", `${ctx.config.remote} can be read again: ${job.item.id} no longer waits for that.`, refKey(job.item));
 }
 
 /** A person said "try again" after a failed hand-over: repeat it without a session, if the branch is still there. */
