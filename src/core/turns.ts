@@ -610,8 +610,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     const also = open ? ` It also waits for ${open}.` : "";
     return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}, and goes on once it is through.${also}` };
   }
-  // Answered on another machine's board, it asks nothing more, unless the Item has another question open.
-  if (parked && parked.as !== "queued" && !(parked.ask?.is === "answered-elsewhere" && item.needsDecision)) return parkedTurn(parked, situation, ctx.now);
+  // Answered on another machine's board, it asks nothing more, unless the Item has another question open. With one of its questions deleted
+  // it starts again, and the others go too (#634).
+  if (parked && parked.as !== "queued" && !(parked.ask?.is === "answered-elsewhere" && !parked.ask.deleted && item.needsDecision)) return parkedTurn(parked, situation, ctx.now);
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
   if (item.needsDecision && !(situation.session && isLive(situation.session)) && !textWaitTurn(situation, ctx) && !settledAsks(situation, ctx)) return { actor: "anyone", tone: "yours", waits: "1 question", reason: "Answer the question: the item needs a decision" };

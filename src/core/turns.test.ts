@@ -600,6 +600,16 @@ test("with a job, the lane and the reason follow what the Item waits for (#211, 
   assert.match(backlogTriage, /read back from demo/);
 });
 
+test("a park with one of its questions deleted asks nobody for the others: its page takes no answer, and the Item starts again (#634)", () => {
+  const subject = ref("work", 1);
+  const card = (deleted: boolean) => turnOf(snapshot({
+    works: [work(1, { needsDecision: true })],
+    parked: [{ subject, as: "needs-decision", reason: "Its question was deleted on github", at: at(-5), ask: { is: "answered-elsewhere", ...(deleted ? { deleted } : {}) } }],
+  }), 1);
+  assert.deepEqual([card(true).actor, card(true).reason], ["nobody", "Its question was deleted on github"]);
+  assert.equal(card(false).reason, "Answer the question: the item needs a decision", "answered, with another question open");
+});
+
 // A person's Triage pick runs on a blocked Item (#156), also while it waits for its retry after a session that hit a limit: the
 // card is in To do with the retry's words, not in Blocked (the long simulator's seed 2, A1).
 test("a picked triage that waits for its retry is not held in Blocked by the Item's blockers", () => {
