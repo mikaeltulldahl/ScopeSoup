@@ -9,6 +9,7 @@ import { askOfParked, at, change, ref, session, T0, verdict, work } from "../cor
 import type { BoardView, ItemPage, StatusView, UsageView } from "../core/views.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
+import { arrives, signal } from "../testing/arrives.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { isLoopback } from "./local.ts";
 import { createServer } from "./server.ts";
@@ -51,8 +52,8 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 });
 
-/** Opens the event stream and collects text until `until` matches or the time runs out. */
-function stream(path: string, headers: Record<string, string>, until: RegExp): Promise<{ text: string; response: IncomingMessage }> {
+/** Opens the event stream and collects text until `until` matches or the time runs out. `onOpen` is called once live events reach it. */
+function stream(path: string, headers: Record<string, string>, until: RegExp, onOpen?: () => void): Promise<{ text: string; response: IncomingMessage }> {
   return new Promise((resolve, reject) => {
     const request = get(base + path, { headers }, (response) => {
       let text = "";
@@ -65,6 +66,7 @@ function stream(path: string, headers: Record<string, string>, until: RegExp): P
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => {
         text += chunk;
+        if (text.includes(": connected")) onOpen?.();
         if (until.test(text)) finish();
       });
     });
@@ -313,8 +315,9 @@ test("POST /api/refresh answers 202 and calls the callback; other origins and me
 });
 
 test("the event stream sends live events with the store's seq as id, and heartbeats", async () => {
-  const waiting = stream("/api/events", {}, /control\.paused[\s\S]*: ping/);
-  await new Promise((done) => setTimeout(done, 50));
+  const open = signal();
+  const waiting = stream("/api/events", {}, /control\.paused[\s\S]*: ping/, open.come);
+  await arrives("the stream", open.came);
   const seq = store.appendEvent({ kind: "control.paused", actor: "board" }, T0);
   const { text, response } = await waiting;
   assert.match(response.headers["content-type"] ?? "", /text\/event-stream/);
@@ -327,8 +330,9 @@ test("the event stream sends live events with the store's seq as id, and heartbe
 test("the event stream replays from Last-Event-ID, then goes live, without repeats", async () => {
   const first = store.appendEvent({ kind: "test.one", actor: "sync" }, T0);
   const second = store.appendEvent({ kind: "test.two", actor: "sync" }, T0);
-  const waiting = stream("/api/events", { "Last-Event-ID": String(first - 1) }, /test\.three/);
-  await new Promise((done) => setTimeout(done, 50));
+  const open = signal();
+  const waiting = stream("/api/events", { "Last-Event-ID": String(first - 1) }, /test\.three/, open.come);
+  await arrives("the stream", open.came);
   const third = store.appendEvent({ kind: "test.three", actor: "sync" }, T0);
   const { text } = await waiting;
   const ids = [...text.matchAll(/^id: (\d+)$/gm)].map((match) => Number(match[1]));
@@ -346,9 +350,10 @@ test("a closed event stream is cleaned up", async () => {
   // No stream is left open: stopping a second server instance ends at once.
   const other = createServer({ store, port: 0, heartbeatMs: 10 });
   const { url } = await other.start();
-  const open = get(`${url}/api/events`);
+  const opened = signal();
+  const open = get(`${url}/api/events`, opened.come);
   open.on("error", () => {});
-  await new Promise((done) => setTimeout(done, 50));
+  await arrives("the stream", opened.came);
   await other.stop();
 });
 

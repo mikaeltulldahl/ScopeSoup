@@ -3,6 +3,7 @@
 // are read into each item. Jira has no pull requests: a Jira project's changes stay on its git remote.
 
 import type { Actor, Priority, Ref, WorkItem } from "../../model/types.ts";
+import { refKey } from "../../model/types.ts";
 import type { Capability, Cursor, Host, HostInfo, Page, WorkPort, WritePort } from "../../ports/host.ts";
 import { WorkGone } from "../../ports/host.ts";
 import type { Deployment, FetchLike, JiraClient } from "./client.ts";
@@ -345,11 +346,17 @@ export function createJiraHost(config: JiraConfig): JiraHost {
 
   /** Issues with an open question: read again each listing, so a deleted question comment is seen. */
   const parked = new Set<string>();
+  /**
+   * The parked issues a listing found gone, with where each was moved to. Every listing names them, until the issue is read again: the poll
+   * that saw it gone can still fail, and then its page is lost. Removing what is removed already does nothing.
+   */
+  const gone = new Map<string, string | undefined>();
   const recordsHere = async (): Promise<RecordsView | null> => (await records?.read("none")) ?? null;
   const fill = (item: WorkItem, read: JiraRead, view: RecordsView | null): WorkItem => {
     const filled = applyJiraThread(item, read, recordIn(view, item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
     if ((filled.openQuestions?.length ?? 0) > 0) parked.add(item.ref.id);
     else parked.delete(item.ref.id);
+    gone.delete(item.ref.id);
     return filled;
   };
 
@@ -361,8 +368,6 @@ export function createJiraHost(config: JiraConfig): JiraHost {
         const page = await plainWork.listWork(since);
         const listed = new Set(page.items.map((item) => item.ref.id));
         const items = [...page.items];
-        const removed: Ref[] = [];
-        const movedTo: Record<string, string> = {};
         for (const id of [...parked]) {
           if (listed.has(id)) continue;
           const ref = workRef(scope, id);
@@ -371,20 +376,22 @@ export function createJiraHost(config: JiraConfig): JiraHost {
             if (item) items.push(item);
             else {
               parked.delete(id);
-              removed.push(ref);
+              gone.set(id, undefined);
             }
           } catch (error) {
             if (!(error instanceof WorkGone)) throw error;
             parked.delete(id);
-            removed.push(ref);
-            if (error.movedTo) movedTo[`${ref.host}:${ref.kind}:${ref.id}`] = error.movedTo;
+            gone.set(id, error.movedTo);
           }
         }
         const threads: JiraRead[] = [];
         for (const item of items) threads.push(await read(item.ref));
         const view = await recordsHere();
         for (const [index, item] of items.entries()) fill(item, threads[index]!, view);
-        return { ...page, items, ...(removed.length > 0 ? { removed: [...(page.removed ?? []), ...removed], movedTo: { ...page.movedTo, ...movedTo } } : {}) };
+        if (gone.size === 0) return { ...page, items };
+        const removed = [...(page.removed ?? []), ...[...gone.keys()].map((id) => workRef(scope, id))];
+        const movedTo = Object.fromEntries([...gone].flatMap(([id, to]) => (to ? [[refKey(workRef(scope, id)), to]] : [])));
+        return { ...page, items, removed, movedTo: { ...page.movedTo, ...movedTo } };
       },
       async getWork(ref) {
         const item = await plainWork.getWork(ref);

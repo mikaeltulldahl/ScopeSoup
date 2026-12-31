@@ -167,6 +167,8 @@ export interface QuestionLine {
   set?: string;
   /** The Item branch a closed Item's question asks about (#342): it is asked while the Item is closed, and stays open until answered or reopened. */
   branch?: string;
+  /** Another machine's agent holds the Item, and its claim was in the file before this question: its asker had lost the Item. */
+  late?: true;
 }
 
 /** An item's current picture, as far as its log tells it. */
@@ -254,6 +256,10 @@ export function foldLog(log: ParsedLog): LogPicture {
   const ordered = [...log.entries].sort(foldOrder).filter((entry) => !seen.has(entry.key) && !!seen.add(entry.key));
   picture.lines = ordered;
   const merges: MergedLine[] = [];
+  // The place in the file of the claim that took the Item for its holder (not of a renewal), and of each open question. The file has the
+  // lines in the order they reached the remote, whatever the clocks say.
+  let heldFrom = -1;
+  const lineOf = new Map<QuestionLine, number>();
   // The greatest `after` of a blocked line so far.
   let blockedAfter = -1;
   // Answers that named a question not folded yet.
@@ -329,7 +335,10 @@ export function foldLog(log: ParsedLog): LogPicture {
         const assignee = by.agent !== true ? text(data.for)?.trim() : undefined;
         const holds: LogActor = assignee ? { who: assignee, agent: false } : by;
         // A person's hold has no stall timer: its `until` never frees it; only the person's `released` line does.
-        const free = !held || holderOwn(held.by, holds) || (held.by.agent === true && held.until !== undefined && Date.parse(held.until) <= Date.parse(at));
+        const ranOut = held?.by.agent === true && held.until !== undefined && Date.parse(held.until) <= Date.parse(at);
+        const free = !held || holderOwn(held.by, holds) || ranOut;
+        // Not at a renewal.
+        if (free && (!held || !holderOwn(held.by, holds) || ranOut)) heldFrom = entry.line;
         if (free) picture.holder = { by: holds, at, until };
         break;
       }
@@ -437,6 +446,7 @@ export function foldLog(log: ParsedLog): LogPicture {
         // A question about a closed Item's branch (#342) is asked because it is closed: it stays open.
         if (!line.branch && closedBy && (sameWriter(by, closedBy.by) || entry.line > closedBy.entry.line) && askedWhileClosed(entry.line)) whileClosed.push({ question: line, line: entry.line });
         picture.openQuestions.push(line);
+        lineOf.set(line, entry.line);
         break;
       }
       case "answer": {
@@ -549,6 +559,14 @@ export function foldLog(log: ParsedLog): LogPicture {
     if (openBefore) for (const question of openBefore) if (!picture.openQuestions.includes(question)) markAnswered(question);
   }
   answerNewest(Infinity);
+  const holder = picture.holder?.by;
+  if (holder?.agent === true) {
+    // A restructuring that a person has begun to carry out is theirs to finish.
+    const begun = (open: QuestionLine): boolean => picture.restructurings.some((each) => each.id === open.proposal?.id);
+    for (const open of picture.openQuestions) {
+      if (open.by.agent === true && !sameActor(open.by, holder) && !open.branch && !begun(open) && lineOf.get(open)! > heldFrom) open.late = true;
+    }
+  }
   // The change has merged when the newest revision has: an older revision's `merged` says nothing.
   const newest = picture.revisions[picture.revisions.length - 1];
   const merged = newest ? merges.filter((line) => line.sha === newest.sha).pop() : undefined;
