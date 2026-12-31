@@ -432,6 +432,8 @@ export const MULTI_RULES: MultiRule[] = [
           // GitHub's records name Scope Soup as the writer of what a person did on a board: an edit (all but the blockers a triage found),
           // the links they set or accepted, and their answer, which on the meta branch are the person's lines.
           if (o.host === "github" && (entry.kind === "answered" || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
+          // Nor one that asks whether to delete a closed Item's branch or keep it (#342): it is asked because the work ended.
+          if (entry.kind === "question" && entry.data.branch !== undefined) continue;
           // Nor does a machine go on that ends its own question (a size set smaller, #369): whoever wins the claim then does.
           if (entry.kind === "answer" && entries.some((each) => each.kind === "question" && each.by.machine === entry.by.machine && Date.parse(each.at) === Date.parse(String(entry.data.to)))) continue;
           // A session's end line is the write-up of the session it ends: the step that session started at.

@@ -97,6 +97,14 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.match(run([asked, answer, next]) ?? "", /A-1: laptop-b went on after the last person's input on it \(step 2\), and laptop-c started a triage session on it too, at step 3/);
   });
 
+  it("counts no question about a closed Item's branch as going on, and any other question it does (#589)", () => {
+    const both = [machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b")];
+    const first = [claimed(0, "laptop-a"), line(1, "laptop-a", "session", { role: "triage", outcome: "succeeded" })];
+    const asks = (fields: Record<string, unknown>) => fires(obs(both, first, 1), obs(both, [...first, line(2, "laptop-b", "question", { question: "Delete the work, or keep it?", ...fields })], 2));
+    assert.equal(asks({ branch: "scopesoup/A-1", commits: 1 }), null);
+    assert.match(asks({ set: "1" }) ?? "", /A-1: laptop-a went on .* laptop-b wrote a question line/);
+  });
+
   it("on GitHub reads the claim from the record, and a person's edit or answer there, whose line names Scope Soup, is no machine going on (#543)", () => {
     const here = { ...ref, host: "github", id: "7" };
     const key = "github:work:7";
