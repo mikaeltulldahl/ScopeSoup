@@ -1,6 +1,7 @@
 // The runner against a fake `claude` (providers/claude/fake-claude.ts) and a real, throwaway git repository.
 // The Windows tree kill (src/hosts/processTree.ts) is covered here too, and in process.test.ts.
 
+import { ClonesRefused } from "./workspaces.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -54,7 +55,7 @@ interface World {
   resources?: Resources;
 }
 
-function world(mode: string, options: { raw?: Record<string, unknown>; env?: NodeJS.ProcessEnv; processes?: Partial<ProcessControl>; runSetup?: RunCheck; provider?: AgentProvider; resources?: true; media?: RunnerDeps["media"] } = {}): World {
+function world(mode: string, options: { raw?: Record<string, unknown>; env?: NodeJS.ProcessEnv; processes?: Partial<ProcessControl>; runSetup?: RunCheck; sharedWork?: true; provider?: AgentProvider; resources?: true; media?: RunnerDeps["media"] } = {}): World {
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-runner-"));
   dirs.push(dir);
   const repo = join(dir, "repo");
@@ -91,7 +92,7 @@ function world(mode: string, options: { raw?: Record<string, unknown>; env?: Nod
   // The limited resources the configuration declares, when the test asks for them.
   const resources = options.resources ? createResources({ store, config: () => config, now: () => new Date(clock.ms).toISOString() }) : undefined;
   const runner = createRunner({
-    store, config: () => config, now: () => clock.ms, processes, ...(options.runSetup ? { runSetup: options.runSetup } : {}),
+    store, config: () => config, now: () => clock.ms, processes, ...(options.runSetup ? { runSetup: options.runSetup } : {}), ...(options.sharedWork ? { sharedWork: () => true } : {}),
     ...(options.provider ? { provider: () => options.provider! } : {}),
     ...(resources ? { resources } : {}),
     ...(options.media ? { media: options.media } : {}),
@@ -1048,42 +1049,69 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   // Read strictly also where work is not shared: a remote that does not answer is not one without the branch (#598).
   g(two, "remote", "set-url", "origin", join(dir, "gone.git"));
   await assert.rejects(w.runner.pushedHead!(branch), /could not be read/);
+  // A clone that cannot be read counts as having work, so nothing is dropped. A claim with no job behind it asks for what is known (#657).
+  g(two, "remote", "set-url", "origin", remote);
+  rmSync(join(one, ".git"), { recursive: true, force: true });
+  assert.equal(await w.runner.unpushed!(branch), true);
+  await assert.rejects(w.runner.unpushed!(branch, undefined, true));
+  g(two, "commit", "-q", "--allow-empty", "-m", "more");
+  assert.equal(await w.runner.unpushed!(branch, undefined, true), true, "found in the clone that can be read");
 });
 
-test("in a pool where no clone has the branch, a step reads the remote and makes no branch in any clone; a hand-over makes it at the revision (#344)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "scopesoup-pool-"));
-  dirs.push(dir);
-  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
-  const seed = join(dir, "seed");
-  mkdirSync(seed);
-  g(seed, "init", "-q", "-b", "main");
-  writeFileSync(join(seed, "README.md"), "synthetic\n");
-  g(seed, "add", ".");
-  g(seed, "commit", "-q", "-m", "first");
-  const remote = join(dir, "remote.git");
-  g(dir, "clone", "-q", "--bare", seed, remote);
-  const branch = workBranch(ITEM);
-  // Another machine pushed the Item's work.
-  const other = join(dir, "other");
-  g(dir, "clone", "-q", remote, other);
-  g(other, "checkout", "-q", "-b", branch);
-  writeFileSync(join(other, "work.txt"), "work\n");
-  g(other, "add", ".");
-  g(other, "commit", "-q", "-m", "work");
-  g(other, "push", "-q", "origin", branch);
-  const head = g(other, "rev-parse", "HEAD");
-  const one = join(dir, "pool", "one");
-  const two = join(dir, "pool", "two");
-  mkdirSync(join(dir, "pool"));
-  g(dir, "clone", "-q", remote, one);
-  g(dir, "clone", "-q", remote, two);
-  const w = world("success", { raw: { workspaces: { kind: "pool", paths: [one, two] } } });
-  const has = (clone: string): boolean => g(clone, "branch", "--list", branch) !== "";
-  assert.equal(await w.runner.fetchWork!(branch, head, false), "remote");
-  assert.deepEqual([has(one), has(two)], [false, false], "a step makes no branch, so takeClone refuses no clone for it");
-  assert.equal(await w.runner.fetchWork!(branch, head, true), "here");
-  assert.equal(g(one, "rev-parse", branch), head, "a hand-over's branch, at the revision");
-});
+for (const first of ["dirty", "held"] as const) {
+  test(`in a pool where no clone has the branch, a step reads the remote and makes no branch in any clone; a review or a hand-over makes it at the revision in the first clone that can be taken (#344, #618): the first is ${first}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scopesoup-pool-"));
+    dirs.push(dir);
+    const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+    const seed = join(dir, "seed");
+    mkdirSync(seed);
+    g(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "README.md"), "synthetic\n");
+    g(seed, "add", ".");
+    g(seed, "commit", "-q", "-m", "first");
+    const remote = join(dir, "remote.git");
+    g(dir, "clone", "-q", "--bare", seed, remote);
+    const branch = workBranch(ITEM);
+    // Another machine pushed the Item's work.
+    const other = join(dir, "other");
+    g(dir, "clone", "-q", remote, other);
+    g(other, "checkout", "-q", "-b", branch);
+    writeFileSync(join(other, "work.txt"), "work\n");
+    g(other, "add", ".");
+    g(other, "commit", "-q", "-m", "work");
+    g(other, "push", "-q", "origin", branch);
+    const head = g(other, "rev-parse", "HEAD");
+    const one = join(dir, "pool", "one");
+    const two = join(dir, "pool", "two");
+    mkdirSync(join(dir, "pool"));
+    g(dir, "clone", "-q", remote, one);
+    g(dir, "clone", "-q", remote, two);
+    const w = world("success", { sharedWork: true, raw: { workspaces: { kind: "pool", paths: [one, two] } } });
+    const has = (clone: string): boolean => g(clone, "branch", "--list", branch) !== "";
+    assert.equal(await w.runner.fetchWork!(branch, head, false), "remote");
+    assert.deepEqual([has(one), has(two)], [false, false], "a step makes no branch, so takeClone refuses no clone for it");
+    assert.equal(await w.runner.fetchWork!(branch, head, true), "remote");
+    assert.deepEqual([has(one), has(two)], [false, false], "nor does a hand-over, before it has a clone");
+    const take = (item = ITEM) => w.runner.takeWorkspace(item, workspaceKey(item), workBranch(item), head, true);
+    // Both have a leftover file: only a person can free one, and is told which.
+    writeFileSync(join(one, "left.txt"), "a person's\n");
+    writeFileSync(join(two, "left.txt"), "a person's\n");
+    await assert.rejects(take(), (error: unknown) => error instanceof ClonesRefused && /left\.txt/.test(error.message) && error.clones.length === 2);
+    assert.deepEqual([has(one), has(two)], [false, false]);
+    // The first is still dirty, or clean and held by another Item: the second is taken.
+    rmSync(join(two, "left.txt"));
+    if (first === "held") {
+      rmSync(join(one, "left.txt"));
+      const other = { ...ITEM, id: `${ITEM.id}1` };
+      assert.equal(await w.runner.takeWorkspace(other, workspaceKey(other), workBranch(other)), null);
+    }
+    assert.equal(await take(), null);
+    assert.deepEqual([has(one), g(two, "rev-parse", branch)], [false, head]);
+    assert.equal(await w.runner.head(branch), head);
+    // One held by another Item comes free by itself: another Item's work waits, and nobody is asked.
+    assert.match((await take({ ...ITEM, id: `${ITEM.id}9` })) ?? "", first === "held" ? /2 of 2 held by items under way/ : /1 of 2 held by items under way/);
+  });
+}
 
 test("a push behind another machine's: PushBehind, then merged in a scratch worktree and pushed, never in the person's checkout; a conflict is a MergeConflict; a checkout elsewhere is refused (#271)", async () => {
   const w = world("success");

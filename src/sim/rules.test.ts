@@ -834,6 +834,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", held, gone()) ?? "", /job went with work on scopesoup\/A-1 only here, neither pushed nor owed/);
     assert.equal(fires("H6", held, gone({ owed: [{ branch: "scopesoup/A-1", error: "refused", since: AT }] })), null, "owed");
     assert.equal(fires("H6", held, gone({}, "abandoned")), null, "a person's abandon");
+    // A lost store takes the job by itself: the first tick after it must have found the work again.
+    const lostStore = gone({ action: { kind: "lose-store" } });
+    assert.equal(fires("H6", held, lostStore), null);
+    assert.equal(fires("H6", held, lostStore, { ...held, action: tick }, held), null, "rebuilt from its log");
+    assert.match(fires("H6", held, lostStore, gone({ action: { kind: "clock", ms: 1000 } }), gone()) ?? "", /job went with work on scopesoup\/A-1 only here/, "not found again");
   });
   it("H6", "a park whose push a person must mend is not their turn at once (#490)", () => {
     const ask: W = { kind: "person", why: "answer", n: 1 };
