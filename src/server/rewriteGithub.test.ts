@@ -12,7 +12,7 @@ import type { Ref, WorkItem } from "../model/types.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, saveJobs, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
+import { loadJobs, parkedOf, saveJobs, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import type { ScopeSoupServer } from "./server.ts";
@@ -83,8 +83,8 @@ function parkedJob(id: string, hostId = "github"): string {
   return key;
 }
 
-async function post(body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await fetch(`${base}/api/rewrite`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+async function post(body: Record<string, unknown>, path = "/api/rewrite"): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
@@ -118,6 +118,26 @@ describe("a triage rewrite on a GitHub Item", () => {
     const edited = await post({ ref: key, parkedAt: at, answers: ["Metric"], action: "edit", text: "Metres, then." });
     assert.equal(edited.status, 200, JSON.stringify(edited.body));
     assert.equal(sent("30").length, 1);
+  });
+
+  test("a description changed on GitHub since the last poll: Accept is refused, and so are Edit and the Item's Edit form from a page that showed the old one", async () => {
+    const theirs = `Tide table units, as a person wrote them.${ISSUE_BODY.slice(ISSUE_BODY.indexOf("\n\n## "))}`;
+    const old = "Tide table units.";
+    const decision = (key: string) => ({ ref: key, parkedAt: at, answers: ["Metric"] });
+    const presses: Record<string, (key: string) => ReturnType<typeof post>> = {
+      31: (key) => post({ ...decision(key), action: "accept" }),
+      32: (key) => post({ ...decision(key), action: "edit", text: "Metres, then.", was: old }),
+      33: (key) => post({ ref: key, body: "Metres, then.", was: old }, "/api/item/edit"),
+    };
+    for (const [id, press] of Object.entries(presses)) {
+      const key = parkedJob(id);
+      issueOf(id).body = theirs;
+      const got = await press(key);
+      assert.deepEqual([got.status, (got.body.error as { code: string } | undefined)?.code], [409, "BODY_CHANGED"], `${id}: ${JSON.stringify(got.body)}`);
+      assert.deepEqual(sent(id), []);
+      assert.equal(issueOf(id).body, theirs);
+      assert.ok(parkedOf(loadJobs(store)[key]), "the rewrite still waits");
+    }
   });
 
   test("Edit sends a person's text, made inert like other host text", async () => {

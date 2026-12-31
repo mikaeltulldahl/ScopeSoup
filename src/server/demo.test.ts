@@ -201,7 +201,7 @@ test("the demo's item 63 has two decisions its implementor took itself, open on 
   store.close();
 });
 
-test("the log of the demo's item 41 shows who accepted its rewrite and that the description was edited", async () => {
+test("the log of the demo's item 41 shows who accepted its rewrite and who edited it", async () => {
   const store = openStore(":memory:");
   const now = new Date(T0);
   seedDemo(store, now);
@@ -216,12 +216,14 @@ test("the log of the demo's item 41 shows who accepted its rewrite and that the 
     const answers = ask.rewrite.questions.map((question) => question.recommendation);
     const response = await fetch(`${base}/api/rewrite`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "po" }, body: JSON.stringify({ ref: refKey(item), parkedAt: parked.at, action: "accept", answers }) });
     assert.equal(response.status, 200, await response.text());
+    const edit = await fetch(`${base}/api/item/edit`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "mira" }, body: JSON.stringify({ ref: refKey(item), title: "Tides for a week" }) });
+    assert.equal(edit.status, 200, await edit.text());
   } finally {
     await server.stop();
   }
   const after = store.get<WorkItem>(item)!;
   assert.equal(after.body, ask.rewrite.text);
-  assert.deepEqual(after.log?.slice(before).map((line) => [line.kind, line.by.who]), [["answer", "po"], ["edited", "po"]]);
+  assert.deepEqual(after.log?.slice(before).map((line) => [line.kind, line.by.who]), [["answer", "po"], ["edited", "po"], ["edited", "mira"]]);
   store.close();
 });
 

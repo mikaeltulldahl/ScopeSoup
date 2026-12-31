@@ -355,7 +355,7 @@ export class AlreadyAnswered extends Error {
   }
 }
 
-/** The issue's body changed since the triage rewrite was written; accepting it would overwrite a person's edit. */
+/** The description changed since the text to write was made from it (a triage's rewrite, a person's page); writing it would overwrite an edit. */
 export class BodyChanged extends Error {
   constructor(message: string) {
     super(message);
@@ -441,8 +441,8 @@ export interface WritePort {
    * and is refused, unless `resolveConflict` names the versions put aside that this edit settles
    * (as the host shows them, e.g. blob ids). Only those are removed: a version the person did not
    * see stays, and the outcome says the item is still in conflict.
-   * On a host with `appendLog`: `lines` go to the item's log in the same write, all or nothing, and `madeFrom` is asked with the
-   * description at the moment of the write; when it is false nothing is written, and `BodyChanged` is thrown.
+   * `madeFrom` is asked with the description as the host reads it for this write; when it is false nothing is written, and `BodyChanged`
+   * is thrown. On a host with `appendLog`, `lines` go to the item's log in the same write, all or nothing.
    */
   editWork?(work: Ref, patch: WorkPatch, options?: { resolveConflict?: { supersedes: string[] }; lines?: readonly LogLineInput[]; madeFrom?: (body: string) => boolean } & SharedWrite): Promise<WriteOutcome>;
   /**
