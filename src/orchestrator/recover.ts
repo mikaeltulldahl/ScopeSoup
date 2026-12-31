@@ -345,7 +345,7 @@ function afterPersonReview(job: Job, approved: boolean, text: string | undefined
  * triage runs again with the answers; a triage that then rewrites nothing posts nothing, and the old comment reads as waiting. A wrap-up
  * only sums up. Pure.
  */
-function wentPast(log: readonly LogRecord[], at: string): boolean {
+export function wentPast(log: readonly LogRecord[], at: string): boolean {
   return log.some((line) => line.kind === "session" && line.fields.wrapUp !== true && Date.parse(line.at) > Date.parse(at) && (line.fields.next !== undefined || line.fields.role !== "triage"));
 }
 
@@ -528,7 +528,8 @@ function readSeen(store: Store): Record<string, number> {
 
 /**
  * The Item's log is read again, as at first sight, once no other machine holds it: its job here was dropped because another machine
- * goes on with it (#271), so what this machine knew of it is old.
+ * goes on with it (#271), or let go on an answer another machine may have gone on from already, whose lines were counted while the job
+ * was here (#686). What this machine knew of it is old.
  */
 export function readAgain(store: Store, key: string): void {
   const { [key]: read, ...seen } = readSeen(store);

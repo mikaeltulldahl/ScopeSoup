@@ -56,7 +56,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, headIsChange, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, headIsChange, restartedSince, rewriteRounds, wentPast } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -734,6 +734,8 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return false;
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
+  // Another machine may have gone on from the same answers: the next tick reads its record. Alone, a triage starts at once.
+  if (!settled.withdrawn && !ctx.jobs[key] && othersLines(ctx.deps.actions.claimant, { ...item, log: item.hostRecord?.log ?? [] }) > 0) readAgain(ctx.deps.store, key);
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
   const settle = ctx.deps.actions.settleQuestions;
   if (settled.withdrawn) await questionsDeleted(ctx, job.item, settled.gone.flatMap((id) => texts[ids.indexOf(id)] ?? []));
@@ -811,6 +813,15 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
+  // Another machine went on past the rewrite, which waits no more: the next tick reads its record, and no triage runs again here.
+  const wentOn = (): boolean => {
+    if (!wentPast(item.hostRecord?.log ?? [], parkedOf(job)!.at)) return false;
+    const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
+    if (!was) return false;
+    if (!ctx.jobs[key]) readAgain(ctx.deps.store, key);
+    ctx.commit("orchestrator.job_released", `Scope Soup went on with ${job.item.id} past the triage's rewrite (round ${rewrite.round}) on ${job.item.host}: nothing is left for this job.`, key, { was });
+    return true;
+  };
   // As the store has it now: the tick's own read of the Item can be from before this tick posted the rewrite.
   let onHost = (ctx.deps.store.get<WorkItem>(job.item) ?? item).hostRecord?.rewrite?.id === posted.id;
   let readNow = false;
@@ -838,6 +849,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage, and the rewrite's
   // questions still open there are answered, so the next triage does not ask them beside these.
   if ((posted.shown || readNow) && !onHost) {
+    if (wentOn()) return true;
     if (!(await holdFor(ctx, job))) return false;
     if ((await endOpenQuestions(ctx, job, item, `The triage's rewrite comment (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
@@ -870,6 +882,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     ctx.commit("orchestrator.rewrite_questions_answered", `The questions of the triage's rewrite (round ${rewrite.round}) were answered on ${job.item.host} with the recommendations: the rewrite waits for a person to accept, edit or reject it.`, key, { round: rewrite.round });
     return false;
   }
+  if (wentOn()) return true;
   if (!(await holdFor(ctx, job))) return false;
   const changed = rewrite.questions.map((question, index) => ({ question, answer: answers[index]! })).filter((each) => !picks(each.answer, each.question.recommendation));
   release(job);
@@ -897,6 +910,7 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
   if (went) {
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
     if (!was) return false;
+    if (!ctx.jobs[key]) readAgain(ctx.deps.store, key);
     ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
     return true;
   }
@@ -922,6 +936,8 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
+  // Another machine went on from the answer already: once the job is gone, the next tick reads in the log how far.
+  const wentOn = othersWentOn(ctx, job, item) !== undefined;
   if (!asked) {
     // A restructuring decided on another machine's board (#418), which starts the Item afresh as it does there. Or its question not
     // read back yet (posted late, after a failed post), but already answered by its set: on this board while its work could not be pushed or
@@ -936,6 +952,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
     const who = proposal ? restructuringDecided(item, proposal.id)?.by : line?.by.who;
     const was = releaseIn(ctx.jobs, key, who ?? ACTOR, "go-on", line ? String(line.fields.answer ?? "") : undefined);
     if (!was) return false;
+    if (!ctx.jobs[key] && wentOn) readAgain(ctx.deps.store, key);
     ctx.commit("orchestrator.job_released", `${who ?? "A person"} ${proposal ? `decided on the restructuring of ${job.item.id}` : `answered: ${String(line?.fields.answer ?? "")}`} (read from the item's log)`, key, { was });
     return true;
   }
@@ -959,6 +976,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const answers = asked.flatMap((each) => (each.answer ? [each.answer.text] : []));
   const was = releaseIn(ctx.jobs, key, said.length > 0 ? asked.find((each) => each.answer)!.answer!.by : ACTOR, "go-on", answers.length > 0 ? answers.join("\n") : undefined);
   if (!was) return false;
+  if (!ctx.jobs[key] && wentOn) readAgain(ctx.deps.store, key);
   ctx.commit("orchestrator.job_released", said.length > 0 ? `${said.join(" | ")} (on another machine's board, read from the item's log)` : `The question${asked.length > 1 ? "s" : ""} ${job.item.id} parked on ${asked.length > 1 ? "are" : "is"} no longer open in its log.`, key, { was });
   return true;
 }
