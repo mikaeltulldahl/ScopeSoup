@@ -2053,7 +2053,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const writable = !!write?.editWork;
     const logs = !!write?.appendLog;
     /** The refusal of an Accept for a description that changed; the board shows the Item as the host has it now. */
-    const changedSince = async (): Promise<{ refused: { status: number; code: string; message: string } }> => {
+    const staleAccept = async (): Promise<{ refused: { status: number; code: string; message: string } }> => {
       if (options.syncNow) await options.syncNow();
       else options.onRefresh?.();
       return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
@@ -2072,7 +2072,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
           const body = (current.body ?? "").trim();
           // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-          if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) return changedSince();
+          if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) return staleAccept();
           if (newText !== undefined && newText !== body) patch.body = newText;
           if (!isEmptyChange(labelChange)) {
             const next = applyChange(current.labels, labelChange!);
@@ -2109,7 +2109,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           if (edits) await write!.editWork!(subject, patch, { lines, ...(action === "accept" && newText !== undefined ? { madeFrom: (body: string) => !descriptionChanged(rewrite, { body }) } : {}) });
           else if (logs) await write!.appendLog!(subject, lines[0]!);
         } catch (error) {
-          if (error instanceof BodyChanged) return changedSince();
+          if (error instanceof BodyChanged) return staleAccept();
           const reason = error instanceof Error ? error.message : String(error);
           return { refused: { status: logs ? 502 : 400, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id} (${reason}). Try again.` } };
         }
