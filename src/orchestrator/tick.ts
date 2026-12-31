@@ -44,7 +44,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { isNewStore, logsRead, othersLines, recoverFromLogs, restartedSince, workedHere } from "./recover.ts";
+import { isNewStore, logsRead, othersLines, recoverFromLogs, restartedSince, workFoundHere } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -273,7 +273,8 @@ const LOOKS_A_TICK = 10;
  * `releaseClaimsHeldForNothing` looks at this machine's own claims; an Item another machine took meanwhile, or that nobody holds, is
  * neither (#672). So a new store looks once at the Item branches on this machine: commits of an open Item with no job here that are found
  * nowhere else are owed as any other push, merged into the branch and never forced. Only where this machine's agents worked on the Item last
- * (`workedHere`) and no person holds it: a person's own commits on such a branch are theirs to push. What cannot be read, or whose Item is not
+ * (`workFoundHere`) and no person holds it: a person's own commits on such a branch are theirs to push, and work a person set aside does not
+ * come on top of what was begun since; an event names the branch then. What cannot be read, or whose Item is not
  * read yet, is looked at again at the next tick.
  */
 async function oweWorkFoundHere(ctx: Context, items: readonly WorkItem[]): Promise<void> {
@@ -292,7 +293,7 @@ async function oweWorkFoundHere(ctx: Context, items: readonly WorkItem[]): Promi
     const wanted = (): WorkItem | undefined => {
       const item = store.get<WorkItem>(ref);
       if (!item || item.state === "done" || item.state === "abandoned" || ctx.jobs[refKey(ref)] || (item.holder && !item.holder.actor.bot)) return undefined;
-      return workedHere(actions.claimant, item) && !readOwedPushes(store).some((each) => each.branch === branch) ? item : undefined;
+      return workFoundHere(actions.claimant, item) !== null && !readOwedPushes(store).some((each) => each.branch === branch) ? item : undefined;
     };
     if (wanted()) {
       let local: boolean;
@@ -305,7 +306,9 @@ async function oweWorkFoundHere(ctx: Context, items: readonly WorkItem[]): Promi
         continue;
       }
       const item = local ? wanted() : undefined;
-      if (item) owePush(ctx, { item: ref, branch }, "Not tried yet.", `${ref.id} has work on ${branch} found only here, and no job`, restartedSince(item) ? true : undefined);
+      const found = item && workFoundHere(actions.claimant, item);
+      if (found === "ours") owePush(ctx, { item: ref, branch }, "Not tried yet.", `${ref.id} has work on ${branch} found only here, and no job`);
+      else if (found) ctx.commit("orchestrator.branch_kept", `${ref.id} has work on ${branch} found only here, and ${found}: it is not pushed, and the branch stays here.`, refKey(ref), { branch });
     }
     left = left!.filter((each) => each !== branch);
   }

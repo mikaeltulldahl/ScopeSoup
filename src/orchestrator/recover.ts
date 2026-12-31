@@ -523,13 +523,18 @@ export function readAgain(store: Store, key: string): void {
 export const isNewStore = (store: Store): boolean => (store.getValue(SEEN_KEY) ?? null) === null;
 
 /**
- * Whether the Item's log says that agents on this machine worked on it last here: a line of this machine's Scope Soup, and no claim of a
- * person's after it, whose own commits may be on the branch since. Never for an issue host, where a person's claim leaves no line. Pure.
+ * Whether commits on the Item's branch found only here are this machine's agents' newest work, by its log: `"ours"`, or why they stay here:
+ * a person claimed the Item since, whose own commits may be among them, or set the work aside (To do, Triage, a close). Null when no agent
+ * worked on it here. Always null for an issue host, where a person's claim leaves no line. Pure.
  */
-export function workedHere(claimant: string | undefined, item: WorkItem): boolean {
+export function workFoundHere(claimant: string | undefined, item: WorkItem): "ours" | "a person had it since" | "a person set that work aside since" | null {
   const log = item.log ?? [];
-  const last = log.findLastIndex((line) => isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
-  return last >= 0 && !log.slice(last + 1).some((line) => line.kind === "claimed" && !line.by.agent);
+  // Not a release: it is written after a To do too.
+  const last = log.findLastIndex((line) => (line.kind === "claimed" || line.kind === "session") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` === claimant);
+  if (last < 0) return null;
+  const since = log.slice(last + 1);
+  if (since.some((line) => line.kind === "claimed" && !line.by.agent)) return "a person had it since";
+  return since.some(resetsWork) ? "a person set that work aside since" : "ours";
 }
 
 /** Whether an Item's log was read for a job already: one whose job was dropped in this tick (`readAgain`) is read by the next, and not started as new before. */

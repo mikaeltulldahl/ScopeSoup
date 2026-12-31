@@ -4310,6 +4310,12 @@ test("claims across machines: the store was lost, and another machine took the I
   assert.deepEqual(owed(cut), []);
   await cut.run();
   assert.deepEqual(owed(cut), [[refKey(ref("1")), "scopesoup/1"]]);
+  // A person's To do since, also once this machine let its claim go and the other machine's triage came after it: the old work stays here.
+  const line = (kind: string, who: string, agent: boolean, machine: string, fields: Record<string, unknown> = {}) => ({ at: new Date(T0 - 30_000).toISOString(), by: { who, agent, machine }, kind, fields });
+  const aside = lost({ holder: other, log: [...worked("scopesoup", true), line("edited", "Ada", false, "laptop-a", { restart: "todo", after: 0 }), line("released", "scopesoup", true, "laptop-a"), line("session", "scopesoup", true, "laptop-b", { role: "triage" })] });
+  aside.runner.saveFails = true;
+  await aside.run();
+  assert.deepEqual([owed(aside), aside.reasons("orchestrator.branch_kept")], [[], ["1 has work on scopesoup/1 found only here, and a person set that work aside since: it is not pushed, and the branch stays here."]]);
   // Closed, a person's own (they hold it, they had it after the agents, or no agent of this machine worked on it), or a branch that no
   // Item here has: left alone.
   const had = [...worked("scopesoup", true), { ...worked("Ada", false)[0]!, at: new Date(T0 - 30_000).toISOString() }, { ...worked("Ada", false)[0]!, at: new Date(T0 - 20_000).toISOString(), kind: "released" }];
