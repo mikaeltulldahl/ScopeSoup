@@ -1084,7 +1084,7 @@ export function demoUpgrader(now: () => Date = () => new Date(), stepMs = 2500):
     cancel() {
       if (task && (task.state === "waiting" || task.state === "downloading")) {
         timers.forEach(clearTimeout);
-        set(task.kind, task.to, "failed", "Cancelled. Agents and merging stay paused: press Start to go on.");
+        set(task.kind, task.to, "failed", task.state === "waiting" ? "Cancelled. Agents and merging stay paused: press Resume all to go on." : "Cancelled. Nothing was paused.");
       }
       return view();
     },

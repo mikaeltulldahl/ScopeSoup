@@ -348,12 +348,36 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     r.busy.why = "1 queue batch still running";
     upgrader.getLatest();
     for (let at = 0; at < 50 && upgrader.view().task?.state !== "waiting"; at++) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(upgrader.cancel().task?.state, "failed");
+    const { task } = upgrader.cancel();
+    assert.equal(task?.state, "failed");
+    assert.equal(task?.text, "Cancelled. Agents and merging stay paused: press Resume all to go on.");
     r.busy.why = null;
     tickTimers(r);
     await upgrader.settled();
     assert.equal(readPointer(r.home), "scopesoup-0.1.0");
     assert.equal(r.restarts.length, 0);
+  }));
+
+  test("Cancel during the download says that nothing was paused (#656)", withWork(async (work) => {
+    const r = rig(work);
+    const upgrader = createUpgrader(r.deps);
+    await upgrader.check();
+    assert.equal(upgrader.getLatest().task?.state, "downloading");
+    assert.equal(upgrader.cancel().task?.text, "Cancelled. Nothing was paused.");
+    await upgrader.settled();
+    assert.equal(r.pauses.length, 0);
+    assert.equal(readPointer(r.home), "scopesoup-0.1.0");
+  }));
+
+  test("a check while a newer version is known finds a still newer one (#656)", withWork(async (work) => {
+    const r = rig(work);
+    let newest = "0.2.0";
+    const releases = { ...r.deps.releases!, fetch: fakeFetch({ [LATEST]: () => Response.json(apiRelease(newest, `${API}/assets/7`, 1, "00".repeat(32))) }) };
+    const upgrader = createUpgrader({ ...r.deps, releases });
+    assert.equal((await upgrader.check()).latest?.version, "0.2.0");
+    newest = "0.3.0";
+    const view = await upgrader.check();
+    assert.deepEqual([view.latest?.version, view.available, view.getLatest.can], ["0.3.0", true, true]);
   }));
 
   test("a checkout has no Get latest, and the check runs once a day", withWork(async (work) => {
