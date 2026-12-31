@@ -43,6 +43,8 @@ export interface SwitchState {
   backup?: string;
   /** Set when the folder `from` was deleted (after a clean day, or at the next upgrade). */
   removedFrom?: string;
+  /** Set when a person wrote the pointer by hand: found at the start of `to`, from the version this project ran before. */
+  byHand?: true;
 }
 
 /** The home this release folder sits in: its parent, when the folder is named after its version and the parent has a pointer. */
@@ -148,6 +150,19 @@ export function markStarted(home: string, folder: string, at: string): void {
 }
 
 /**
+ * `folder` started and no switch led to it: a person unpacked it beside the version before and wrote the pointer. `ranBefore` is the
+ * version the project ran before; while its folder is there, that is what "Go back" returns to, and the clean day starts now.
+ * Returns the folder it came from, null when there is nothing to note.
+ */
+export function noteHandSwitch(home: string, folder: string, ranBefore: string | null, at: string): string | null {
+  if (readPointer(home) !== folder || readState(home)?.to === folder || !ranBefore) return null;
+  const from = folderOf(ranBefore);
+  if (from === folder || !versionOfFolder(from) || !existsSync(join(home, from, "package.json"))) return null;
+  writeState(home, { from, to: folder, at, startedAt: at, byHand: true });
+  return from;
+}
+
+/**
  * The version `folder` could not start (a version that cannot read the project's data refuses to start, and the old
  * one is used again). When it is the one the last switch went to and it never started, the pointer goes back to the one
  * before; returns that folder. A version the pointer went back to is not switched again, so this cannot go round.
@@ -164,6 +179,8 @@ export function revertFailedStart(home: string, folder: string, at: string): str
 /**
  * The upgrade policy: at most two versions on disk. Every release folder but the current one and the one "Go back"
  * returns to is deleted; that one too after the current one has run cleanly for a day (`now`), or when `beforeUpgrade`.
+ * After a switch by hand nothing goes before that: another project may have run another version, and only a person knows what they
+ * unpacked. Where even the version before is not known, everything stays until the next upgrade.
  * Returns the folders deleted.
  */
 export function cleanUp(home: string, now: Date, beforeUpgrade = false, alive: (pid: number) => boolean = isAlive): string[] {
@@ -171,7 +188,8 @@ export function cleanUp(home: string, now: Date, beforeUpgrade = false, alive: (
   if (!current) return [];
   const state = readState(home);
   const previous = previousFolder(home);
-  const cleanDay = state?.startedAt !== undefined && !state.failedStart && now.getTime() - Date.parse(state.startedAt) >= CLEAN_DAY_MS;
+  const cleanDay = state?.to === current && state.startedAt !== undefined && !state.failedStart && now.getTime() - Date.parse(state.startedAt) >= CLEAN_DAY_MS;
+  if (!beforeUpgrade && !cleanDay && (state?.to !== current || state.byHand)) return [];
   // A folder a live process runs from stays, whatever the policy says: the app and its other projects keep their version
   // until they are restarted (#382), when one project upgraded.
   const keep = new Set([current, ...(previous && !beforeUpgrade && !cleanDay ? [previous] : []), ...foldersInUse(home, alive)]);
