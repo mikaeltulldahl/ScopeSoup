@@ -30,7 +30,7 @@ import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
-import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
+import { atStep, editParked, notePosted, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, rewritePosted, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
@@ -248,7 +248,7 @@ export function jobFromHost(item: WorkItem): Job | null {
     const asks: Ask = {
       is: "rewrite",
       rewrite: { original: (item.body ?? "").trim(), text: rewrite.text, questions, round: rewrite.round, ...(rewrite.labels ? { labels: rewrite.labels } : {}) },
-      posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}), shown: true },
+      posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}) },
     };
     const said = rewriteAsks(rewrite.round, questions.map((each) => each.question));
     const note = rewrite.bodyKnown ? "" : " The description the rewrite read is no longer known: the current one is shown as the original.";
@@ -589,6 +589,8 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     if (!item.backlog) job.seenInTodo = true;
     // It takes the Item on with what its log says now, other machines' work in it too.
     job.epoch = othersLines(claimant, item);
+    const posted = rewritePosted(job);
+    if (posted) notePosted(job, { ...posted, since: ctx.at });
     ctx.jobs[key] = job;
     rebuilt.push(key);
     const parked = parkedOf(job);

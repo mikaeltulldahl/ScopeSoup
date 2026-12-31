@@ -4,6 +4,7 @@
 import { readMarker } from "../hosts/github/conventions.ts";
 import { refKey } from "../model/types.ts";
 import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
+import { READ_BEHIND_MS } from "../sync/storeRead.ts";
 import { askOf, parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
 import { askedIn, BOT, MEMBER, NEEDS_DECISION, READER, STRANGER, TODO } from "./github.ts";
 import type { GithubObs, ItemObs, Observation } from "./observe.ts";
@@ -423,9 +424,10 @@ const P: Rule[] = [
   },
   {
     id: "P7",
-    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here (or on another machine) is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever. Nor does a job wait on a rewrite comment a person deleted, and none is let go for a deleted rewrite comment GitHub still has.",
+    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here (or on another machine) is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever. Nor does a job wait on a rewrite comment a person deleted (two ticks once a read that can be behind is excluded, `READ_BEHIND_MS`), and none is let go for a deleted rewrite comment GitHub still has.",
     check(o, _prev, memo) {
       const since = (memo.since ??= {}) as Record<string, number>;
+      const goneAt = (memo.goneAt ??= {}) as Record<string, number>;
       // A job let go for its rewrite comment deleted: GitHub no longer has that comment (a read that missed it is not a deletion).
       for (const e of o.events) {
         const id = e.kind === "orchestrator.job_released" ? (e.data as Record<string, unknown> | undefined)?.deletedRewrite : undefined;
@@ -442,8 +444,10 @@ const P: Rule[] = [
         const gone = !!posted && !!i.host && goneFrom(i.host) && goneFrom(i.item);
         const goneKey = `${i.key} gone`;
         if (!gone || o.remote.down) delete since[goneKey];
-        else if (!(goneKey in since)) since[goneKey] = 0;
-        else if (isTick(o) && !o.github?.limited) since[goneKey]!++;
+        else if (!(goneKey in since)) {
+          since[goneKey] = 0;
+          goneAt[i.key] = Date.parse(o.at);
+        } else if (isTick(o) && !o.github?.limited && Date.parse(o.at) >= goneAt[i.key]! + READ_BEHIND_MS) since[goneKey]!++;
         if ((since[goneKey] ?? 0) > 2) return `${i.id} is parked on the rewrite comment ${posted!.id}, which is gone from GitHub, after ${since[goneKey]} ticks`;
         const waiting = i.item.hostRecord?.rewrite;
         // Closed on GitHub and not read here yet: P1 says when it must be.
