@@ -471,6 +471,8 @@ export const RULES: Rule[] = [
         // Another open question on it (another machine's park), or a rewrite another Item's triage proposed, is a person's turn of its own.
         if (card && (card.actor === "anyone" || card.actor === "person") && card.waits !== "a push that fails" && !i.item.needsDecision && !proposalTurn(card.reason)) return `everything ${i.id} asked is answered, but it is a person's turn ("${card.reason}")`;
         if (i.served?.parked?.ask && i.served.parked.ask.is !== "answered-elsewhere") return `everything ${i.id} asked is answered, but its page still asks (${i.served.parked.ask.is})`;
+        const [move, refused] = Object.entries(i.served?.moves ?? {}).find(([, each]) => /waits for an answer/.test(each?.why ?? "")) ?? [];
+        if (move) return `everything ${i.id} asked is answered, but its page refuses ${move}: ${refused!.why}`;
         const before = prevOf(prev, i.key);
         if (!isTick(o) || before?.w.kind !== "answered" || parkedOf(before.job)?.at !== parkedOf(i.job)?.at || before.job?.parks !== i.job?.parks) return null;
         if (i.job?.unpushed || before.job?.unpushed) return null;
