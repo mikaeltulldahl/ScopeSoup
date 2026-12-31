@@ -373,7 +373,7 @@ export const RULES: Rule[] = [
           const readOthers = others(before);
           const otherSets = others(i.host);
           if (o.machine && otherSets.length > 0 && (!isTick(o) || otherSets.some((set) => !readOthers.includes(set)))) return null;
-          // The same when that set has been answered meanwhile: this machine has read neither (#665).
+          // The same when that other set was answered too: this machine has read neither line yet (#665).
           const sets = (w: ItemObs["item"] | undefined): unknown[] => (w?.log ?? []).filter((line) => line.kind === "question" && line.by.agent && !!line.by.machine && line.by.machine !== o.machine && line.fields.set !== undefined).map((line) => line.fields.set);
           const readSets = sets(before);
           if (o.machine && sets(i.host).some((set) => set !== parkSet && !readSets.includes(set))) return null;
@@ -466,8 +466,8 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      // A person's request taken inside the tick, also while it started the Item's session (which that request ended, #665): the next tick,
-      // asked for at once, goes on from it.
+      // A person's request on the Item taken inside the tick, also one that ended the session the tick had just started (#665): the next
+      // tick, asked for at once, goes on from it.
       const asked = (key: string): boolean => o.action.kind === "inside-tick" && o.requests.some((r) => r.status === 200 && r.item !== undefined && key.endsWith(`:${r.item}`));
       const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !asked(i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;

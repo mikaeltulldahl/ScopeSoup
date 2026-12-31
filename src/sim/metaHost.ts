@@ -221,7 +221,7 @@ export function metaHost(options: MetaHostOptions): Host {
     }
   }
 
-  /** The clone's files; `due`: the remote is fetched first, and what waits here pushed. Else only when the last time is a minute ago, as the real one. */
+  /** The clone's files. Fetches the remote and pushes what waits here first when `due`, else only when the last fetch is a minute old, as the real clone. */
   function read(due: boolean): { version: string; files: Files } {
     const clock = Date.parse(now());
     if (due || clock - clone.fetchedAt >= 60_000) {
@@ -256,7 +256,7 @@ export function metaHost(options: MetaHostOptions): Host {
   /** Writes `change` on top of what the clone has: pushed at once, or kept for a later push (`onlyShared`: not kept, and thrown). */
   function write(id: string, change: (files: Map<string, MetaFiles>) => void, how: SharedWrite = {}): WriteOutcome {
     const outcome = (shared: WriteOutcome["shared"]): WriteOutcome => ({ work: { host, kind: "work", id }, shared, conflict: !!clone.tip.get(id)?.aside });
-    // Another holds the Item in the log without this line: when it is written, and before it is pushed on top of what came since (#674).
+    // Refuses the claim when another machine holds the Item: asked when the line is written, and before it is pushed on top of newer lines (#674).
     const given = (log = ""): void => {
       const { holder } = foldLog(parseLog(log));
       if (how.unlessHeld?.(holder && { actor: actorOfWriter(holder.by), ...(holder.until ? { until: holder.until } : {}) })) throw new WriteLater("another holds the item since");
