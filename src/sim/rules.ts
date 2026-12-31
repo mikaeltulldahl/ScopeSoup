@@ -449,8 +449,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "A6",
-    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot.",
+    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot, and it names the slots only when an Item waits for one (#542).",
     check(o, prev) {
+      if (o.tick?.idle && !meanwhile(o)) {
+        const waits = (...causes: string[]): boolean => o.items.some((i) => [i.w.kind === "start" ? i.w : undefined, i.next].some((step) => step && causes.includes(step.cause)));
+        // Another machine's claim, as this store read it, is asked for again when a slot is free.
+        if (/session slots? (is|are) in use/.test(o.tick.idle) && !waits("slot", "claim")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no Item waits for a slot`;
+        if (/the free slot is kept/.test(o.tick.idle) && !waits("timer")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no step of work under way starts in a moment`;
+      }
       if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;
@@ -1444,10 +1450,16 @@ export const RULES: Rule[] = [
       // No job goes with work only here (#271, #288), in a tick or by a person's request on the board (Start over): where claims are
       // shared, a job that went whose branch is kept with commits neither main nor its pushed branch has leaves that branch on the owed
       // list. A person's abandon is excused.
-      const lost = first(o.items, (i) => {
-        const gone = prevOf(prev, i.key)?.job;
+      // A lost store takes every job with it. The first tick after it has read the logs again: each such Item has its job back on that
+      // branch, or its work is accounted for as any other's.
+      const taken = (memo.taken ??= {}) as Record<string, string>;
+      const storeLost = o.action.kind === "lose-store" || (o.action.kind === "inside-tick" && o.action.inner.kind === "lose-store");
+      if (storeLost) for (const i of prev?.items ?? []) if (i.job) taken[i.key] = i.job.branch;
+      const lost = storeLost ? null : first(o.items, (i) => {
+        const gone = prevOf(prev, i.key)?.job ?? (isTick(o) && taken[i.key] ? { branch: taken[i.key]! } : undefined);
         return o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch) ? `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed` : null;
       });
+      if (isTick(o) && !storeLost) memo.taken = {};
       if (lost) return lost;
       if (!isTick(o) || !prev) return null;
       const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);

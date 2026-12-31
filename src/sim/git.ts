@@ -190,7 +190,7 @@ export class FakeGit {
    * Makes the worktree, and the branch when it is not there: from the remote's branch of that name when another machine pushed one
    * (#271), else from main. A local branch is brought up to the remote's when the worktree is made, and before a session (fresh or resumed,
    * not a chat turn) in one held from before whose tree is clean (#282, #284): a fast-forward when it is behind, a merge commit when the two have
-   * diverged (the simulator's merges never conflict).
+   * diverged; nothing when that conflicts, which it does only where a test says so (`conflicting`).
    */
   ensureWorktree(workspace: string, branch: string, item: string, catchUp = true): Worktree {
     this.fetchBranch(branch);
@@ -199,7 +199,7 @@ export class FakeGit {
     if (local === undefined) {
       this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
-    } else if (pushed !== undefined && this.contains(pushed, local) !== true && this.mayCatchUp(workspace, catchUp)) {
+    } else if (pushed !== undefined && this.contains(pushed, local) !== true && this.mayCatchUp(workspace, catchUp) && (!this.conflicting.has(branch) || this.contains(local, pushed) === true)) {
       this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
     }
     let tree = this.worktrees.get(workspace);
@@ -210,6 +210,9 @@ export class FakeGit {
     }
     return tree;
   }
+
+  /** Branches whose two sides conflict at a session's start too, for a test. */
+  readonly conflicting = new Set<string>();
 
   /** A worktree made now, or one held from before for a session that is not a chat turn, with nothing uncommitted (`catchUpHeld`). */
   private mayCatchUp(workspace: string, catchUp: boolean): boolean {
@@ -325,7 +328,7 @@ export class FakeGit {
     const local = this.branches.get(branch);
     if (pushed === undefined || local === undefined || this.contains(pushed, local) === true) return;
     // On every third Item the two sides of a diverged branch conflict: nothing is merged (#271).
-    if (this.contains(local, pushed) !== true && Number(branch.split("-").pop()) % 3 === 0) throw new MergeConflict(`merging the remote's ${branch} into this one conflicts`);
+    if (this.contains(local, pushed) !== true && (this.conflicting.has(branch) || Number(branch.split("-").pop()) % 3 === 0)) throw new MergeConflict(`merging the remote's ${branch} into this one conflicts`);
     this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
   }
 
