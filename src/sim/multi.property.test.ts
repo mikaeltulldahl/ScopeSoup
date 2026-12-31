@@ -101,6 +101,12 @@ it("seed 664: a park answered in the log goes on once its work is pushed, whatev
   await holds150([664], ["H6", "M9", "B7"]);
 });
 
+// An implementor committed nothing, and the review, which read main's own commit, had findings. Another machine rebuilt the job from the log,
+// found that commit on main and closed the Item as merged. With 150 steps M9, A5 and C1 failed on seed 703.
+it("seed 703: a review of nothing committed is no merge for a machine that rebuilds the job (#668)", async () => {
+  await holds150([703], ["M9", "A5", "C1"]);
+});
+
 // Laptop-b took A-1 once laptop-a's claim had run out by its clock, while laptop-a's triage settled with a blocker and let it go. Nothing
 // counted laptop-a's newer session and blocked lines against laptop-b's start, so a second triage ran, and after a restart laptop-b held a
 // triage job hidden by the blocker, with the claim, for about 65 steps (#337 step 2). G1 and A1 failed on 611.
