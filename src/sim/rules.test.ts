@@ -206,6 +206,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", at("timer", "ready; waiting for a free agent slot")) ?? "", /waits for a timer/);
     assert.equal(fires("A1", at("timer", "the implement step failed once; it tries again in 30 s")), null);
     assert.match(fires("A1", at("text", "ready; waiting for a free agent slot")) ?? "", /read back/);
+    // Two versions of its text ask a person first (#589); a card that only says so does not.
+    const settle = (conflict: boolean, actor: "anyone" | "agent") => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause: "timer" }, {
+      item: workItem("A-1", { needsDecision: true, ...(conflict ? { hostState: "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-ab12.md" } : {}) }),
+      card: card("A-1", { lane: "todo", actor, reason: "Answer the question: the item needs a decision" }),
+    })] });
+    assert.equal(fires("A1", settle(true, "anyone")), null);
+    assert.match(fires("A1", settle(false, "anyone")) ?? "", /waits for a timer/);
+    assert.match(fires("A1", settle(true, "agent")) ?? "", /waits for a timer/);
     assert.equal(fires("A1", at("text", "waits until the description written at a person's Accept is read back from metaBranch (at most 29 min more)")), null);
   });
   it("A1", "this machine's own claim shown as who holds the Item, between two of its steps (#527)", () => {
