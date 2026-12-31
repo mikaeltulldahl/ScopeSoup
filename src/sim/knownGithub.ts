@@ -26,7 +26,6 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 48, long: true, what: "as seed 6" },
   { rule: "M9", seed: 53, long: true, what: "as seed 6" },
   { rule: "M9", seed: 59, long: true, what: "as seed 6" },
-  { rule: "M9", seed: 42, long: true, what: "as seed 6, with a rewrite that a triage taken again on the other machine asked about" },
   { rule: "M9", seed: 12, long: true, what: "as seed 6, with a triage that said not ready" },
   { rule: "M9", seed: 60, long: true, what: "as seed 12" },
   { rule: "M9", seed: 11, long: true, what: "as seed 12" },
