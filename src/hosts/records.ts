@@ -218,7 +218,7 @@ export function applyRecord(item: WorkItem, record: ItemRecord, open: boolean, n
   if (claim && open) {
     // One in Backlog stays there while a machine works on it (a person's Triage pick), as on the meta branch: Backlog is only for an Item
     // in state todo (#221), and only a person takes it out.
-    if (item.state === "todo" && !item.backlog) item.state = "doing";
+    if (item.state === "todo" && !item.backlog) Object.assign(item, { state: "doing", doingByClaim: true });
   }
   if (record.vote !== undefined) item.vote = record.vote;
   if (record.restructurings.length > 0) item.restructurings = record.restructurings;
