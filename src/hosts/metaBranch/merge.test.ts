@@ -72,6 +72,15 @@ test("two trees: logs merged, item.md changed on both sides kept twice, a resolu
   // A resolution that meets another edit is a conflict again: the resolution is kept beside it.
   const edited = files({ "items/A-1/item.md": "c5", [aside]: "c2", "items/A-1/log.jsonl": "a1" });
   assert.deepEqual(mergeTrees(conflicted, resolved, edited, text).conflicts, ["A-1"]);
+  // Keeping the version in item.md is a choice as well (#676): against another one, whichever was pushed first, a person is asked again.
+  const { [aside]: _aside, ...kept } = Object.fromEntries(conflicted);
+  const keeps = new Map(Object.entries(kept));
+  assert.deepEqual(mergeTrees(conflicted, keeps, resolved, text).changes, new Map([["items/A-1/item.conflict-c30000000000.md", blob("c3")]]));
+  assert.deepEqual(mergeTrees(conflicted, resolved, keeps, text).changes, new Map([["items/A-1/item.conflict-c40000000000.md", blob("c4")]]));
+  // Both chose alike, or the other side settled nothing: nobody is asked.
+  for (const both of [keeps, resolved]) assert.deepEqual([...mergeTrees(conflicted, both, both, text).changes, ...mergeTrees(conflicted, both, both, text).conflicts], []);
+  assert.deepEqual(mergeTrees(conflicted, keeps, appended, text).conflicts, []);
+  assert.deepEqual(mergeTrees(conflicted, resolved, appended, text).conflicts, []);
 
   // A file Scope Soup does not own, changed on both sides, is not merged by guessing.
   const foreign = mergeTrees(files({ "README.md": "e1" }), files({ "README.md": "e2" }), files({ "README.md": "e3" }), text);
