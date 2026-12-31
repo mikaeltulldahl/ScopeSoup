@@ -182,7 +182,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           const summary = str(f.summary);
           if (sessionId && summary) summaries.set(sessionId, summary);
           loggedSessions.push({ key, role, at: Date.parse(line.at), id: sessionId });
-          // A hold that ended with no wrap-up (#5) is no failed session.
+          // Its wait for a quick answer ended and it did not sum up its work (`wrapUp`): the session did not fail.
           const { outcome, bad } = f.wrapUp === true && str(f.outcome) !== "succeeded" ? { outcome: "asked, and did not wrap up", bad: false } : logOutcome(str(f.outcome));
           // Dollars when the line has them (an API key), else what this machine knows of the session.
           const usd = num(f.costUsd);

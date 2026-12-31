@@ -1,5 +1,5 @@
-// The merge queue's check on this machine: that one runs, and that one was cut off (Stop, or Scope Soup itself stopped) and has not run
-// again. The batch stays "testing" meanwhile, so the board reads here whether its check runs.
+// For the board's texts only: whether the merge queue's check of a batch runs on this machine now, or was cut off (by Stop, or by the end of
+// the process) and has not run again. The batch's status is "testing" in both cases. The queue does not read this to decide what runs.
 
 import { KEYS } from "./keys.ts";
 import type { Store } from "./store.ts";
@@ -18,19 +18,19 @@ function read(store: Pick<Store, "getValue">): QueueCheck | null {
   }
 }
 
-/** The check of `batch` starts now. */
+/** Records that the check of `batch` runs. */
 export const checkStarted = (store: Pick<Store, "setValue">, batch: string): void => store.setValue(KEYS.queueCheck, JSON.stringify({ batch }));
 
-/** The check that ran came to its end. */
+/** Clears the record: the check passed, failed or could not be run, or GitHub runs it. */
 export const checkEnded = (store: Pick<Store, "setValue">): void => store.setValue(KEYS.queueCheck, "");
 
-/** Whatever check ran is cut off: by Stop, or, read at a start-up, with the process that ran it. */
+/** Marks the recorded check as cut off: when Stop ended it, and at every start of Scope Soup, as a check the last process ran ended with it. */
 export function checkCut(store: Pick<Store, "getValue" | "setValue">): void {
   const check = read(store);
   if (check && !check.cut) store.setValue(KEYS.queueCheck, JSON.stringify({ ...check, cut: true }));
 }
 
-/** The batch whose check was cut off and has not run again. */
+/** The batch whose check was cut off and has not run again, or undefined. */
 export function cutCheckOf(store: Pick<Store, "getValue">): string | undefined {
   const check = read(store);
   return check?.cut ? check.batch : undefined;

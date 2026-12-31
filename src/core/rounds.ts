@@ -198,7 +198,8 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         if (reviewer) row.reviewer = reviewer;
         const summary = text(f.summary);
         if (f.wrapUp === true && outcome !== "succeeded") {
-          // A held implementor's hold ended with no wrap-up (#5): no step failed. What it said is from when it asked.
+          // The session asked a person a question, its wait for a quick answer ended, and its work was not summed up (`wrapUp`: the part in
+          // which it should be). The implement step did not fail. `summary` is still what the session said when it asked.
           if (summary) row.did = summary;
           row.found = "Its wait for a quick answer ended, and it did not wrap up. Its work is kept.";
           row.tone = "person";
