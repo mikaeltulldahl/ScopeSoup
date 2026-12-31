@@ -337,10 +337,10 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     // through. New text is made inert like all host text. Not on a host that keeps its own log (meta branch): the board writes there.
     ...(write?.editWork && !write.appendLog
       ? {
-        async replaceDescription(item: Ref, text: string) {
+        async replaceDescription(item: Ref, text: string, madeFrom?: (body: string) => boolean) {
           if (!mine(item)) return false;
           const was = wasSha(item);
-          await write.editWork!(item, { body: inertText(text) });
+          await write.editWork!(item, { body: inertText(text) }, madeFrom && { madeFrom });
           const round = rewriteOf(loadJobs(deps.store)[refKey(item)])?.round;
           await logOnHost(item, "edited", { changed: ["description"], via: round ? `triage, round ${round}` : "triage", wasSha: was });
           return true;
@@ -363,7 +363,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             },
           }
           : {}),
-        async editItem(item: Ref, patch: WorkPatch) {
+        async editItem(item: Ref, patch: WorkPatch, madeFrom?: (body: string) => boolean) {
           if (!mine(item)) return false;
           const inert: WorkPatch = { ...patch };
           if (patch.body !== undefined) inert.body = inertText(patch.body);
@@ -379,7 +379,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             const hadParent = deps.store.get<WorkItem>(item)?.parent;
             try {
               // A parent the host cannot keep goes in the records, from inside the write (Jira, #386).
-              await write.editWork!(item, inert);
+              await write.editWork!(item, inert, madeFrom && { madeFrom });
             } finally {
               // Read back whatever the write did, so the store and the next request see the host as it is; the parents too, which count
               // their children on the host.

@@ -13,9 +13,10 @@ import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { LinkKind } from "./api.ts";
 import { newChild } from "./NewItem.tsx";
 import { NEW, NamePrompt } from "./PersonPicker.tsx";
-import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
+import { DescriptionChanged, fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
+import { shownText } from "./editFields.ts";
 import { ItemForm } from "./ItemForm.tsx";
 import { Assumptions } from "./Assumptions.tsx";
 import { Stepper } from "./Stepper.tsx";
@@ -706,6 +707,26 @@ function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
   return out;
 }
 
+/** Shows the newer description after a refusal, and passes the refusal on. */
+const newerShown = (reload: () => void) => (problem: unknown): never => {
+  if (problem instanceof DescriptionChanged) reload();
+  throw problem;
+};
+
+/** The description a person's own version of a rewrite is compared with (`shownText`): `begin` when they start to edit, `refused` after a refusal. */
+function useShownText(newest: string): { was: string; begin: () => void; refused: (problem: unknown) => never } {
+  const [opened, setOpened] = useState(newest);
+  const [after, setAfter] = useState(false);
+  return {
+    was: shownText(opened, newest, after),
+    begin: () => (setOpened(newest), setAfter(false)),
+    refused: (problem) => {
+      if (problem instanceof DescriptionChanged) setAfter(true);
+      throw problem;
+    },
+  };
+}
+
 /** Runs a write, keeps the box busy meanwhile, and shows what went wrong. */
 function useSend(): { busy: boolean; error: string | null; send: (write: () => Promise<unknown>) => void } {
   const [busy, setBusy] = useState(false);
@@ -1017,6 +1038,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   const [text, setText] = useState(rewrite.text);
   const [labelText, setLabelText] = useState(labelChangeText(rewrite.labels));
   const { busy, error, send } = useSend();
+  const shown = useShownText(page.item.body ?? "");
   // Closing this Item as a duplicate, or rejecting a proposed link, keeps the rewrite too: neither changes the description.
   const keepsAnswer = (answer: string, index: number) => { const question = rewrite.questions[index]!; return [question.stopsOn, question.link ? "Reject" : undefined].some((label) => label !== undefined && answer.trim() === label.trim()); };
   const keeps = answers.every((answer, index) => answer.trim() === recommended[index]!.trim() || keepsAnswer(answer, index));
@@ -1028,10 +1050,10 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   // Each answer at its question's place; one that asks nothing any more has none.
   const placed = Array.from({ length: Math.max(0, ...rewrite.questions.map((question) => question.index + 1)) }, (_, place) => answers[rewrite.questions.findIndex((question) => question.index === place)] ?? "");
   const decide = (action: "accept" | "edit" | "reject") =>
-    send(() => postRewrite(page.item.key, parked.at, placed, action, action === "edit" ? text : undefined, action === "edit" ? parseLabelChange(labelText) : undefined).then(() => {
+    send(() => postRewrite(page.item.key, parked.at, placed, action, action === "edit" ? text : undefined, action === "edit" ? parseLabelChange(labelText) : undefined, action === "edit" ? shown.was : undefined).then(() => {
       sent(questions.map((question) => question.id));
       reload();
-    }));
+    }, newerShown(reload)).catch(shown.refused));
   return (
     <section class="panel panel-yours">
       <h3>Triage: rewrite of the description{rewrite.round > 1 ? ` (round ${rewrite.round})` : ""}</h3>
@@ -1068,7 +1090,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
       {!editing && keeps && (
         <p>
           {!changed && <><button type="button" class={main} onClick={() => decide("accept")} disabled={busy || !filled}>{busy ? "Working…" : "Accept the rewrite"}</button>{" "}</>}
-          <button type="button" class={changed ? main : undefined} onClick={() => setEditing(true)} disabled={busy}>Edit</button>{" "}
+          <button type="button" class={changed ? main : undefined} onClick={() => (shown.begin(), setEditing(true))} disabled={busy}>Edit</button>{" "}
           <button type="button" onClick={() => decide("reject")} disabled={busy || !filled}>Reject</button>
         </p>
       )}
@@ -1096,9 +1118,10 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(proposed.text);
   const { busy, error, send } = useSend();
+  const shown = useShownText(page.item.body ?? "");
   // Someone edited the description since the rewrite was written: Accept is refused; Edit or Reject decides with it in view.
   const changed = (page.item.body ?? "").trim() !== proposed.original.trim();
-  const decide = (action: "accept" | "edit" | "reject") => send(() => postProposedRewrite(page.item.key, proposed.at, action, action === "edit" ? text : undefined).then(reload));
+  const decide = (action: "accept" | "edit" | "reject") => send(() => postProposedRewrite(page.item.key, proposed.at, action, action === "edit" ? text : undefined, action === "edit" ? shown.was : undefined).then(reload, newerShown(reload)).catch(shown.refused));
   return (
     <section class="panel panel-yours">
       <h3>Rewrite of the description by {proposed.askedBy}</h3>
@@ -1124,7 +1147,7 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
       ) : (
         <p>
           <button type="button" class={main} onClick={() => decide("accept")} disabled={busy || changed}>{busy ? "Working…" : "Accept the rewrite"}</button>{" "}
-          <button type="button" onClick={() => setEditing(true)} disabled={busy}>Edit</button>{" "}
+          <button type="button" onClick={() => (shown.begin(), setEditing(true))} disabled={busy}>Edit</button>{" "}
           <button type="button" onClick={() => decide("reject")} disabled={busy}>Reject</button>
         </p>
       )}
@@ -1783,11 +1806,11 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
               priority: item.priority ?? "",
             }}
             submitWords="Save"
-            onSubmit={(fields) =>
-              postEdit(item.key, fields).then(() => {
+            onSubmit={(_, edited) =>
+              postEdit(item.key, edited).then(() => {
                 setEditing(false);
                 reload();
-              })
+              }, newerShown(reload))
             }
             onCancel={() => setEditing(false)}
           />
