@@ -508,7 +508,7 @@ export const MULTI_RULES: MultiRule[] = [
       // sessions started on any machine.
       interface Input { by: string; step: number; r?: Request; restart: boolean; heldThen: boolean; heldShared?: boolean }
       const all = (memo.inputs ??= {}) as Record<string, Input[]>;
-      const triaged = (memo.triaged ??= {}) as Record<string, { machine: string; step: number }[]>;
+      const triaged = (memo.triaged ??= {}) as Record<string, number>;
       const keyOf = (m: MachineObs, id: string): string | undefined => {
         const item = m.items.find((each) => each.ref.id === id);
         return item ? refKey(item.ref) : undefined;
@@ -529,7 +529,9 @@ export const MULTI_RULES: MultiRule[] = [
           const restart = r.status === 200 && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
           (all[key] ??= []).push({ by: m.name, step: r.step, r, restart, heldThen: heldBeside(r.item, m) });
         }
-        for (const a of m.ledger.answers) if (!(all[a.item] ??= []).some((each) => !each.r && each.by === m.name && each.step === a.step)) all[a.item]!.push({ by: m.name, step: a.step, restart: false, heldThen: false });
+        for (const a of m.ledger.answers) if (!(all[a.item] ??= []).some((each) => !each.restart && each.by === m.name && each.step === a.step)) {
+          all[a.item]!.push({ by: m.name, step: a.step, r: m.ledger.requests.find((r) => r.step === a.step && r.item === idOf(a.item)), restart: false, heldThen: false });
+        }
       }
       // When a machine can know of an input: its own at once, another's once it reached the remote (one made offline later, #589).
       const at = (input: Input, machine: string): number => {
@@ -547,16 +549,17 @@ export const MULTI_RULES: MultiRule[] = [
         for (const s of m.started.slice(from)) starts.push({ key: refKey(s.request.subject), machine: m.name, role: s.request.role, step: s.step });
       }
       for (const s of starts.sort((x, y) => x.step - y.step)) {
-        if (s.role === "triage") (triaged[s.key] ??= []).push({ machine: s.machine, step: s.step });
+        if (s.role === "triage") triaged[s.key] = Math.max(triaged[s.key] ?? 0, s.step);
         if (s.role !== "implement" && s.role !== "review") continue;
         const known = (all[s.key] ?? []).filter((each) => at(each, s.machine) < s.step);
         const held = (each: Input): boolean => (each.by === s.machine ? each.heldThen : each.heldShared === true);
         const last = known.filter((each) => each.restart && !held(each)).sort((x, y) => at(x, s.machine) - at(y, s.machine) || x.step - y.step).at(-1);
         if (!last) continue;
         const restart = at(last, s.machine);
-        // A person's later input on the Item, or a triage by a machine that knew of the restart: the restart is behind it.
+        // A person's later input on the Item, or a triage since on any machine: the restart is behind it. Also one by a machine that had
+        // not read the restart: it holds only while no other work line came in (`restartedSince`, #277).
         if (known.some((each) => (!each.restart || held(each)) && (at(each, s.machine) > restart || (each.by === last.by && each.step > last.step)))) continue;
-        if ((triaged[s.key] ?? []).some((each) => each.step > at(last, each.machine))) continue;
+        if ((triaged[s.key] ?? 0) > last.step) continue;
         return `${idOf(s.key)} was put back in To do or Triage (or started over) by a person at step ${last.step}, and ${s.machine} started a ${s.role} session on it at step ${s.step} with no triage since`;
       }
       return null;
