@@ -322,19 +322,36 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
   const { actions, store } = ctx.deps;
   const holder = store.get<WorkItem>(job.item)?.holder;
   if (!holder?.actor.bot || holder.actor.id === actions.claimant || !holdStands(holder, Date.parse(ctx.at))) return false;
-  if (asksLate(ctx, job)) {
-    // Ended in the log: nobody is asked what no work waits for.
-    const why = `${holder.actor.name} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
-    const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
-    if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
-    // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
-    if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item), { holder: holder.actor.id });
-  }
+  if (asksLate(ctx, job) && !(await withdrawQuestion(ctx, job, holder.actor.name))) return false;
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
 }
 
+/**
+ * The job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`, #627): they
+ * are withdrawn and the job goes, as that machine goes on with the Item, or let it go to wait for answers to its own question (#628).
+ */
+export async function dropLate(ctx: Context, job: Job): Promise<boolean> {
+  if (!asksLate(ctx, job)) return false;
+  if (await goesOnElsewhere(ctx, job)) return true;
+  const read = jobNow(ctx.deps.store, ctx.jobs, refKey(job.item)) === job ? ctx.deps.store.get<WorkItem>(job.item) : undefined;
+  const others = read ? othersAsk(ctx, read) : undefined;
+  if (!others || !(await withdrawQuestion(ctx, job, "another machine's Scope Soup"))) return false;
+  return dropForOther(ctx, job, `${job.item.id} is out of date here: ${others}`);
+}
+
+/** Ends the job's late question in the log, so that nobody is asked what no work waits for. False: the write failed, or the job changed. */
+async function withdrawQuestion(ctx: Context, job: Job, who: string): Promise<boolean> {
+  const { store } = ctx.deps;
+  const why = `${who} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
+  const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
+  if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
+  // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
+  if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item));
+  return true;
+}
+
 /** Whether the job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`). */
-export function asksLate(ctx: Context, job: Job): boolean {
+function asksLate(ctx: Context, job: Job): boolean {
   const set = parkedOf(job) ? parkSet(job) : undefined;
   return set !== undefined && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.late && question.set === set);
 }

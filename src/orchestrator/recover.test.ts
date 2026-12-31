@@ -377,6 +377,14 @@ test("two questions of one park with another line of the same second between the
   assert.deepEqual(jobQuestions(job!).map((each) => each.question), ["Feet or metres?", "Knots or km/h?"]);
 });
 
+test("a rebuilt wait is for the question that stands, not for a later one of a machine that had lost the Item (#628)", () => {
+  const asked = line("question", { question: "How big?", parked: "escalated", step: "implement", set: "1@a" }, "2026-11-18T10:00:00.000Z");
+  const late = { ...line("question", { question: "Metres or feet?", parked: "escalated", step: "implement", set: "1@b" }, "2026-11-18T10:30:00.000Z"), by: { who: "scopesoup", machine: "laptop-b", agent: true } };
+  const open = [asked, late].map(({ at, by, fields }) => ({ at, by, set: String(fields.set), question: String(fields.question), options: [], ...(by.machine === "laptop-b" ? { late: true as const } : {}) }));
+  const job = jobFromLog({ ...workItem([asked, late]), openQuestions: open });
+  assert.equal(parkedOf(job)?.reason, "How big?");
+});
+
 test("a log whose last review sent the change back to the implementor is read back with the findings for it", () => {
   const back = jobFromLog(workItem([
     line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }),

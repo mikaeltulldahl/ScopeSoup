@@ -4488,6 +4488,24 @@ describe("a question asked offline by a machine that had lost the Item (#627)", 
     assert.doesNotMatch(answers[0]!, /"proposal"/);
   });
 
+  test("is withdrawn as well when the machine that went on let the Item go to wait for its own question (#628)", async () => {
+    const theirs = { at, by: { ...by, machine: "laptop-b" }, question: "How big?", options: [], set: `1@${at}b` };
+    const open = [theirs, { ...asked, late: true as const }];
+    const w = on("laptop-a", parked);
+    w.store.put(item("1", { openQuestions: open, needsDecision: true }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1, "laptop-b's question stays");
+    assert.match(answers[0]!, new RegExp(`"toSet":"${asked.set}"`));
+    assert.equal(w.events("orchestrator.question_withdrawn").length, 1);
+    const b = on("laptop-b", { ...parked, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "How big?", at, byStep: true } } });
+    b.store.put(item("1", { openQuestions: open, needsDecision: true }), "sync", at);
+    await b.run();
+    assert.ok(b.job("1"), "laptop-b goes on waiting");
+    assert.equal(b.calls.filter((call) => call.startsWith("appendLog 1 answer")).length, 0);
+  });
+
   test("stays when it reached the others in time", async () => {
     const w = on("laptop-a", parked);
     w.store.put(item("1", { openQuestions: [asked], needsDecision: true, holder: holder("laptop-b") }), "sync", at);

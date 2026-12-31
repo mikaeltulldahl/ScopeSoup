@@ -50,7 +50,8 @@ export function jobFromLog(item: WorkItem): Job | null {
   const { job, of, sessions, approved } = fromLines(item, log, log[0]!.at);
 
   // 1. Waits for the answer.
-  const open = (item.openQuestions ?? []).filter(isScopeSoup);
+  // Not a late one: its own machine withdraws it, and the machine that went on has asked, or works (#628).
+  const open = (item.openQuestions ?? []).filter((question) => isScopeSoup(question) && !question.late);
   const asked = open[open.length - 1];
   if (asked) {
     // A question's own line: of one instant, the line of its set and text, as another park of that instant may have asked before it
