@@ -293,6 +293,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A2", at("nobody", true)), null);
     assert.equal(fires("A2", at("anyone", false)), null);
     assert.match(fires("A2", at("nobody", false)) ?? "", /waits for a person/);
+    // A later park with no question line: the answer to the older set is not to it (#665).
+    const later = "2026-11-18T11:00:00.000Z";
+    const stopped = job("A-1", { parks: 2, at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Ada stopped the restructuring.", at: later } } });
+    const silent = (actor: "anyone" | "nobody") => obs({ machine: "laptop-a", items: [item("A-1", { kind: "person", why: "not-ready" }, { item: workItem("A-1", { log: [asked, answer] }), job: stopped, card: card("A-1", { lane: "todo", actor }) })] });
+    assert.equal(fires("A2", silent("anyone")), null);
+    assert.match(fires("A2", silent("nobody")) ?? "", /waits for a person/, "nobody is told that the Item waits for them");
   });
   it("A3", "an open question line on the host while nothing asks (#209)", () => {
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close it?", options: [] }] });

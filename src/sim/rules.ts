@@ -145,11 +145,15 @@ function parkAnswered(i: ItemObs): boolean {
   return log.some((line) => line.kind === "answer" && !line.by.agent && (ofSet(line) || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
 }
 
-/** Whether a person on another machine's board answered every question of the set this machine's job is parked on, as its store reads the log. */
+/**
+ * Whether a person on another machine's board answered every question of the set this machine's job is parked on, as its store reads the
+ * log. A park with no question line (a restructuring that a person stopped) has no such answer: one to an older set is not to it (#665).
+ */
 function answeredThere(i: ItemObs, machine: string | undefined): boolean {
   const parked = parkedOf(i.job);
   const set = parked ? `${i.job!.parks ?? 0}@${parked.at}` : undefined;
-  return parked !== undefined && answersElsewhere(i.item, machine, i.job).length > 0 && !(i.item.openQuestions ?? []).some((q) => q.set === set || Date.parse(q.at) === Date.parse(parked.at));
+  const asked = (i.item.log ?? []).some((line) => line.kind === "question" && line.by.agent && (line.fields.set === set || Date.parse(line.at) === Date.parse(parked?.at ?? "")));
+  return parked !== undefined && asked && answersElsewhere(i.item, machine, i.job).length > 0 && !(i.item.openQuestions ?? []).some((q) => q.set === set || Date.parse(q.at) === Date.parse(parked.at));
 }
 
 /** The session a held implementor's wrap-up runs as (#5), if one does. */
