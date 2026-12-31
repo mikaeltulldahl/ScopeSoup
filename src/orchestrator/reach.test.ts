@@ -115,7 +115,8 @@ describe("a remote that does not answer", { concurrency: 4 }, () => {
     assert.equal(await fetchMain(git, clone.dir, "main", "origin"), tip);
   });
 
-  // A git of a machine under load: a look-up here takes longer than the remote has, or the question to the remote is ended from outside.
+  // A silent remote and a slow computer at once: a script in place of git makes reading the settings slow, or kills the git that asks
+  // whether the remote answers. The remote must still be taken for silent, so that the next command does not wait for it again.
   for (const [what, line] of [
     ["reading the settings takes longer than the limit", 'case "$*" in *--get-regexp*) sleep 2;; esac'],
     ["the question to the remote is ended without a word", 'case "$*" in "ls-remote origin HEAD") kill -9 $$;; esac'],
