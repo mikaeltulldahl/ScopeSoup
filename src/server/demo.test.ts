@@ -13,7 +13,7 @@ import { refKey } from "../model/types.ts";
 import { overturnsFor } from "../orchestrator/overturns.ts";
 import { openStore } from "../store/store.ts";
 import { metaSettings } from "../config/metaSettings.ts";
-import { createDemoChat, demoAssumptionHost, demoConfigOptions, seedDemo, seedDemoMachine, tickDemo, writeDemoConfig } from "./demo.ts";
+import { createDemoChat, demoAssumptionHost, demoConfigOptions, demoItemsHost, seedDemo, seedDemoMachine, tickDemo, writeDemoConfig } from "./demo.ts";
 import { memoryMachine } from "../orchestrator/machineStore.ts";
 import { createServer } from "./server.ts";
 import { buildUsageView } from "./usage.ts";
@@ -198,6 +198,30 @@ test("the demo's item 63 has two decisions its implementor took itself, open on 
   assert.deepEqual(sent.settled.map((each) => [each.verdict, each.work]), [["accepted", undefined], ["overturned", true]]);
   assert.equal(after.assumptions?.[2]?.settled?.work, true);
   assert.deepEqual(overturnsFor(store, refKey(ref("work", 63))).map((each) => each.answer), ["Mixed in by score"]);
+  store.close();
+});
+
+test("the log of the demo's item 41 shows who accepted its rewrite and that the description was edited", async () => {
+  const store = openStore(":memory:");
+  const now = new Date(T0);
+  seedDemo(store, now);
+  const item = ref("work", 41);
+  const parked = loadSnapshot(store, now.toISOString()).parked!.find((each) => refKey(each.subject) === refKey(item))!;
+  const ask = parked.ask;
+  assert.ok(ask?.is === "rewrite");
+  const before = store.get<WorkItem>(item)!.log?.length ?? 0;
+  const server = createServer({ store, port: 0, now: () => now, items: demoItemsHost(store, () => now) });
+  const base = (await server.start()).url;
+  try {
+    const answers = ask.rewrite.questions.map((question) => question.recommendation);
+    const response = await fetch(`${base}/api/rewrite`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "po" }, body: JSON.stringify({ ref: refKey(item), parkedAt: parked.at, action: "accept", answers }) });
+    assert.equal(response.status, 200, await response.text());
+  } finally {
+    await server.stop();
+  }
+  const after = store.get<WorkItem>(item)!;
+  assert.equal(after.body, ask.rewrite.text);
+  assert.deepEqual(after.log?.slice(before).map((line) => [line.kind, line.by.who]), [["answer", "po"], ["edited", "po"]]);
   store.close();
 });
 
