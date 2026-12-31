@@ -206,7 +206,7 @@ function endStepSession(ctx: Context, key: string, job: Job, item: WorkItem | nu
  * counts too: the host shows it until it is let go. It is released, again on each tick until that works.
  */
 async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkItem[]): Promise<void> {
-  const { actions, store } = ctx.deps;
+  const { actions, runner, store } = ctx.deps;
   if (!actions.claims || !actions.claimant) return;
   const live = new Set(store.list<Session>("session").filter(isLive).map((each) => refKey(each.subject)));
   // A push a person's To do or Triage move here let go of keeps no claim (`letGoOwedClaim`).
@@ -231,6 +231,22 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     const owes = item.state !== "done" && item.state !== "abandoned" && owed.has(key) && !othersAsk(ctx, item);
     if (owes) continue;
     if (!holder || holder.actor.id !== actions.claimant || holds || live.has(key)) continue;
+    // The store was lost with a job whose work is only here, and the Item's log starts it as new: owed as any other push, so the claim
+    // stays and the board shows it, and no other machine starts the Item without that work.
+    if (!job && item.state !== "done" && item.state !== "abandoned" && !readOwedPushes(store).some((each) => each.item === key)) {
+      const branch = workBranch(item.ref);
+      let local: boolean;
+      try {
+        local = (await runner.unpushed?.(branch)) ?? false;
+      } catch {
+        continue; // Not known now: asked again at the next tick, with the claim kept.
+      }
+      if (ctx.jobs[key]) continue;
+      if (local) {
+        owePush(ctx, { item: item.ref, branch }, "Not tried yet.", `${item.ref.id} has work on ${branch} found only here, and no job`);
+        continue;
+      }
+    }
     // A wait names its park (`parkSet`): the meta log's fold drops a line identical to an earlier one, so the release after a second
     // park in the same second as the first must not be the first park's line again.
     const reason = job && waitsForAnswer(job)

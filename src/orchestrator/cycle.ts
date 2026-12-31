@@ -2985,7 +2985,7 @@ async function parkFresh(ctx: Context, job: Job, reason: string, asks: Ask): Pro
  * A job that goes (its Item closed, or another machine goes on with it) could not push what is only here (#271): its branch stays here and
  * owes the push on this machine's list, which `retryOwedPushes` tries again. `why` says what happened, before the error.
  */
-export function owePush(ctx: Context, job: Job, error: string, why: string): void {
+export function owePush(ctx: Context, job: Pick<Job, "item" | "branch" | "unpushed">, error: string, why: string): void {
   const { store } = ctx.deps;
   const owed = readOwedPushes(store).filter((each) => each.branch !== job.branch);
   store.tx(() => {
