@@ -261,7 +261,7 @@ export const MULTI_RULES: MultiRule[] = [
   {
     id: "M5",
     final: true,
-    why: "No edit lost across machines: an Item's description on the meta remote is the last a person wrote or accepted on any machine, or that text is put aside there for a person to choose from.",
+    why: "No edit lost across machines: an Item's description on the meta remote is the last a person wrote or accepted on any machine.",
     check(o, memo) {
       void memo;
       const last = (memo.last ??= {}) as Record<string, { step: number; body: string; on: string }>;
@@ -271,8 +271,6 @@ export const MULTI_RULES: MultiRule[] = [
         const body = /\n---\n([\s\S]*)$/.exec(files.itemMd)?.[1] ?? "";
         const item = o.machines[0]!.items.find((i) => refKey(i.ref) === key);
         const now = squash(item?.body ?? body);
-        const aside = [...(files.aside?.values() ?? [])].map((text) => squash(/\n---\n([\s\S]*)$/.exec(text)?.[1] ?? ""));
-        if (aside.includes(squash(entry.body))) continue;
         if (now !== squash(entry.body)) return `${idOf(key)}'s description is "${now.slice(0, 60)}", not the last a person wrote or accepted ("${squash(entry.body).slice(0, 60)}", on ${entry.on} at step ${entry.step})`;
       }
       return null;

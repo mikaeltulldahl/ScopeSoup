@@ -337,11 +337,11 @@ describe("M5 and a text changed on two machines (#589)", () => {
     return MULTI_RULES.find((rule) => rule.id === "M5")!.check(o, memo);
   };
 
-  it("holds while the last text is put aside for a person, and fires when it is in neither place", () => {
+  it("fires at the end also while the last text is put aside: the fair rounds settle every conflict", () => {
     const b = machine("laptop-b", { ledger: ledger(wrote("Mine.")) });
-    assert.equal(check(end("Theirs.", ["Mine."], [b])), null);
+    assert.equal(check(end("Mine.", [], [b])), null);
+    assert.match(check(end("Theirs.", ["Mine."], [b])) ?? "", /"Theirs.", not the last a person wrote or accepted/);
     assert.match(check(end("Theirs.", [], [b])) ?? "", /"Theirs.", not the last a person wrote or accepted \("Mine."/);
-    assert.match(check(end("Theirs.", ["An older one."], [b])) ?? "", /not the last a person wrote/);
   });
 
   it("takes the same text chosen again as the last one written", () => {
