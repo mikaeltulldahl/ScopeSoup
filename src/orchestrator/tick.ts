@@ -273,10 +273,11 @@ const FOUND_HERE_KEY = "orchestrator.branches_to_look_at";
 const LOOKS_A_TICK = 10;
 
 /**
- * Owes a push for the commits a lost store left on this machine only, on Items it has no job for (#672). The Items' logs bring back the
- * jobs this machine has the claim for, and `releaseClaimsHeldForNothing` looks at its other claims; neither looks at an Item that another
- * machine claimed since, or that nobody claims. So a new store looks once at each Item branch on this machine. When the Item is open, no
- * person holds it (another machine may), and the branch has commits that neither the remote's branch nor its main has:
+ * Owes a push for the commits a lost store left on this machine only, on Items it has no job for (#672). The Items' logs bring back jobs,
+ * but not for an Item that another machine claimed since, nor where the log names no step or question to go on with.
+ * `releaseClaimsHeldForNothing` looks only at this machine's own claims. So a new store looks once at each Item branch on this machine
+ * that has no job. When the Item is open, no person holds it (another machine may), and the branch has commits that neither the remote's
+ * branch nor its main has:
  * - `workFoundHere` says "ours": the push is owed (`owePush`), which merges them into the remote's branch and never forces.
  * - It says that a person had the Item or set the work aside since: they stay here, and an event names the branch.
  * A branch whose Item is not in the store yet, or for which the remote cannot be read, is looked at again at the next tick.
