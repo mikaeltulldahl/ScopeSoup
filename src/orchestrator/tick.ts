@@ -267,19 +267,19 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
   }
 }
 
-/** The Item branches a new store has not looked at yet (JSON); "new" until they are listed. */
+/** The Item branches `oweWorkFoundHere` has still to look at (JSON); "new" in a new store, until they are listed. */
 const FOUND_HERE_KEY = "orchestrator.branches_to_look_at";
 /** How many of them are looked at in one tick: each reads the remote. */
 const LOOKS_A_TICK = 10;
 
 /**
- * A new store knows no job and no owed push of the one before it (it was lost). The Items' logs bring back the jobs, and
- * `releaseClaimsHeldForNothing` looks at this machine's own claims; an Item another machine took meanwhile, or that nobody holds, is
- * neither (#672). So a new store looks once at the Item branches on this machine: commits of an open Item with no job here that are found
- * nowhere else are owed as any other push, merged into the branch and never forced. Only where this machine's agents worked on the Item last
- * (`workFoundHere`) and no person holds it: a person's own commits on such a branch are theirs to push, and work a person set aside does not
- * come on top of what was begun since; an event names the branch then. What cannot be read, or whose Item is not
- * read yet, is looked at again at the next tick.
+ * Owes a push for the commits a lost store left on this machine only, on Items it has no job for (#672). The Items' logs bring back the
+ * jobs this machine has the claim for, and `releaseClaimsHeldForNothing` looks at its other claims; neither looks at an Item that another
+ * machine claimed since, or that nobody claims. So a new store looks once at each Item branch on this machine. When the Item is open, no
+ * person holds it (another machine may), and the branch has commits that neither the remote's branch nor its main has:
+ * - `workFoundHere` says "ours": the push is owed (`owePush`), which merges them into the remote's branch and never forces.
+ * - It says that a person had the Item or set the work aside since: they stay here, and an event names the branch.
+ * A branch whose Item is not in the store yet, or for which the remote cannot be read, is looked at again at the next tick.
  */
 async function oweWorkFoundHere(ctx: Context, items: readonly WorkItem[]): Promise<void> {
   const { actions, runner, store } = ctx.deps;

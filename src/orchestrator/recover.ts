@@ -535,9 +535,11 @@ export function readAgain(store: Store, key: string): void {
 export const isNewStore = (store: Store): boolean => (store.getValue(SEEN_KEY) ?? null) === null;
 
 /**
- * Whether commits on the Item's branch found only here are this machine's agents' newest work, by its log: `"ours"`, or why they stay here:
- * a person claimed the Item since, whose own commits may be among them, or set the work aside (To do, Triage, a close). Null when no agent
- * worked on it here. Always null for an issue host, where a person's claim leaves no line. Pure.
+ * Whose the commits are that the Item's branch has on this machine only, by what the Item's log says after this machine's agents last
+ * claimed the Item or ended a session on it. `"ours"`: nothing that changes it, so they are those agents' and may be pushed. "a person had
+ * it since": a person claimed it, and the commits may be theirs. "a person set that work aside since": a person's To do, Triage or Start
+ * over, or a close. Null: this machine's agents never worked on it, or it is on an issue host, whose record does not show a person's claim.
+ * Pure.
  */
 export function workFoundHere(claimant: string | undefined, item: WorkItem): "ours" | "a person had it since" | "a person set that work aside since" | null {
   const log = item.log ?? [];
