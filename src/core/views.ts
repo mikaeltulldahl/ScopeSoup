@@ -369,7 +369,7 @@ export interface BoardView {
   /** Set by the server: which project this board belongs to. */
   project?: ProjectView;
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */
-  owedPushes?: { id: string; branch: string; error: string; since: string; advice: string; letGo?: true }[];
+  owedPushes?: { id: string; branch: string; error: string; since: string; advice: string; letGo?: true; heldBy?: string }[];
   /** This machine has not shared its state with the remote for `UNSHARED_NOTICE_MS` (#347): one notice, on this machine's board only. */
   unshared?: { machine: string; since: string; error: string; waiting: number };
 }
@@ -522,7 +522,7 @@ export type DropPick = "keep" | "release" | "drop" | "both";
  * may be dropped) and what planning a drop needs (`label`, `stamp`, the band it would be in).
  */
 export type DropView = Pick<ItemPage, "lane" | "canEdit" | "hold" | "moves" | "remote"> & {
-  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder">;
+  item: Pick<ItemPage["item"], "state" | "backlog" | "label" | "stamp" | "holder">;
   /**
    * The band (`CardView.band`) it would be in after a move to To do and to Backlog, by what the move's steps do to it: `keep` its
    * hold and job as they are, `release` a person's hold, `drop` its work under way (which lets an agent's claim go), or `both`.
@@ -539,6 +539,8 @@ export interface ItemPage {
   item: ItemLink & {
     body?: string;
     state: WorkState;
+    /** The Item is in Backlog, so no agent starts it unless a person asks for its triage. `lane` can say otherwise: an unmerged branch or pull request of the Item keeps its card in In review, say. */
+    backlog?: true;
     hostState: string;
     labels: string[];
     verification?: string;

@@ -114,6 +114,13 @@ test("fold: a question is late when another machine's agent had taken the Item i
   assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, claim(a, "14:00", "16:00")), [true], "a renewal takes nothing");
   assert.deepEqual(late(first, asked, claim(a, "13:00", "15:00")), [false], "the claim could read it");
   assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, { at: at("14:00"), by: a, kind: "released" }), [false], "nobody works on it");
+  // laptop-a let the Item go to wait for a person itself (#628): its question stays, and the other goes, whichever came first.
+  const own = { ...asked, at: at("13:30"), by: a, question: "How big?", set: "1@y" };
+  const letGo = { at: at("13:31"), by: a, kind: "released" };
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), own, letGo, asked), [true, false]);
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, own, letGo), [true, false]);
+  assert.deepEqual(late(first, claim(a, "13:00", "15:00"), own, letGo, asked, { at: at("13:40"), by: { who: "robin", machine: "laptop-a" }, kind: "answer", answer: "Small.", to: at("13:30"), toSet: "1@y" }), [false], "its question is answered: whoever claims the Item goes on");
+  assert.deepEqual(late(first, own, claim(a, "13:00", "15:00"), letGo, asked), [false, false], "its question is older than its claim");
   assert.deepEqual(late(first, claim(a, "13:00", "15:00"), asked, claim(a, "15:30", "17:30")), [false], "its claim had run out, and the new one could read it");
   assert.deepEqual(late(first, asked), [false], "its asker holds the Item");
   const split = { ...asked, proposal: { id: "abc12345", reason: "Two things in one.", ops: [{ op: "create", item: "new-1", title: "One" }] } };

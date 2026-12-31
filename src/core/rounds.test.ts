@@ -167,6 +167,19 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     assert.equal(rows.length, 3);
   });
 
+  test("a hold that ended with no wrap-up (after a stop or a restart) is no failure: the implementor only asked", () => {
+    const log = [
+      line(1, "question", { question: "Which datum?", options: ["A", "B"], parked: "needs-decision" }),
+      line(1, "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Stopped to ask.", sessionId: "s1" }),
+      line(9, "session", { role: "implement", outcome: "failed", summary: "Stopped to ask.", wrapUp: true }),
+    ];
+    const row = buildRounds({ log })[1]!;
+    assert.deepEqual([row.outcome, row.did, row.tone], [undefined, "Stopped to ask.", "person"]);
+    assert.equal(row.found, "Its wait for a quick answer ended, and it did not wrap up. Its work is kept.");
+    // Answered since, it waits for no one.
+    assert.equal(buildRounds({ log: [...log, line(12, "answer", { answer: "A", to: at(1) })] })[1]!.tone, "good");
+  });
+
   test("a triage row is amber only while its questions wait: answered, or followed by implement and review, it is green", () => {
     const asked = [
       line(1, "question", { question: "Which datum?", options: ["A", "B"], parked: "needs-decision" }),
