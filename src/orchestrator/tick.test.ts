@@ -9735,7 +9735,20 @@ test("Jira itself not answering is said of Jira, not of the git remote (#646)", 
   deps.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config({ level: 2, ...MERGES }), store: w.store });
   jira.fake.fail(/issue/, 503, 1000);
   assert.equal((await tick(deps)).idle, "Nothing was started because Jira could not be read or written; 1 item waits for it.");
-  assert.match(cardJira(w, refKey(made.work)).reason, /waits until Jira can be read and written again, and goes on by itself$/);
+  assert.match(cardByKey(w, refKey(made.work)).reason, /waits until Jira can be read and written again, and goes on by itself$/);
+});
+
+test("GitHub itself not answering is said of GitHub, not of the git remote (#646)", async () => {
+  const w = world(config(), [ghItem("1")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const deps = w.depsFor();
+  deps.actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  fake.fail((call) => call.includes("/issues/1"), 503, { times: 1000 });
+  assert.equal((await tick(deps)).idle, "Nothing was started because GitHub could not be read or written; 1 item waits for it.");
+  assert.match(cardByKey(w, ghKey("1")).reason, /waits until GitHub can be read and written again, and goes on by itself$/);
 });
 
 test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {
@@ -9770,13 +9783,13 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
   };
   await tickB();
   assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
-  assert.match(cardJira(b, key).reason, /^Accept, edit or reject the rewrite of the description \(triage, round 1\); another answer to its questions? runs the triage again$/);
+  assert.match(cardByKey(b, key).reason, /^Accept, edit or reject the rewrite of the description \(triage, round 1\); another answer to its questions? runs the triage again$/);
 
   // The question answered with the recommendation, then the rewrite accepted, both on A's board.
   await jira.write.answerQuestion!(made.work, posted.questions[0]!, { answer: "Metric", by: "Ada" });
   await tickB();
   assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
-  assert.match(cardJira(b, key).reason, ACCEPT_WORDS);
+  assert.match(cardByKey(b, key).reason, ACCEPT_WORDS);
   await jira.write.answerQuestion!(made.work, posted.id, { answer: "Accepted the triage's rewrite.", by: "Ada", proposal: "accepted" });
   await tickB();
   assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision", "within the wait B leaves it to the machine that decided");
@@ -9787,7 +9800,7 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
   assert.match(b.reasons("orchestrator.rewrite_accepted").at(-1) ?? "", /accepted the triage's rewrite \(round 1\) on jira, and nothing went on from it/);
 });
 
-function cardJira(w: World, key: string): { reason: string } {
+function cardByKey(w: World, key: string): { reason: string } {
   const now = new Date(w.clock.ms);
   const board = buildBoard(loadSnapshot(w.store, now.toISOString()), now);
   return { reason: [...board.yourTurn, ...board.lanes.flatMap((lane) => lane.cards)].find((each) => each.key === key)?.reason ?? "" };
