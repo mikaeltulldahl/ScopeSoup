@@ -4591,6 +4591,40 @@ test("claims across machines: a job waiting at a step is out of date once anothe
   }
 });
 
+// Found by the multiplayer simulator (M16, seed 41): the implementor's machine was offline past its claim, and another machine's triage found the Item blocked.
+test("claims across machines: a session that ended after its claim ran out asks nobody once another machine took the Item, found it blocked and let it go (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const by of ["laptop-b", "laptop-a"]) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(stepAt(w.job("1")!), "implement", by);
+    w.runner.aheadOfRemote = true;
+    // The claim, written again, reads what was written meanwhile.
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: by, agent: true }, kind: "blocked", fields: { on: ["2"], after: 0 } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], blockedBy: [ref("2")], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    await step(w, "1", "succeeded", BLOCKED);
+    if (by === "laptop-a") {
+      assert.equal(w.events("orchestrator.job_dropped").length, 0, "this machine's own line does not end its job");
+      continue;
+    }
+    // At most a job rebuilt from the log is here, which waits for the blocker.
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.deepEqual(roles(w), ["triage", "implement"]);
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it/);
+    assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question")), []);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), "its work is pushed");
+  }
+});
+
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);
