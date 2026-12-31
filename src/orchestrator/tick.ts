@@ -44,7 +44,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { logsRead, othersLines, recoverFromLogs } from "./recover.ts";
+import { logsRead, othersLines, recoverFromLogs, restartedSince } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -232,19 +232,20 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     if (owes) continue;
     if (!holder || holder.actor.id !== actions.claimant || holds || live.has(key)) continue;
     // The store was lost with a job whose work is only here, and the Item's log starts it as new: owed as any other push, so the claim
-    // stays and the board shows it, and no other machine starts the Item without that work.
+    // stays and the board shows it, and no other machine starts the Item without that work. When a person's To do, Triage or Start over is
+    // the log's last word, no claim is kept for it (`letGoOwedClaim`).
     if (!job && item.state !== "done" && item.state !== "abandoned" && !readOwedPushes(store).some((each) => each.item === key)) {
       const branch = workBranch(item.ref);
       let local: boolean;
       try {
-        local = (await runner.unpushed?.(branch)) ?? false;
+        local = (await runner.unpushed?.(branch, undefined, true)) ?? false;
       } catch {
-        continue; // Not known now: asked again at the next tick, with the claim kept.
+        continue; // Not known now: asked again at the next tick. The claim is not renewed for it, so it lapses if this lasts.
       }
       if (ctx.jobs[key]) continue;
       if (local) {
-        owePush(ctx, { item: item.ref, branch }, "Not tried yet.", `${item.ref.id} has work on ${branch} found only here, and no job`);
-        continue;
+        owePush(ctx, { item: item.ref, branch }, "Not tried yet.", `${item.ref.id} has work on ${branch} found only here, and no job`, restartedSince(item) ? true : undefined);
+        if (!restartedSince(item)) continue;
       }
     }
     // A wait names its park (`parkSet`): the meta log's fold drops a line identical to an earlier one, so the release after a second

@@ -120,6 +120,8 @@ interface FakeRunner extends AgentRunner {
   attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
+  /** Whether there is work only here cannot be read. */
+  unpushedUnread?: true;
   /** The remote's branch cannot be read (`pushedHead`). */
   remoteUnread?: boolean;
   deleted: string[];
@@ -227,6 +229,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       runner.aheadOfRemote = false;
     },
     async unpushed() {
+      if (runner.unpushedUnread) throw new Error("the remote did not answer");
       return runner.aheadOfRemote ?? true;
     },
     async pushedHead() {
@@ -4217,6 +4220,17 @@ test("claims across machines: the store was lost with a job whose work is only h
   await w.run();
   await w.run();
   assert.deepEqual([w.runner.saved.filter((each) => each.startsWith("push")), readOwedPushes(w.store), w.calls.filter((call) => call.startsWith("release"))], [["push scopesoup/1"], [], ["release 1"]]);
+  // A person started it over last: the push is owed, and no claim is kept for it (#344).
+  const over = lost(true);
+  over.runner.saveFails = true;
+  over.store.put(item("1", { holder, backlog: true, log: [{ at: new Date(T0).toISOString(), by: { who: "Ada", agent: false }, kind: "edited", fields: { restart: "todo", after: 0 } }] }), "sync", new Date(T0).toISOString());
+  await over.run();
+  assert.deepEqual([readOwedPushes(over.store).map((each) => [each.branch, each.letGo]), over.calls.filter((call) => call.startsWith("release"))], [[["scopesoup/1", true]], ["release 1"]]);
+  // Whether there is work cannot be read: nothing is owed on a guess, and the claim is not given back yet.
+  const unread = lost(true);
+  unread.runner.unpushedUnread = true;
+  await unread.run();
+  assert.deepEqual([readOwedPushes(unread.store), unread.calls.filter((call) => call.startsWith("release"))], [[], []]);
   // Nothing only here: the claim goes back at once.
   const none = lost(false);
   await none.run();

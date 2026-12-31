@@ -2983,13 +2983,14 @@ async function parkFresh(ctx: Context, job: Job, reason: string, asks: Ask): Pro
 
 /**
  * A job that goes (its Item closed, or another machine goes on with it) could not push what is only here (#271): its branch stays here and
- * owes the push on this machine's list, which `retryOwedPushes` tries again. `why` says what happened, before the error.
+ * owes the push on this machine's list, which `retryOwedPushes` tries again. `why` says what happened, before the error. `letGo`: a person started
+ * the Item over, and no claim is kept for the push.
  */
-export function owePush(ctx: Context, job: Pick<Job, "item" | "branch" | "unpushed">, error: string, why: string): void {
+export function owePush(ctx: Context, job: Pick<Job, "item" | "branch" | "unpushed">, error: string, why: string, letGo?: true): void {
   const { store } = ctx.deps;
   const owed = readOwedPushes(store).filter((each) => each.branch !== job.branch);
   store.tx(() => {
-    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at }]);
+    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at, ...(letGo ? { letGo } : {}) }]);
     ctx.commit("orchestrator.push_owed", `${why}: ${error} The branch stays here, and the push is tried again every 30 minutes.`, refKey(job.item), { branch: job.branch });
   });
 }

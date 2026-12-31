@@ -124,9 +124,9 @@ export interface AgentRunner {
   /**
    * Whether this machine has work on the Item that no other can reach (#271): commits on the local branch that neither the remote's branch
    * of that name nor its main has, or, given the job's `workspace`, edits there that Scope Soup would commit. Throws when the remote cannot
-   * be read. Absent where nothing is pushed.
+   * be read; for a branch looked for in every clone of a pool only with `known`, else it counts as having some. Absent where nothing is pushed.
    */
-  unpushed?(branch: string, workspace?: string): Promise<boolean>;
+  unpushed?(branch: string, workspace?: string, known?: true): Promise<boolean>;
   /** The commit of the remote's branch of that name, fetched now; null when the remote has none. Throws `RemoteUnread` when it cannot be read, shared work or not. */
   pushedHead?(branch: string): Promise<string | null>;
   /**
