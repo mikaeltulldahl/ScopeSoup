@@ -440,6 +440,8 @@ export interface Job {
    * machine, is on that machine and not pushed yet. Its next step or hand-over waits, and the board says so. Gone once the work is found.
    */
   elsewhere?: { head: string; since: string };
+  /** The tick's last look for that work could not read the remote: since when, and why. Its next step waits, and the board says so. */
+  remoteUnread?: { since: string; why: string };
   /**
    * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
    * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count
