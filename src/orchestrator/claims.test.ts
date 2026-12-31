@@ -10,9 +10,9 @@ import { createMetaBranchHost } from "../hosts/metaBranch/adapter.ts";
 import { gitIn } from "../hosts/metaBranch/git.ts";
 import type { TestClone, TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
-import type { Reach } from "../hosts/reach.ts";
+import type { MetaBranchConfig } from "../hosts/metaBranch/adapter.ts";
 import { createReach } from "../hosts/reach.ts";
-import { silentRemote } from "../hosts/silentRemote.ts";
+import { counted, silentRemote } from "../hosts/silentRemote.ts";
 import { WriteLater } from "../ports/host.ts";
 import { createHostActions } from "./hostActions.ts";
 import type { Actions } from "./ports.ts";
@@ -38,7 +38,7 @@ function origin(): TestRepo {
   return repo;
 }
 
-function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, network?: { reach: Reach; networkTimeoutMs: number }): Laptop {
+function laptop(remote: TestRepo, machine: string, prefix: string, start = "2026-11-18T09:00:00Z", tickMs = 1000, beforePush?: () => Promise<unknown>, network?: Pick<MetaBranchConfig, "reach" | "networkTimeoutMs">): Laptop {
   const clone = cloneTestRepo(remote);
   cleanups.push(() => clone.cleanup());
   const clock = { ms: Date.parse(start) };
@@ -146,28 +146,32 @@ test("while the remote hangs, the first try of a renewal waits for it and those 
   const silent = await silentRemote();
   cleanups.push(silent.close);
   let ms = 0;
-  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, { reach: createReach({ now: () => ms, answerMs: 900, pauseMs: 120_000 }), networkTimeoutMs: 1000 });
+  // Short only while the remote hangs: a git that must succeed has the time a loaded machine takes.
+  let limit = 60_000;
+  const { reach, commands, questions } = counted(createReach({ now: () => ms, answerMs: 900, pauseMs: 120_000 }));
+  const a = laptop(remote, "laptop-a", "A", undefined, undefined, undefined, { reach, networkTimeoutMs: () => limit });
   for (const title of ["First", "Second"]) await (a.host.write?.createWork?.({ title, state: "todo", lane: "todo" }) as Promise<unknown>);
   assert.deepEqual(await a.actions.claim(ref("A-1"), untilFrom(a, 120), at(a)), { won: true });
   const tip = a.clone.git(["rev-parse", REF]);
   a.clone.git(["remote", "set-url", "origin", silent.url]);
+  limit = 1000;
+  const before = commands();
   a.clock.ms += 61 * 60_000;
   const attempt = (id: string, says: RegExp): Promise<void> => assert.rejects(a.actions.claim(ref(id), untilFrom(a, 120), at(a)), (error: Error) => error instanceof WriteLater && says.test(error.message));
   await attempt("A-1", /did not (finish|answer)/);
   await attempt("A-2", /origin did not answer/);
-  // The question beside them has had its time.
-  await new Promise((next) => setTimeout(next, 1500));
-  const asked = silent.asked();
-  assert.equal(asked, 2, "a fetch and the question");
+  assert.deepEqual([commands() - before, questions.length], [1, 1], "a fetch and the question");
+  assert.deepEqual(await Promise.all(questions), [false]);
   ms = 119_999;
   for (const id of ["A-1", "A-2"]) await attempt(id, /origin did not answer/);
-  assert.equal(silent.asked(), asked);
+  assert.deepEqual([commands() - before, questions.length], [1, 1]);
   ms = 120_000;
   for (const id of ["A-1", "A-2"]) await attempt(id, /origin did not answer/);
-  while (silent.asked() === asked) await new Promise((next) => setTimeout(next, 20));
-  assert.equal(silent.asked(), asked + 1, "only the question, which no claim waits for");
+  assert.deepEqual([commands() - before, questions.length], [1, 2], "only the question, which no claim waits for");
+  assert.deepEqual(await Promise.all(questions), [false, false]);
   assert.equal(a.clone.git(["rev-parse", REF]), tip, "nothing waits for a later push");
   a.clone.git(["remote", "set-url", "origin", remote.dir]);
+  limit = 60_000;
   ms = 240_000;
   for (const id of ["A-1", "A-2"]) assert.deepEqual(await a.actions.claim(ref(id), untilFrom(a, 120), at(a)), { won: true });
 });
