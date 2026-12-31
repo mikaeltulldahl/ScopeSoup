@@ -62,7 +62,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   const moves = page.moves;
   const hold = page.hold;
   const other = otherPerson(page);
-  // By its own record, whatever lane an open change keeps its card in.
+  // Not `lane` alone: an unmerged branch or pull request can keep the card of an Item in Backlog in another lane.
   const inBacklog = page.item.backlog === true || page.lane === "backlog";
   // An agent's claim shows as doing on GitHub and Jira; a person's "started" mark (In progress) is the state alone.
   const botHeld = page.item.holder?.actor.bot === true;
