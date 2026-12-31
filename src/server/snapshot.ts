@@ -90,14 +90,15 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     // The triaged Items that wait for a busy Item that changes the same files or may conflict with it.
     ...(() => {
       const jobs = loadJobs(store);
+      // The logs as the tick reads them, with the lines this machine still owes them: when an Item was triaged decides who goes first (#663).
+      const read = (ref: Ref): WorkItem | null => byKey.get(refKey(ref)) ?? null;
       // A closed Item's job is busy no more, though the tick drops it only later.
-      const closed = (ref: Ref): boolean => ["done", "abandoned"].includes(store.get<WorkItem>(ref)?.state ?? "");
+      const closed = (ref: Ref): boolean => ["done", "abandoned"].includes(read(ref)?.state ?? "");
       // And the Items another machine's agent holds (#296).
-      const busy = [...busyItems(jobs, (ref) => logOf(store.get<WorkItem>(ref))).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now, self)];
-      const works = store.list<WorkItem>("work");
+      const busy = [...busyItems(jobs, (ref) => logOf(read(ref))).filter((each) => !closed(each.item)), ...busyElsewhere(works, jobs, now, self)];
       const stored = readLinks(store);
       const sameFiles = Object.values(jobs).flatMap((job) => {
-        const work = store.get<WorkItem>(job.item);
+        const work = read(job.item);
         const wait = sameFilesWait(job, busy, work ? conflictsOf(work, works, stored) : [], logOf(work), waitsOn(works, job.item));
         return wait ? [{ subject: job.item, waitsFor: wait.waitsFor, ...(wait.mayConflict.length > 0 ? { mayConflict: wait.mayConflict } : {}) }] : [];
       });

@@ -12,9 +12,11 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import type { MultiAction } from "./multi.ts";
 import { multiOptionsFor, playMulti } from "./multi.ts";
 import type { MultiRun } from "./multiRuns.ts";
 import { checkMultiRuns, holds150, seedsFrom } from "./multiRuns.ts";
+import type { Action } from "./world.ts";
 
 const LONG = process.env.SCOPESOUP_LONG === "1";
 const ONE = process.env.SCOPESOUP_SIM_SEED ? Number(process.env.SCOPESOUP_SIM_SEED) : undefined;
@@ -173,4 +175,15 @@ it("seed 39 (long settings): an answered person's review goes back to the implem
   const result = await playMulti(39, { ...multiOptionsFor(39, true, 400) });
   const failed = result.failures.filter((failure) => failure.rule === "H1");
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("H1"));
+});
+
+it("seed 7123, shrunk: offline, an Item triaged first does not say that it waits for the other machine's Item (#663)", async () => {
+  const on = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
+  const result = await playMulti(7123, { machines: 2, items: 5, level: 2, slots: 1, steps: 150, profile: "normal", long: false, personReviews: true }, undefined, [
+    on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-1", v: 857513 }), on(1, { kind: "tick" }), on(0, { kind: "tick" }),
+    on(0, { kind: "answer", item: "A-1", v: 29861 }), on(0, { kind: "tick" }), on(1, { kind: "sync" }),
+    on(1, { kind: "end", item: "A-2", v: 212038 }), on(1, { kind: "tick" }), { m: 1, kind: "offline", steps: 10 },
+    on(1, { kind: "end", item: "A-4", v: 467784 }), on(1, { kind: "tick" }),
+  ], "A1");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "A1").map((f) => f.message), []);
 });
