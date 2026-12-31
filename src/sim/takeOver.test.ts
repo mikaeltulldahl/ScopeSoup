@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MultiWorld } from "./multi.ts";
 import type { Machine } from "./multi.ts";
-import { workLines } from "../orchestrator/recover.ts";
+import { workLines } from "../core/restart.ts";
 import { TOO_LARGE } from "../orchestrator/scope.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { WorkItem } from "../model/types.ts";

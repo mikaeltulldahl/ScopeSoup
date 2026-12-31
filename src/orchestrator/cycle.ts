@@ -56,7 +56,8 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, jobFromHost, restartedSince, restartLines, restartsRead, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, jobFromHost, restartLines, restartsRead, rewriteRounds } from "./recover.ts";
+import { restartedSince } from "../core/restart.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 

@@ -17,6 +17,7 @@ import { parkedForAnswer, waitingRun } from "./phase.ts";
 import type { Wait } from "./waits.ts";
 import type { Step } from "./phase.ts";
 import { WRITING_WAIT_MS } from "./waits.ts";
+import { restartedSince } from "./restart.ts";
 import { waitingCapWait } from "./waitingCaps.ts";
 import { earlierPark } from "./questions.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
@@ -403,9 +404,12 @@ function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnCont
   const since = change.updatedAt;
   // A pull request that is not an item branch and was not handed back is not Scope Soup's to review.
   if (change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL)) {
-    return { actor: "nobody", tone: "waiting", since, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it` };
+    const again = !ctx.index.jobByWork.has(refKey(situation.item.ref)) && restartedSince(situation.item) !== undefined;
+    return { actor: "nobody", tone: "waiting", since, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it${again ? ", and starts the Item again once it is closed" : ""}` };
   }
   if (w.kind !== "start") return { actor: "agent", tone: "waiting", since, reason: "the next tick goes on with it" };
+  const idle = noJobTurn(situation, change, ctx);
+  if (idle) return idle;
   const { level } = ctx.index.snapshot;
   // What only the host's change says goes before the causes that are Scope Soup's own, but not before a wait of the job itself.
   // Usage and pacing come before a timer of the job (#211), and hide no wait of its own.
@@ -424,6 +428,17 @@ function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnCont
   // Below level 3 nobody reviews, and the review switch is not shown: the change waits for its implementor to merge it.
   if (level !== undefined && level < 3 && !own) return belowReviewTurn(change, level, ctx);
   return startTurn(w, w.role === "implement" ? { lead: "its implement step is next", free: "waiting for an implementor session", since } : { lead: "its review is next", free: "waiting for a reviewer session", since }, situation, ctx);
+}
+
+/**
+ * Scope Soup's own open pull request with no job on its Item (a person started it again, or the store was lost): no reviewer comes (#655).
+ * Not on the meta branch, where a change is its Item's own; nor one handed back, or that a hold or an approval speaks for.
+ */
+function noJobTurn({ item, approved }: Situation, change: Change, ctx: TurnContext): Draft | undefined {
+  if (change.branch === undefined || change.ref.id === item.ref.id || (change.labels ?? []).includes(HANDBACK_LABEL)) return undefined;
+  if (approved || item.holder || item.handedBack || ctx.index.jobByWork.has(refKey(item.ref))) return undefined;
+  if (!item.backlog && restartedSince(item)) return { actor: "agent", tone: "waiting", since: change.updatedAt, reason: "a person started it again; its triage is next" };
+  return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `its pull request is open and no agent works on it; to start it again, move it to ${item.backlog ? "To do" : "Backlog and back to To do"}` };
 }
 
 /** Below level 2 nothing is built or merged: a change made before waits for the level. */

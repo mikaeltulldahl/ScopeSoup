@@ -54,6 +54,8 @@ export interface MoveInput {
    * this machine lets the Item go (the push stays owed, and goes into the branch when it can).
    */
   owesPush?: true;
+  /** An open pull request that is not Scope Soup's covers the Item (its number and author): agents start it only once that is closed (#655). */
+  heldByChange?: string;
   /** Everything the job asked is answered, as the board shows it. */
   answered?: true;
 }
@@ -252,7 +254,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     if (parkedOf(job)) release(job);
     if (wrapUp) startSession(job, wrapUp);
     handOverTaken(job);
-    return { ok: true, reason: `${by} put ${id} back in To do: the work under way is dropped (the branch stays) and the agents start it again from triage.${ends}` };
+    return { ok: true, reason: `${by} put ${id} back in To do: the work under way is dropped (the branch stays) and the agents start it again from triage${input.heldByChange ? ` once ${input.heldByChange} is closed` : ""}.${ends}` };
   }
   // A hand-over is undone here (a reviewed change handed to a person, or one whose hand-over failed), or the step that runs is
   // replaced; no answer is pending. The session id stays until the tick has ended that session.

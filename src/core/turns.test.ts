@@ -318,8 +318,14 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
   });
   assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["nobody", "open pull request by ada; Scope Soup does not review it"]);
   assert.equal(turnOf(snap, 2).reason, "waiting for a reviewer session");
-  assert.equal(turnOf(snap, 3).reason, "waiting for a reviewer session");
+  // Scope Soup's own, with no job: no reviewer comes (#655).
+  assert.deepEqual([turnOf(snap, 3).actor, turnOf(snap, 3).reason], ["nobody", "its pull request is open and no agent works on it; to start it again, move it to Backlog and back to To do"]);
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
+  // A person started them again.
+  const restarted = { hostRecord: { log: [{ at: at(-5), by: { who: "ada", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } }], rewriteRounds: 0, rewriteQuestions: [] } };
+  const again = { ...snap, works: [work(1, restarted), work(3, restarted)] };
+  assert.equal(turnOf(again, 1).reason, "open pull request by ada; Scope Soup does not review it, and starts the Item again once it is closed");
+  assert.deepEqual([turnOf(again, 3).actor, turnOf(again, 3).reason], ["agent", "a person started it again; its triage is next"]);
 });
 
 test("an approved change its implementor still works on, or that is reviewed again, is not in the queue; the next one is first in line (#530)", () => {

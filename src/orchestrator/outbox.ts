@@ -18,7 +18,8 @@ import { SCOPESOUP } from "./hostActions.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { Job, Jobs } from "./jobs.ts";
 import { parkedOf, parkSet } from "./jobs.ts";
-import { othersLines, restartedSince, restartLines } from "./recover.ts";
+import { othersLines, restartLines } from "./recover.ts";
+import { restartedSince } from "../core/restart.ts";
 
 const KEY = "orchestrator.outbox";
 

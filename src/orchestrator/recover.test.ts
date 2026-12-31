@@ -28,7 +28,8 @@ import { askOf, jobQuestions, loadJobs, owesHandOver, parkedOf, stepAt } from ".
 import type { Job } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import type { AgentRunner, SessionRequest } from "./ports.ts";
-import { jobFromLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { jobFromLog, rewriteRounds } from "./recover.ts";
+import { restartedSince } from "../core/restart.ts";
 import { sessionResultKey } from "./runner.ts";
 import { TOO_LARGE } from "./scope.ts";
 import { tick } from "./tick.ts";

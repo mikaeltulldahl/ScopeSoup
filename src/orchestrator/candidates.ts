@@ -11,6 +11,8 @@ import type { Phase } from "../core/phase.ts";
 import { firstImplement, sessionOf } from "../core/phase.ts";
 import type { Wait } from "../core/waits.ts";
 import { waitsFor } from "../core/waits.ts";
+import { restartedSince } from "../core/restart.ts";
+import { workBranch } from "./paths.ts";
 import { phaseOf } from "./phase.ts";
 import { jobScope, logOf } from "./scope.ts";
 
@@ -30,7 +32,12 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
   const touched = new Set<string>();
   const merged = new Set<string>();
   for (const change of changes) {
-    if (change.state === "open") for (const work of change.works) touched.add(refKey(work));
+    // Scope Soup's own pull request does not hold an Item a person started again since: the new work goes on its branch (#655).
+    const restarted = (work: Ref): boolean => {
+      const item = change.branch === workBranch(work) ? byKey.get(refKey(work)) : undefined;
+      return item !== undefined && restartedSince(item) !== undefined;
+    };
+    if (change.state === "open") for (const work of change.works) if (!restarted(work)) touched.add(refKey(work));
     if (change.state === "merged") for (const work of change.works) merged.add(refKey(work));
   }
   const at = Date.parse(now);

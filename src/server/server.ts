@@ -33,7 +33,7 @@ import type { MetaHistory } from "../hosts/metaBranch/history.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
-import type { Assumption, LabelChange, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, RecordedAnswer, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
+import type { Assumption, Change, LabelChange, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, RecordedAnswer, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
 import type { DoneOp, Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps, opsWords, opWords, proposedOf } from "../model/restructure.ts";
@@ -57,7 +57,7 @@ import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
 import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, takeRewrite, leaveRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
-import { restartedSince, workLines } from "../orchestrator/recover.ts";
+import { restartedSince, workLines } from "../core/restart.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { MOVE_ANSWERS as MOVE_WORDS } from "../core/personReview.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole, takeBackTriage } from "./moves.ts";
@@ -1285,10 +1285,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const level = plan?.level ?? 0;
     const job = loadJobs(store)[key];
     const elsewhere = workElsewhere(work);
+    const covers = store.list<Change>("change").find((change) => change.state === "open" && change.branch !== undefined && change.branch !== workBranch(work.ref) && change.ref.id !== work.ref.id && change.works.some((each) => refKey(each) === key));
     return {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
       ...(ownClaimant ? { claimant: ownClaimant } : {}), ...(job && allAnswered(job, work, ownClaimant) ? { answered: true as const } : {}),
+      ...(covers ? { heldByChange: `pull request ${covers.ref.id} by ${covers.author?.name ?? "someone"}` } : {}),
       ...(!job && readOwedPushes(store).some((each) => each.item === key && !each.letGo) ? { owesPush: true as const } : {}),
     };
   }

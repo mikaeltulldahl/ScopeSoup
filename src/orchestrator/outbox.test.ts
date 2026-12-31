@@ -11,7 +11,7 @@ import type { Job } from "./jobs.ts";
 import { parkSet } from "./jobs.ts";
 import type { Actions } from "./ports.ts";
 import { readOnlyActions } from "./ports.ts";
-import { restartedSince } from "./recover.ts";
+import { restartedSince } from "../core/restart.ts";
 
 const T0 = "2026-12-02T09:00:00.000Z";
 const T1 = "2026-12-02T09:01:00.000Z";

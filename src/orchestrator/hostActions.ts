@@ -16,7 +16,7 @@ import { AlreadyAnswered, WriteLater } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import { storeRead } from "../sync/storeRead.ts";
 import type { Actions } from "./ports.ts";
-import { workLines } from "./recover.ts";
+import { workLines } from "../core/restart.ts";
 import { inertText } from "./hostText.ts";
 import { mapTexts } from "../model/restructure.ts";
 import { isOwnLabel } from "../model/labels.ts";

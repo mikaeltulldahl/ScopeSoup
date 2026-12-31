@@ -13,7 +13,7 @@ import { personScope } from "../core/scope.ts";
 import { claimItem } from "../items/service.ts";
 import type { Host } from "../ports/host.ts";
 import { createServer } from "./server.ts";
-import { restartedSince } from "../orchestrator/recover.ts";
+import { restartedSince } from "../core/restart.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
