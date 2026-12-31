@@ -361,6 +361,9 @@ test("a batch whose check was cut off says so, and not that a check runs: until 
     assert.deepEqual([cut(status).actor, cut(status).reason], ["queue", "in batch 1: its check was cut off and runs again when the merge queue is resumed (Resume on Merge queue)"]);
   }
   assert.equal(cut("testing", { mergeQueue: "started" }).reason, "in batch 1: its check was cut off and runs again next");
+  // The check could not be run, and the queue paused itself: that is what it waits for, also where a check was cut off before.
+  assert.equal(cut("testing", { mergeQueue: "started", queue: { notes: [], paused: { reason: "The check could not be run: no such program.", at: at(-1) } } }).reason,
+    "in batch 1: the merge queue paused itself (Resume on the Merge queue page): The check could not be run: no such program.");
   // Another batch's check, and a check a Pause lets finish, run as before.
   assert.match(cut("testing", { cutCheck: "4" }).reason, /^in batch 1, checking: /);
   assert.match(cut("testing", { cutCheck: undefined }).reason, /^in batch 1, checking: /);

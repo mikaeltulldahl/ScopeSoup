@@ -3,7 +3,7 @@
 import type { Batch, Change, Ref, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { bisectState } from "./bisect.ts";
-import { batchProgress, cutCheckWords, runProgress } from "./estimates.ts";
+import { batchProgress, noCheckWords, runProgress } from "./estimates.ts";
 import { isLive, LANES, LANE_TITLES } from "./lanes.ts";
 import type { Index, Snapshot } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
@@ -115,8 +115,8 @@ export function batchView(batch: Batch, index: Index, now: Date): BatchView {
     if (state) view.mark = state.marks[position];
     return view;
   });
-  const cut = cutCheckWords(batch, index.snapshot);
-  const progress = batchProgress(batch, index.run, index.snapshot.runs, index.snapshot.batches, now, cut);
+  const stopped = noCheckWords(batch, index.snapshot);
+  const progress = batchProgress(batch, index.run, index.snapshot.runs, index.snapshot.batches, now, stopped);
   const view: BatchView = {
     ref: batch.ref,
     key: refKey(batch.ref),
@@ -135,13 +135,13 @@ export function batchView(batch: Batch, index: Index, now: Date): BatchView {
       const run = probe.run ? index.run.get(refKey(probe.run)) : undefined;
       const active = probe.status === "queued" || probe.status === "running";
       const probeProgress = run && active ? runProgress(run, index.snapshot.runs, now) : undefined;
-      const words = `first ${probe.prefix} of ${batch.members.length}: ${probeProgress ? probeProgress.words : active && cut !== undefined ? "cut off" : probe.status}`;
+      const words = `first ${probe.prefix} of ${batch.members.length}: ${probeProgress ? probeProgress.words : active && stopped !== undefined ? "not running" : probe.status}`;
       return probeProgress ? { prefix: probe.prefix, status: probe.status, words, progress: probeProgress } : { prefix: probe.prefix, status: probe.status, words };
     });
     view.bisect = { goodPrefix: state.goodPrefix, badPrefix: state.badPrefix, probes };
     if (state.culprit) view.bisect.culprit = changeLinkFor(state.culprit, index);
   }
-  view.words = cut ?? batchWords(batch, view);
+  view.words = stopped ?? batchWords(batch, view);
   return view;
 }
 

@@ -659,6 +659,8 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     const short = effect.sha.slice(0, 7);
     const where = `batch ${effect.batch}, first ${effect.prefix} of its chain (${short})`;
     if (deps.stopped()) return "stop";
+    // GitHub checks this batch now, also one whose check on this machine was cut off before the setting changed.
+    checkEnded(store);
     if (!ci) {
       const reason = `${noCi()}, so ${where} cannot be checked.`;
       sink.note("orchestrator.queue_problem", reason, { batch: effect.batch });

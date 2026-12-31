@@ -10,6 +10,7 @@ import { after, describe, test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import type { Ref } from "../model/types.ts";
+import { buildBoard } from "../core/board.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { applyControl, pauseAtStartup } from "../store/control.ts";
 import type { Store } from "../store/store.ts";
@@ -269,6 +270,9 @@ test("a failed setup in the queue's clone pauses the queue as the setup's failur
   // The pause reason names the outcome only; the output stays in the local note (the Queue page on this machine).
   assert.match(w.driver.pausedWhy() ?? "", /^The check could not be run: Setup failed in the queue's clone on [0-9a-f]{7} \(exit 3\); the output is on Scope Soup's board on laptop-a\. This is the project's setup, not a red check\.$/);
   assert.equal((w.driver.pausedWhy() ?? "").includes("installing"), false);
+  const board = buildBoard(loadSnapshot(w.store, T), new Date(T)).queue.batches[0]!;
+  assert.match(board.words, /^the merge queue paused itself \(Resume on the Merge queue page\): The check could not be run/);
+  assert.equal(board.progress.state, "finished");
   assert.ok(w.notes.some((note) => note.startsWith("orchestrator.queue_problem") && /it has not run in this folder yet\) The setup exited with code 3\. The end of its output:\ninstalling/.test(note)));
 });
 
