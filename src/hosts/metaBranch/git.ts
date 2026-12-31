@@ -242,19 +242,22 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
     const go = (env = extra): Promise<GitOutput> => retryGitOnce(args, () => retrySpawn(`git ${gitCommand(args)}`, () => runOnce(args, input, env)));
     const remote = reach ? remoteAsked(args) : null;
     if (!reach || remote === null) return go();
-    const own = await runOnce(["config", "--get-regexp", OWN_SETTINGS]);
+    const own = await local!(["config", "--get-regexp", OWN_SETTINGS]);
     const env = { ...extra, ...patience(gitCommand(args), { ...(options.env ?? gitEnvironment()), ...extra }, own.stdout.toString("utf8"), reach.silentS) };
     // By its address: two repositories may each have an `origin`, and a remote may get another address. This asks no remote.
-    const key = (await runOnce(["ls-remote", "--get-url", remote])).stdout.toString("utf8").trim() || remote;
+    const key = (await local!(["ls-remote", "--get-url", remote])).stdout.toString("utf8").trim() || remote;
     return reach.guard({ key, name: gitCommand(args) === "clone" ? "the remote" : remote }, () => answers(remote, env), () => go(env));
   };
+  // What is read here first: with the limit of a local command, and tried again as one. The caller's limit is for the remote, and a
+  // look-up that hit it, or an address that was not read, would leave the remote unpaused.
+  const local = reach && gitIn(repoDir, { executable, ...(options.env ? { env: options.env } : {}) });
   // Never with a prompt, which nobody might answer: a remote that wants a password has answered.
   const prober = reach && gitIn(repoDir, { executable, timeoutMs: reach.answerMs });
-  /** Whether the remote answers at all, also with a refusal. */
+  /** Whether the remote answers at all, also with a refusal. A git that failed without a word was ended here: that is no answer. */
   const answers = async (remote: string, env: Record<string, string>): Promise<boolean> => {
     try {
       const said = await prober!(["ls-remote", remote, "HEAD"], undefined, { ...env, LC_ALL: "C" });
-      return said.code === 0 || !noAnswer(said.stderr);
+      return said.code === 0 || (said.stderr !== "" && !noAnswer(said.stderr));
     } catch {
       return false;
     }
@@ -332,7 +335,7 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
   return Object.assign(run, {
     async stop() {
       stopped = true;
-      await Promise.all([...[...running].map((end) => end("was stopped: Scope Soup is stopping")), prober?.stop()]);
+      await Promise.all([...[...running].map((end) => end("was stopped: Scope Soup is stopping")), prober?.stop(), local?.stop()]);
     },
   });
 }
