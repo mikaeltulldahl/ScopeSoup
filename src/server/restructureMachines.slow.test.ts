@@ -196,6 +196,9 @@ for (const name of Object.keys(SITES)) {
       assert.deepEqual(got.map((each) => each.status).sort(), [200, 409], JSON.stringify(got));
       const [won, lost] = got[0]!.status === 200 ? ["laptop-a", got[1]!] : ["laptop-b", got[0]!];
       assert.match(`${lost.code} ${lost.message}`, new RegExp(`^RESTRUCTURE_ELSEWHERE Ada .* on ${won}|^ALREADY_ANSWERED Ada `));
+      // The refused machine may have fetched the meta branch just before the other pushed the line that says the restructuring is done.
+      // Without another fetch its page would still show the proposal.
+      for (const each of [a, b]) await each.fetch?.();
       const items = await a.items();
       assert.deepEqual(tides(items), BOTH);
       assert.equal(titleOf(items, site.subject), "Show the tide chart");
