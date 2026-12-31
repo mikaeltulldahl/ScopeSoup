@@ -369,6 +369,43 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     assert.equal(readPointer(r.home), "scopesoup-0.1.0");
   }));
 
+  for (const first of ["ends", "fails"]) test(`Upgrade again after Cancel, while the first download still runs, is one switch: the first ${first} (#662)`, withWork(async (work) => {
+    const r = rig(work);
+    r.was.triage = true;
+    const answers: ((fails: boolean) => void)[] = [];
+    const { fetch } = r.deps.releases!;
+    const held: typeof fetch = async (url, init) => {
+      const answer = await fetch(url, init);
+      if (String(url).endsWith("/assets/7")) await new Promise<void>((resolve, reject) => answers.push((fails) => (fails ? reject(new Error("the connection broke")) : resolve())));
+      return answer;
+    };
+    // The second pause finds everything paused already, as the real one does.
+    const pause = (): Resume => {
+      const was = r.deps.pause();
+      r.was.triage = false;
+      return was;
+    };
+    const upgrader = createUpgrader({ ...r.deps, pause, releases: { ...r.deps.releases!, fetch: held } });
+    const asked = async (count: number): Promise<void> => {
+      for (let at = 0; at < 100 && answers.length < count; at++) await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.equal(answers.length, count);
+    };
+    await upgrader.check();
+    upgrader.getLatest();
+    await asked(1);
+    upgrader.cancel();
+    upgrader.getLatest();
+    await asked(2);
+    answers[0]!(first === "fails");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual([r.pauses.length, upgrader.view().task?.state], [0, "downloading"], "the cancelled download does nothing more");
+    answers[1]!(false);
+    await upgrader.settled();
+    assert.deepEqual([r.pauses.length, r.restarts.length, readPointer(r.home)], [1, 1, "scopesoup-0.2.0"]);
+    createUpgrader({ ...r.deps, root: join(r.home, "scopesoup-0.2.0"), version: "0.2.0" }).restore();
+    assert.deepEqual(r.resumed.map((what) => what.triage), [true]);
+  }));
+
   test("a check while a newer version is known finds a still newer one (#656)", withWork(async (work) => {
     const r = rig(work);
     let newest = "0.2.0";

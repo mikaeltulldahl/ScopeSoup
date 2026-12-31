@@ -136,7 +136,8 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
   let running: Promise<void> | null = null;
   let waitTimer: unknown;
   let lookTimer: unknown;
-  let cancelled = false;
+  /** The switch that goes on: its own number. A cancelled one finds another here and does nothing more, also when a new one has begun. */
+  let current = 0;
   /** What was running before the pause of the switch under way. */
   let remembered: Resume | null = null;
 
@@ -224,12 +225,12 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
   }
 
   /** Pauses, waits until nothing runs, then copies and switches. */
-  function switchWhenIdle(to: string, kind: "upgrade" | "back", resolve: () => void): void {
+  function switchWhenIdle(to: string, kind: "upgrade" | "back", mine: number, resolve: () => void): void {
     const home = deps.home!;
     remembered = deps.pause();
     const look = (): void => {
       waitTimer = undefined;
-      if (cancelled) return resolve();
+      if (mine !== current) return resolve();
       const busy = deps.busy();
       if (busy) {
         setTask("waiting", `Waiting until nothing runs: ${busy}. Agents and merging are paused, so nothing new starts.`);
@@ -288,7 +289,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     const zip = release.zip!;
     const releases = deps.releases;
     const home = deps.home!;
-    cancelled = false;
+    const mine = ++current;
     setTask("downloading", `Downloading ${zip.name}.`, "upgrade", folderOf(release.version));
     deps.record("scopesoup.upgrade_started", { from: deps.version, to: release.version });
     running = new Promise<void>((resolve) => {
@@ -305,16 +306,16 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
           const file = join(downloads, zip.name);
           writeFileSync(file, bytes);
           try {
-            if (cancelled) return resolve();
+            if (mine !== current) return resolve();
             setTask("downloading", `Checking and unpacking ${zip.name}.`);
             unpackRelease(file, home, { version: release.version, size: zip.size, sha256: sha }, [folder]);
           } finally {
             rmSync(file, { force: true });
           }
-          if (cancelled) return resolve();
-          switchWhenIdle(folderOf(release.version), "upgrade", resolve);
+          if (mine !== current) return resolve();
+          switchWhenIdle(folderOf(release.version), "upgrade", mine, resolve);
         } catch (error) {
-          fail(error);
+          if (mine === current) fail(error);
           resolve();
         }
       })();
@@ -326,15 +327,15 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     const now = view();
     if (!now.back?.can) return now;
     const to = folderOf(now.back.version);
-    cancelled = false;
+    const mine = ++current;
     setTask("waiting", `Going back to ${now.back.version}.`, "back", to);
-    running = new Promise<void>((resolve) => switchWhenIdle(to, "back", resolve));
+    running = new Promise<void>((resolve) => switchWhenIdle(to, "back", mine, resolve));
     return view();
   }
 
   function cancel(): UpgradeView {
     if (task && (task.state === "waiting" || task.state === "downloading")) {
-      cancelled = true;
+      current++;
       if (waitTimer !== undefined) clearTimer(waitTimer);
       waitTimer = undefined;
       // A download pauses nothing yet.
