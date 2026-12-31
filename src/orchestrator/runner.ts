@@ -680,10 +680,10 @@ export function createRunner(deps: RunnerDeps): Runner {
       return live.size;
     },
 
-    async takeWorkspace(item, workspace, branch, head) {
+    async takeWorkspace(item, workspace, branch, head, bring) {
       const config = deps.config();
       if (config.workspaces.kind !== "pool") return null;
-      return takeClone(poolDeps(config), item, workspace, branch, head);
+      return takeClone(poolDeps(config), item, workspace, branch, head, bring && deps.sharedWork?.() === true ? { remote: config.remote } : undefined);
     },
 
     async releaseWorkspace(workspace, reason) {
@@ -856,10 +856,13 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async fetchWork(branch, head, bring) {
       const config = deps.config();
-      // In a pool with no clone that has the branch, the first clone reads the remote; a branch is made there only for a hand-over.
-      const repo = (await repoWithBranch(config, branch)) ?? (config.workspaces.kind === "pool" ? poolRepos(config)[0] ?? null : config.repoPath);
+      // In a pool with no clone that has the branch, the first clone reads the remote, and no branch is made there: that clone may not be
+      // one that can be taken (#618). `takeWorkspace` makes it in the clone it takes.
+      const own = await repoWithBranch(config, branch);
+      const pool = config.workspaces.kind === "pool";
+      const repo = own ?? (pool ? poolRepos(config)[0] ?? null : config.repoPath);
       if (repo === null) return "missing";
-      return fetchWork(git, repo, config.remote, config.mainBranch, branch, head, bring);
+      return fetchWork(git, repo, config.remote, config.mainBranch, branch, head, bring && (own !== null || !pool));
     },
 
     instance: randomUUID(),
