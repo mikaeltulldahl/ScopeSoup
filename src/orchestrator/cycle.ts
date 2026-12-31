@@ -17,6 +17,7 @@ import { duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
 import { childMap, hasLink, linksOf } from "../core/links.ts";
 import { restructuringDecided } from "../core/restructure.ts";
 import { readLinks } from "../store/links.ts";
+import { clock } from "../core/forecast.ts";
 import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
@@ -1793,7 +1794,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   if (session.status === "limit") {
     const notBefore = record.resumeAt ?? later(ctx.at, 30 * 60_000);
     wait(job, notBefore, session.agentSessionId);
-    ctx.commit("orchestrator.limit", `The ${stepAt(job)} session was cut off by the usage limit. It is resumed after ${notBefore}.`, key, { notBefore });
+    ctx.commit("orchestrator.limit", `The ${stepAt(job)} session was cut off by the usage limit. It is resumed after ${clock(new Date(notBefore), new Date(ctx.at))}.`, key, { notBefore });
     return;
   }
   if (session.status === "cancelled") {

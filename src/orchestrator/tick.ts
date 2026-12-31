@@ -1384,12 +1384,15 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stopped = runner.stopAll("Stopped: a person pressed Stop.", stoppedRoles.length === ROLES.length ? undefined : stoppedRoles);
     if (stopped > 0) ctx.commit("orchestrator.stopped", `Stop was pressed. Ended ${plural(stopped, "running session")}.`);
   }
+  const watching = `the project is at ${levelName(0)}: Scope Soup shows the work and starts nothing (raise the level to let it work)`;
   // Only the roles this level uses are named (at level 0 none runs anyway).
   const used = ROLES.filter((role) => STEP_LEVEL[role] <= Math.max(level, 1));
   if ((level > 0 || stoppedRoles.length === ROLES.length) && ROLES.every((role) => control[role] !== "started") && !personWork) {
     const names = used.map((role) => SWITCH_WORDS[role]);
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
-    if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
+    // At level 0 the board shows no switch and no Resume all: only raising the level lets anything go on.
+    if (level === 0) reasons.push("Stop was pressed", watching);
+    else if (stoppedRoles.length === ROLES.length) reasons.push(`Stop was pressed: ${list} ${names.length > 1 ? "are" : "is"} stopped (press Resume all to go on)`);
     else reasons.push(`${list} ${names.length > 1 ? "are" : "is"} paused (press Resume all to go on)${running > 0 ? `; ${plural(running, "running session")} ${running === 1 ? "finishes its" : "finish their"} step` : ""}`);
     report.paused = true;
     return finish();
@@ -1398,7 +1401,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // 3b. The level. Level 0 (Watch) starts no session and merges nothing; the board still syncs, outside the tick.
   if (level === 0) {
-    reasons.push(`the project is at ${levelName(0)}: Scope Soup shows the work and starts nothing (raise the level to let it work)`);
+    reasons.push(watching);
     if (!personWork) return finish();
   }
 
@@ -1406,6 +1409,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const compare = compareItems(config.bugLabels, jobs, items);
   const waiting: { item: WorkItem; job: Job }[] = [];
   const above: string[] = [];
+  // Items triaged in Backlog: why nothing started only while nothing outside Backlog waits (#517).
+  const inBacklog: string[] = [];
   // The jobs whose next step follows within a moment, each with a slot kept for it.
   const keeping: Job[] = [];
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
@@ -1469,7 +1474,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Closed, or put back by a person: a drop that waits for its work to be pushed (#271), and nothing more starts on it.
     if (w.kind !== "start") continue;
     if (w.cause === "backlog") {
-      reasons.push(`${item.ref.id} ${BACKLOG_REASON} before its ${step} step`);
+      inBacklog.push(`${item.ref.id} ${BACKLOG_REASON} before its ${step} step`);
       continue;
     }
     // The review agreed that nothing is left (#386): no session, the Item is closed, whatever holds a session back. A person's In review
@@ -1534,8 +1539,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // Agents start only from To do (#221): with it empty they are idle, and the status line says so.
   const heldInTodo = readiness.held.filter((held) => !held.item.backlog);
   if (waiting.length + fresh.length === 0 && readiness.ready.length === 0 && heldInTodo.length === 0) {
-    const inBacklog = readiness.held.length;
-    reasons.push(`To do is empty${inBacklog > 0 ? ` (${plural(inBacklog, "item")} ${inBacklog === 1 ? "waits" : "wait"} in Backlog for a person to move ${inBacklog === 1 ? "it" : "them"} to To do)` : ""}`);
+    const waits = readiness.held.length;
+    reasons.push(...inBacklog, `To do is empty${waits > 0 ? ` (${plural(waits, "item")} ${waits === 1 ? "waits" : "wait"} in Backlog for a person to move ${waits === 1 ? "it" : "them"} to To do)` : ""}`);
   } else if (waiting.length + fresh.length === 0 && heldInTodo.length > 0) {
     const some = heldInTodo.slice(0, 5).map((held) => `${held.item.ref.id} ${held.reason}`).join(", ");
     reasons.push(`no item is ready (${heldInTodo.length} held: ${some}${heldInTodo.length > 5 ? ", ..." : ""})`);
@@ -1573,6 +1578,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   }
 
   queuedCount = queue.length;
+  // "1 session is running; the 1 session slot is in use" would say one thing twice (#517): the count is said only when it is another one.
+  let slotsNamed: number | undefined;
+  const slotsFull = (count: number): string => {
+    slotsNamed = count;
+    const words = count === 1 ? "the 1 session slot is in use" : `all ${count} session slots are in use`;
+    reasons.push(words);
+    return words;
+  };
   // The waits for resources are said again by this dispatch, for the Items that still wait.
   deps.resources?.clearSessionWaits();
   for (const entry of queue) {
@@ -1677,7 +1690,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!free) {
       // Triage again on Scope Soup's own choice asks for a slot only when one is free.
       if (entry.retriage) continue;
-      reasons.push(slots === 1 ? "the 1 session slot is in use" : `all ${slots} session slots are in use`);
+      slotsFull(slots);
       break;
     }
     // Looked at again here: a claim lost since gave the Item to another machine, and the same files may hold the step now.
@@ -1714,7 +1727,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // The ceiling as it is now, before anything is taken for the start: a person may have lowered it during this tick.
     const ceilingFirst = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
     if (running >= ceilingFirst) {
-      reasons.push(ceilingFirst === 1 ? "the 1 session slot is in use" : `all ${ceilingFirst} session slots are in use`);
+      slotsFull(ceilingFirst);
       break;
     }
     // A unit of each resource the step needs, before its workspace and claim. Without one the item waits and the next may start.
@@ -1842,8 +1855,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         const person = personHolding(store, job.item, at);
         const ceilingNow = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
         if (person || running >= ceilingNow) {
-          const reason = person ? `${entry.item.ref.id} is held by ${person}` : ceilingNow === 1 ? "the 1 session slot is in use" : `all ${ceilingNow} session slots are in use`;
-          reasons.push(reason);
+          const reason = person ? `${entry.item.ref.id} is held by ${person}` : slotsFull(ceilingNow);
+          if (person) reasons.push(reason);
           // A new Item gives back what was taken for it; work under way keeps its claim and clone for its next step.
           if (!entry.job) {
             if (deps.actions.claims) await ctx.act("release the claim", key, () => deps.actions.release(job.item, `${entry.item.ref.id} is not started: ${reason}`));
@@ -1929,7 +1942,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.commit("orchestrator.started", `Started ${label} because ${why}. ${decision.reason}${stepped}`, key, { role: step, session: session.ref.id, model: session.model });
   }
 
-  if (running > 0 && report.started.length === 0) reasons.unshift(`${plural(running, "session")} ${running === 1 ? "is" : "are"} running`);
+  if (running > 0 && running !== slotsNamed && report.started.length === 0) reasons.unshift(`${plural(running, "session")} ${running === 1 ? "is" : "are"} running`);
   return finish();
 }
 

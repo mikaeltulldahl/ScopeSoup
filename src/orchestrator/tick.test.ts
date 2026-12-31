@@ -15,6 +15,7 @@ import type { Change, LogRecord, ScopeSoupEvent, Ref, Session, SessionStatus, Us
 import type { RestructureOp } from "../model/restructure.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { branchQuestion } from "../model/branchQuestion.ts";
+import { clock as clockWords } from "../core/forecast.ts";
 import { buildBoard } from "../core/board.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
@@ -528,6 +529,9 @@ test("level 0 (Watch): no session starts, nothing is handed over, and the idle l
   // Paused, as after every start-up: Resume starts nothing at level 0, so the reason is still the level (#536).
   press(w, "pause");
   assert.equal((await w.run()).idle, report.idle);
+  // After Stop too: the board has no Resume all at level 0.
+  press(w, "stop");
+  assert.equal((await w.run()).idle, "Nothing was started because Stop was pressed; the project is at level 0 (Watch): Scope Soup shows the work and starts nothing (raise the level to let it work).");
   assert.deepEqual([w.events("orchestrator.would").length, roles(w)], [0, []]);
 });
 
@@ -1212,6 +1216,22 @@ test("Stop: nothing starts and running sessions are ended, then continued after 
   assert.equal(w.runner.requests[1]?.attempt, 1);
 });
 
+test("the status line names the slots once, and no Backlog Item as the reason while To do Items wait (#517)", async () => {
+  // Item 1 was triaged in Backlog, as a person asked there; one session runs, and 3 waits in To do.
+  const w = world(config(), [item("1", { backlog: true }), item("2"), item("3")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  saveJobs(w.store, { [refKey(ref("1"))]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") } });
+  assert.deepEqual((await w.run()).started.map((each) => each.item), ["fake:work:2"]);
+  assert.equal((await w.run()).idle, "Nothing was started because the 1 session slot is in use.");
+  // More sessions run than there are slots now: the count says something else, and is said.
+  const source = { current: { config: config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), changed: true } };
+  const two = world({ load: () => source.current }, [item("1"), item("2"), item("3")]);
+  two.store.addUsageSample(usage(0.1, 0.1));
+  await two.run();
+  source.current = { config: config(), changed: true };
+  assert.equal((await two.run()).idle, "Nothing was started because 2 sessions are running; the 1 session slot is in use.");
+});
+
 test("Pause agents: a running session finishes its step and is settled, and nothing new starts until Start agents", async () => {
   const w = world(config(), [item("1"), item("2")]);
   await w.run();
@@ -1452,7 +1472,7 @@ test("dispatch order and slots: triages oldest first; the rest waits for a slot"
   // What the keep-awake decision reads: two running, the third item ready but without a slot.
   assert.deepEqual([report.running, report.queued, report.paused], [2, 1, undefined]);
   const again = await w.run();
-  assert.equal(again.idle, "Nothing was started because 2 sessions are running; all 2 session slots are in use.");
+  assert.equal(again.idle, "Nothing was started because all 2 session slots are in use.");
   assert.equal(w.reasons("orchestrator.idle").at(-1), again.idle);
 });
 
@@ -2094,7 +2114,8 @@ test("a session cut off by the limit is resumed after the reset, not counted as 
   w.store.addUsageSample({ at: new Date(T0).toISOString(), status: "rejected", windows: [{ kind: "five_hour", resetsAt: resumeAt }] });
   const report = await w.run();
   assert.equal(report.wakeAt, resumeAt);
-  assert.match(w.reasons("orchestrator.limit")[0] ?? "", /cut off by the usage limit\. It is resumed after 2026-11-18T11:00:00.000Z/);
+  // As a time of this machine's clock, like the status line's.
+  assert.equal(w.reasons("orchestrator.limit")[0], `The triage session was cut off by the usage limit. It is resumed after ${clockWords(new Date(resumeAt), new Date(T0))}.`);
   w.clock.ms += 3599_000;
   assert.equal((await w.run()).started.length, 0);
   w.clock.ms += 1000;
