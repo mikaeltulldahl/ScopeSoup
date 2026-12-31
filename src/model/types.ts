@@ -506,9 +506,10 @@ export type ParkedAsk =
   | { is: "restructuring"; proposal: Restructuring }
   /**
    * Nothing any more: the answers are in, and the next tick goes on. A person on another machine's board answered it, or here: every one
-   * of several questions, a restructuring decided on this board, a rewrite decided on the host. `reason` says who and what.
+   * of several questions, a restructuring decided on this board, a rewrite decided on the host. `reason` says who and what. `deleted`: a
+   * person deleted the question on the host instead, and the Item starts again at its triage.
    */
-  | { is: "answered-elsewhere" }
+  | { is: "answered-elsewhere"; deleted?: true }
   /**
    * On an issue host (GitHub, Jira) the questions, or the rewrite with its questions, could not be posted for a reason that can change
    * (`retry: "post"`), and the next ticks post them again. `of` is what they ask. Nobody's turn: there is nothing to answer on the host

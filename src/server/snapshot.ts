@@ -145,6 +145,8 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
     const of = parkedAsk(job, item);
     if (of.is !== "answered-elsewhere" && of.is !== "posting") return { subject: job.item, as: "needs-decision", reason: postingWords(job, of, parked.reason), at, ask: { is: "posting", of } };
   }
+  // Deleted on the host: nothing to answer. The job stays until its work is pushed (#634).
+  if (parked.gone) return { subject: job.item, as, reason: `Its question was deleted on ${job.item.host}: it starts again at its triage once its work here is pushed`, at, ask: { is: "answered-elsewhere", deleted: true } };
   const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
   if (elsewhere) return { subject: job.item, as, reason: elsewhere, at, ask: { is: "answered-elsewhere" } };
   const base = { subject: job.item, reason, at, ...(resumesStep(job) ? { canStartOver: true } : {}) };

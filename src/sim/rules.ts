@@ -23,7 +23,7 @@ import { draftAction } from "../core/draftQuestion.ts";
 import { heldForSplit } from "../orchestrator/cycle.ts";
 import { logOf } from "../orchestrator/scope.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
-import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, resumesStep, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, questionsSettled, resumesStep, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
 /** The person who picked the step `role` runs (Triage, In review, Implement anyway), if the job carries that pick. */
@@ -1480,7 +1480,9 @@ export const RULES: Rule[] = [
           // to act (#490). Unless it is a conflict the park's answer takes back to the implementor here, who merges it (#490).
           const parked = parkedOf(i.job);
           const error = failing.lastError ?? "";
-          const toImplementor = !!parked && error.startsWith(MERGE_CONFLICTS) && parked.retry !== "hand-over" && (resumesStep(i.job!) || parked.as === "needs-review");
+          // A question deleted on the host gets no answer (#634).
+          const deleted = isTick(o) && !!questionsSettled(i.job!, i.item)?.withdrawn;
+          const toImplementor = !!parked && !deleted && error.startsWith(MERGE_CONFLICTS) && parked.retry !== "hand-over" && (resumesStep(i.job!) || parked.as === "needs-review");
           const mend = !!parked && !toImplementor && (error.startsWith(MERGE_CONFLICTS) || error.startsWith(CHECKED_OUT));
           const late = !toImplementor && (mend || Date.parse(o.at) - Date.parse(failing.since) >= 10 * 60_000);
           if (late && i.card && i.live.length === 0 && !(i.item.holder && !i.item.holder.actor.bot) && i.card.waits !== "a push that fails") return `${i.id}'s push has failed since ${failing.since}, but the card shows "${i.card.waits ?? i.card.reason}"`;

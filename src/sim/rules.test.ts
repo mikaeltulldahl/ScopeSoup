@@ -855,6 +855,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("H6", before, parkedAt(checkedOut, { as: "escalated", byStep: true }, "a push that fails")), null);
     // A conflict the answer takes back to the implementor here (#490): the question is the turn.
     assert.equal(fires("H6", before, parkedAt(conflicts, { as: "escalated", byStep: true })), null);
+    // Its question was deleted on the host, so no answer takes it there (#634): a person merges.
+    assert.match(fires("H6", before, parkedAt(conflicts, { as: "needs-decision", byStep: true, questions: ["c1"] })) ?? "", /push has failed since/);
+    assert.equal(fires("H6", before, parkedAt(conflicts, { as: "needs-decision", byStep: true, questions: ["c1"] }, "a push that fails")), null);
     // Another failure is shown after 10 minutes, as before.
     assert.equal(fires("H6", before, parkedAt("no network", { as: "escalated", retry: "hand-over" })), null);
   });
