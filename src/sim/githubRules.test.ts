@@ -971,4 +971,21 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 1, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("P3: a rewrite Scope Soup ended on GitHub, whose reply was lost, is not posted again when an Item one of its questions names closes: seed 61086, two machines, shrunk", async () => {
+    await holdsOnMachines("P3", 61086, { machines: 2, items: 4, level: 4, slots: 1, steps: 150, profile: "normal", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "label", v: 167481 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1003", v: 999603 } },
+      { m: 0, kind: "act", a: { kind: "inside-tick", inner: { kind: "answer", item: "1004", v: 636648 } } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1003", act: "delete-comment", v: 731388 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "lost", after: 10 } },
+      { m: 0, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "close", v: 884442 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });

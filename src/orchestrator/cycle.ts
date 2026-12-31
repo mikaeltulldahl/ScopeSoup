@@ -2321,7 +2321,13 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
     const gone = closed(question.duplicateOf ?? question.link?.item);
     return gone ? [{ question, why: `${gone.ref.id} was closed (${gone.state}) since it was asked` }] : [];
   });
-  if (pairs.length === 0 || !(await holdFor(ctx, job))) return false;
+  // Its rewrite comment was decided on the host, by a person or by Scope Soup, which ended it for a deleted comment and lost the reply:
+  // `followRewrite` goes on from that. Asked again here, the person would decide the same rewrite twice (#543). The claim reads the Item, so looked at after it too.
+  const decided = (): boolean => {
+    const id = rewritePosted(job)?.id;
+    return id !== undefined && (store.get<WorkItem>(job.item)?.answers ?? []).some((answer) => answer.to === id);
+  };
+  if (pairs.length === 0 || decided() || !(await holdFor(ctx, job)) || decided()) return false;
   const withdrawn = pairs.map((each) => each.question);
   // A question of the rewrite a person answered already (by its index, under the park withdrawn) is not asked again (#489).
   const item = store.get<WorkItem>(job.item);
