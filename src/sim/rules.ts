@@ -187,6 +187,10 @@ const claimEnds = (i: ItemObs, machine: string | undefined): number | undefined 
 };
 const logLines = (i: ItemObs): LogRecord[] => i.host?.log ?? i.item.log ?? [];
 
+/** When people moved the Item to another lane on other machines' boards, by the log as this machine's store has it. */
+const movedElsewhere = (i: ItemObs, machine: string | undefined): string[] =>
+  (i.item.log ?? []).filter((line) => line.kind === "edited" && !line.by.agent && line.by.machine !== machine && Array.isArray(line.fields.changed) && line.fields.changed.includes("lane")).map((line) => `${line.by.machine} ${line.at}`);
+
 /** Whether another machine's Scope Soup claimed the Item at `ends` or later, and then asked a person or ended a session on it. */
 function wentOnAfter(i: ItemObs, machine: string | undefined, ends: number): boolean {
   const theirs = logLines(i).filter((line) => line.by.agent && line.by.machine !== undefined && line.by.machine !== (machine ?? "laptop-a") && Date.parse(line.at) >= ends);
@@ -1318,8 +1322,10 @@ export const RULES: Rule[] = [
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
         memo.dropped = prev.items.filter(dropsAtTick).map((i) => i.key);
-        // And one the first tick itself reads in Backlog, moved there on another machine meanwhile: its job as the restart left it.
+        // The first tick itself can also read that a person moved the Item to Backlog on another machine (#687). By Item: its job at the
+        // restart, and the moves this machine had read by then.
         memo.jobs = Object.fromEntries(o.items.filter((i) => i.job).map((i) => [i.key, i.job]));
+        memo.movesRead = Object.fromEntries(o.items.map((i) => [i.key, movedElsewhere(i, o.machine)]));
         // A person's Triage pick runs on a blocked Item too (#156): its wait is never the blocker's, before a restart or after it.
         memo.triagePicked = prev.items.filter((i) => pickedFor(i.job, "triage") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
@@ -1356,7 +1362,10 @@ export const RULES: Rule[] = [
         if (((memo.reposts as string[] | undefined) ?? []).includes(i.key)) return null;
         if (((memo.dropped as string[] | undefined) ?? []).includes(i.key) && i.w.kind === "not-started") return null;
         const job = ((memo.jobs as Record<string, Job> | undefined) ?? {})[i.key];
-        if (o.machine && job && i.w.kind === "not-started" && dropsAtTick({ ...i, job }) && o.events.some((e) => e.kind === "orchestrator.job_dropped" && e.subject === i.key && (e.data as { backlog?: unknown }).backlog === true)) return null;
+        const movesRead = ((memo.movesRead as Record<string, string[]> | undefined) ?? {})[i.key] ?? [];
+        // A label changed on GitHub leaves no line in the log.
+        const movedSince = o.github !== undefined || movedElsewhere(i, o.machine).some((at) => !movesRead.includes(at));
+        if (o.machine && job && movedSince && i.w.kind === "not-started" && dropsAtTick({ ...i, job }) && o.events.some((e) => e.kind === "orchestrator.job_dropped" && e.subject === i.key && (e.data as { backlog?: unknown }).backlog === true)) return null;
         // Questions other Items' agents asked about it wait until no session runs on it and nobody holds it: once that ends they are
         // written, whatever ended it.
         // Or the restarts in a row reached the attempts' limit, and a person is asked (a crash at every start must end).

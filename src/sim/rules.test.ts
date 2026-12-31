@@ -878,11 +878,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("G1", "a job is dropped at the first tick after a restart, which reads the Item in Backlog: moved there on another machine (#543)", () => {
     const paused = { triage: "paused", implement: "paused", review: "paused", mergeQueue: "paused" };
     const running = (over: Partial<Job> = {}) => job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), seenInTodo: true, ...over });
-    const run = (over: { backlog?: true; data?: Record<string, unknown>; job?: Job; machine?: string } = {}) => {
-      const on = over.machine === "" ? {} : { machine: "laptop-a" };
-      const had = [item("A-1", { kind: "session", role: "triage" }, { job: over.job ?? running() })];
+    const moved = (machine = "laptop-b", agent = false, changed = ["lane"]) => ({ at: AT, by: { who: agent ? "scopesoup" : "Ada", agent, machine }, kind: "edited", fields: { changed } });
+    const run = (over: { backlog?: true; data?: Record<string, unknown>; job?: Job; machine?: string; log?: ReturnType<typeof moved>[]; read?: ReturnType<typeof moved>[]; github?: true } = {}) => {
+      const on = { ...(over.machine === "" ? {} : { machine: "laptop-a" }), ...(over.github ? { github: {} as Observation["github"] } : {}) };
+      const had = [item("A-1", { kind: "session", role: "triage" }, { job: over.job ?? running(), item: workItem("A-1", { log: over.read ?? [] }) })];
       const events = over.data ? [{ kind: "orchestrator.job_dropped", subject: key("A-1"), data: over.data }] : [];
-      const after = item("A-1", { kind: "not-started" }, { item: workItem("A-1", over.backlog ? { backlog: true } : {}) });
+      const after = item("A-1", { kind: "not-started" }, { item: workItem("A-1", { log: over.log ?? [moved()], ...(over.backlog ? { backlog: true } : {}) }) });
       return fires("G1", obs({ ...on, items: had }), obs({ ...on, action: { kind: "restart" }, switches: paused, items: had }), obs({ ...on, action: tick, switches: paused, items: [after], events: events as unknown as Observation["events"] }));
     };
     const went = { backlog: true };
@@ -893,6 +894,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(run({ backlog: true, data: { by: "Ada" } }) ?? "", lost, "it went for another reason");
     assert.match(run({ backlog: true, data: went, job: running({ pick: { by: "Ada", to: "triage" } }) }) ?? "", lost, "a person picked Triage on it");
     assert.match(run({ backlog: true, data: went, machine: "" }) ?? "", lost, "there is no other machine");
+    assert.match(run({ backlog: true, data: went, log: [] }) ?? "", lost, "nobody moved it");
+    assert.match(run({ backlog: true, data: went, read: [moved()] }) ?? "", lost, "the move was read before the restart");
+    assert.match(run({ backlog: true, data: went, log: [moved("laptop-a")] }) ?? "", lost, "moved on this machine");
+    assert.match(run({ backlog: true, data: went, log: [moved("laptop-b", true)] }) ?? "", lost, "Scope Soup moved it, no person");
+    assert.match(run({ backlog: true, data: went, log: [moved("laptop-b", false, ["title"])] }) ?? "", lost, "another edit");
+    assert.equal(run({ backlog: true, data: went, log: [], github: true }), null, "a label on GitHub leaves no line");
   });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
