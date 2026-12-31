@@ -1505,6 +1505,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         continue;
       }
       const notBefore = waitingOf(job)!.notBefore!;
+      // Another machine has it: its step does not follow here in a moment, so it keeps no slot (#595).
+      const elsewhere = item.holder?.actor.bot === true && holdStands(item.holder, Date.parse(at)) && item.holder.actor.id !== deps.actions.claimant ? item.holder.actor.name : undefined;
+      if (elsewhere !== undefined) {
+        reasons.push(`${item.ref.id} is held by ${elsewhere}`);
+        if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
+        continue;
+      }
       reasons.push(`${item.ref.id} waits until ${clock(new Date(notBefore), new Date(at))} before its ${step} step`);
       // A step that follows within a moment keeps its slot, so work under way is finished before new work starts.
       if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) keeping.push(job);

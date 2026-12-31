@@ -8553,6 +8553,20 @@ test("the gates follow what an Item waits for: a cap is said before the slots, a
   assert.deepEqual((await w.run()).started.map((entry) => `${entry.role} ${entry.item}`), ["triage fake:work:1"]);
 });
 
+test("no slot is kept for a step of an Item another machine has, whatever its timer here says (#595)", async () => {
+  const holder = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(T0 + 3600_000).toISOString() };
+  const w = world(config({ machineName: "laptop-a", settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2", { holder })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(w.clock.ms).toISOString();
+  w.store.tx(() => saveJobs(w.store, {
+    ...loadJobs(w.store),
+    [refKey(ref("2"))]: { item: ref("2"), workspace: workspaceKey(ref("2")), branch: "scopesoup/2", failures: 1, fixRounds: 0, startedAt: at, seenInTodo: true, at: atStep("implement", { is: "waiting", notBefore: new Date(w.clock.ms + 1000).toISOString() }) },
+  }));
+  assert.deepEqual((await w.run()).started.map((entry) => `${entry.role} ${entry.item}`), ["triage fake:work:1"]);
+});
+
 test("a claim lost during the tick frees the slot kept for a step that the same files hold from then on (#542)", async () => {
   const w = world(config({ level: 3, machineName: "laptop-a", settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2"), item("3")]);
   w.claims = true;

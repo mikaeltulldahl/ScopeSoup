@@ -139,7 +139,8 @@ export function waitsFor(input: WaitInput): Wait {
     case "queued":
       return { kind: "queue" };
     case "hand-over":
-      return { kind: "start", role: "hand-over", cause: input.world.workElsewhere ? "elsewhere" : "next" };
+      // Another machine that has the Item makes it, whatever this machine's merge queue switch says (#595).
+      return { kind: "start", role: "hand-over", cause: input.world.claimedElsewhere ? "claim" : input.world.workElsewhere ? "elsewhere" : "next" };
   }
 }
 
