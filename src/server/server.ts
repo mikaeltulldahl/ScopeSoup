@@ -1894,8 +1894,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const [status, code, message] = refusals[before];
       return sendError(response, status, code, message);
     }
-    const decidedThere = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.ask?.is === "answered-elsewhere");
-    if (decidedThere) return sendError(response, 409, "ALREADY_ANSWERED", decidedThere.reason);
+    const there = decidedThere(snapshot, ref);
+    if (there) return sendError(response, 409, "ALREADY_ANSWERED", there);
     const rewrite = parkedRewrite(job)!;
     const parkedReason = parkedOf(job)!.reason;
     const keeps = keepsRecommendations(rewrite, answers);
@@ -2068,7 +2068,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
           // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
           // before this board's store read it (#285), or since this machine's last fetch (#695).
-          if (action === "accept" && newText !== undefined && logs) await readShared();
+          if (action === "accept" && newText !== undefined && logs) {
+            await readShared();
+            const there = decidedThere(snapshotHere(), refKey(subject));
+            if (there) return { refused: { status: 409, code: "ALREADY_ANSWERED", message: there } };
+          }
           const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
           const body = (current.body ?? "").trim();
           // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
@@ -2147,6 +2151,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     };
   }
 
+  /** What a person on another machine answered to the park of `ref`, in words, when this machine has read it and not gone on from it yet. */
+  const decidedThere = (snapshot: Snapshot, ref: string): string | undefined =>
+    (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.ask?.is === "answered-elsewhere")?.reason;
+
   /**
    * A person decides a rewrite of an Item's description that another Item's triage proposed with no question (#171):
    * `{ ref, at, action, text? }`, `at` naming the proposal the page showed. It never touches the Item's job. Accept writes the rewrite
@@ -2162,13 +2170,17 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "at": "when the proposed rewrite was made", "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
+    // What the other machines shared since this one's last fetch, as before an Accept of the Item's own triage's rewrite (#695).
+    if (action === "accept" && items && ref.startsWith(`${items.host}:`)) await readShared();
     const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
     const proposal = readProposedRewrites(store)[ref];
     if (!proposal || proposal.at !== shown) return sendError(response, 409, "NO_REWRITE", `No such proposed rewrite waits on ${ref} (any more): reload the item.`);
     const current = (item.body ?? "").trim();
-    if (action === "accept" && current !== proposal.original) return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} was edited since the rewrite was written: edit or reject it with the new text in view.`);
+    // Accept is for the text the rewrite was made from, compared here and again where it is written over (#695).
+    const changedMeanwhile = `The description of ${subject.id} was edited since the rewrite was written: edit or reject it with the new text in view.`;
+    if (action === "accept" && current !== proposal.original) return sendError(response, 409, "BODY_CHANGED", changedMeanwhile);
     const newText = action === "accept" ? proposal.text : action === "edit" ? (text as string).trim() : undefined;
     const via = `rewrite by ${proposal.askedBy}`;
     const aiLabel = newText !== undefined ? options.aiLabel?.() : undefined;
@@ -2182,8 +2194,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       try {
         if (writable) {
           const patch: WorkPatch = { body: newText, ...(addLabel ? { labels: [...item.labels, addLabel] } : {}) };
-          const done = await write!.editWork!(subject, patch);
-          if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["description", ...(addLabel ? ["labels"] : [])], via, was: current } });
+          const line: LogLineInput = { kind: "edited", by: by(), fields: { changed: ["description", ...(addLabel ? ["labels"] : [])], via, was: current } };
+          await write!.editWork!(subject, patch, { ...(write!.appendLog ? { lines: [line] } : {}), ...(action === "accept" ? { madeFrom: (body: string) => body.trim() === proposal.original } : {}) });
           written = true;
         } else if (describable) {
           if (!(await options.description!.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
@@ -2191,6 +2203,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           if (addLabel && options.labels && subject.host === options.labels.host) await options.labels.change(subject, { add: [addLabel], remove: [] }).catch(() => null);
         } else kept = true;
       } catch (error) {
+        if (error instanceof BodyChanged && writable && action === "accept") {
+          await options.syncNow?.();
+          return sendError(response, 409, "BODY_CHANGED", changedMeanwhile);
+        }
         return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
       }
     }
