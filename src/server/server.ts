@@ -4099,7 +4099,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         : []),
       ...(source && !unread ? [stay > 0 ? `The other ${plural(stay, "open issue")} ${stay === 1 ? "stays" : "stay"} on ${where}, off the board.` : moving.length > 0 ? "No open issue stays behind." : "There are no open issues to move."] : []),
       `Other machines then need their own name, email and id prefix ("Set up this machine for the meta branch") before their agents start.`,
-      `Agents here stay paused: restart Scope Soup, then press Start.`,
+      `Agents here stay paused: restart Scope Soup, then press Resume all.`,
     );
     const listed = source ? { items: open.map(({ id, title }) => ({ id, title })) } : {};
     if (body.confirm !== true) return sendJson(response, 200, { problems, lines, ...listed });
@@ -4107,7 +4107,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     let moved: MoveBackReport | undefined;
     const actor = person ?? "board";
     // No new session starts on this machine from here. The old host is read until Scope Soup starts again, so after a move back that
-    // succeeded the switches stay paused (a person presses Start after the restart); they are put back only when it stops.
+    // succeeded the switches stay paused (a person presses Resume all after the restart); they are put back only when it stops.
     const paused = pauseRemembering(store, now().toISOString(), "connect", actor);
     const resume = () => startAgain(store, paused, now().toISOString(), "connect", actor);
     if (moving.length > 0 && source && from && meta && options.metaBranch) {
@@ -4566,7 +4566,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const { hold, moves, remote } = await menuParts(snapshot, page);
         const drop: DropView = {
           lane: page.lane,
-          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          item: { state: page.item.state, ...(page.item.backlog ? { backlog: true as const } : {}), label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
           bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
           sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
           canEdit: (ours && items.write.editWork !== undefined) || onHost,

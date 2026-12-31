@@ -337,8 +337,9 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       cancelled = true;
       if (waitTimer !== undefined) clearTimer(waitTimer);
       waitTimer = undefined;
+      // A download pauses nothing yet.
+      setTask("failed", remembered ? "Cancelled. Agents and merging stay paused: press Resume all to go on." : "Cancelled. Nothing was paused.");
       remembered = null;
-      setTask("failed", `Cancelled. Agents and merging stay paused: press Start to go on.`);
       deps.record("scopesoup.upgrade_cancelled", { to: task.to });
     }
     return view();
