@@ -317,6 +317,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A3", view(two, tick), view(three, { kind: "sync" })), null);
     assert.match(fires("A3", view(two, tick), view(three, { kind: "sync" }), view(three, tick)) ?? "", /none of them open on the host/);
   });
+  it("A3", "a newer set of another machine, answered before this one read it: excused until a tick has read it (#665)", () => {
+    const b = { who: "scopesoup", agent: true, machine: "laptop-b" };
+    const asked = (set: string) => ({ at: AT, by: b, kind: "question", fields: { question: `Q${set}`, set: `${set}@${AT}` } });
+    const parked = job("A-1", { parks: 2, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Q2", at: AT } } });
+    const two = workItem("A-1", { log: [asked("2")] });
+    const three = workItem("A-1", { log: [asked("2"), asked("3")] });
+    const view = (store: WorkItem, action: Action, host = three) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: store, host, job: parked })] });
+    assert.equal(fires("A3", view(two, { kind: "sync" }), view(two, tick)), null);
+    assert.match(fires("A3", view(two, { kind: "sync" }), view(two, tick, two)) ?? "", /none of them open on the host/, "no newer set");
+    assert.match(fires("A3", view(three, { kind: "sync" }), view(three, tick)) ?? "", /none of them open on the host/, "read before the tick");
+  });
   it("A4", "a step started while W waited for a switch", () => {
     const before = obs({ items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);

@@ -371,6 +371,10 @@ export const RULES: Rule[] = [
           const readOthers = others(before);
           const otherSets = others(i.host);
           if (o.machine && otherSets.length > 0 && (!isTick(o) || otherSets.some((set) => !readOthers.includes(set)))) return null;
+          // The same when that set has been answered meanwhile: this machine has read neither (#665).
+          const sets = (w: ItemObs["item"] | undefined): unknown[] => (w?.log ?? []).filter((line) => line.kind === "question" && line.by.agent && !!line.by.machine && line.by.machine !== o.machine && line.fields.set !== undefined).map((line) => line.fields.set);
+          const readSets = sets(before);
+          if (o.machine && before && sets(i.host).some((set) => set !== parkSet && !readSets.includes(set))) return null;
           // Closed on another machine, which ends its questions: this machine's job closes once it reads the close.
           if (o.machine && (i.host.state === "done" || i.host.state === "abandoned")) return null;
           // Closed and reopened since the park, read by a fetch here (#299): the close ended its questions, and the next tick that starts
