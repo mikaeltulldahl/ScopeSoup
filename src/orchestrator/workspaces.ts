@@ -21,6 +21,7 @@ import { BRANCH_PREFIX, PathRefused, realish, samePath, workspaceKey } from "./p
 import { slotPathFor } from "./slots.ts";
 import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } from "./leftovers.ts";
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
+import { sessionProcess } from "./process.ts";
 import type { Git, ProcessControl } from "./process.ts";
 import { catchUpBranch, catchUpHeld, operationInProgress, startOf } from "./worktree.ts";
 
@@ -208,7 +209,7 @@ export interface PoolDeps {
   /** ISO 8601. */
   at: string;
   /** To see that the root process of each of the item's sessions has ended. Without it a freed clone's leftovers are never discarded. */
-  processes?: Pick<ProcessControl, "isAlive">;
+  processes?: Pick<ProcessControl, "isAlive" | "bootTimeMs" | "startTimeMs">;
   /** The most a record of discarded leftovers may copy. Default RECORD_CAP_BYTES; tests make it small. */
   recordCapBytes?: number;
   /** How one untracked file is removed. Default `rmSync`; tests make it fail. */
@@ -455,7 +456,9 @@ async function notOwnLeftovers(deps: PoolDeps, workspace: string, holding: Holdi
     // Sessions since the item took this clone ran in it (an item holds one clone at a time). Only the root process is checked.
     if (session.pid !== undefined && session.startedAt >= holding.at) {
       ran = true;
-      if (processes.isAlive(session.pid)) return `process ${session.pid} of the session ${session.ref.id} is still there`;
+      const { state } = await sessionProcess(processes, session);
+      if (state === "own") return `process ${session.pid} of the session ${session.ref.id} is still there`;
+      if (state === "unknown") return `process ${session.pid} is there, and whether it is the session ${session.ref.id}'s cannot be told, since its start time cannot be read`;
     }
   }
   if (!ran) return `no session of ${holding.item} ran in the clone since it was taken, so the changes are not a session's`;

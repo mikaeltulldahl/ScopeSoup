@@ -317,6 +317,9 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
     ],
   });
   assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["nobody", "open pull request by ada; Scope Soup does not review it"]);
+  // In Backlog too: a move to To do would start nothing, as the pull request covers the Item.
+  const inBacklog = { ...snap, works: [work(1, { backlog: true })] };
+  assert.equal(turnOf(inBacklog, 1).reason, "open pull request by ada; Scope Soup does not review it");
   assert.equal(turnOf(snap, 2).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 3).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
