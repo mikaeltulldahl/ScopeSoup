@@ -321,7 +321,21 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
   const { actions, store } = ctx.deps;
   const holder = store.get<WorkItem>(job.item)?.holder;
   if (!holder?.actor.bot || holder.actor.id === actions.claimant || !holdStands(holder, Date.parse(ctx.at))) return false;
+  if (asksLate(ctx, job)) {
+    // Ended in the log: nobody is asked what no work waits for.
+    const why = `${holder.actor.name} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
+    const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
+    if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
+    // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
+    if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item), { holder: holder.actor.id });
+  }
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
+}
+
+/** Whether the job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`). */
+export function asksLate(ctx: Context, job: Job): boolean {
+  const set = parkedOf(job) ? parkSet(job) : undefined;
+  return set !== undefined && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.late && question.set === set);
 }
 
 const RESTARTED = "a person started it again on a board since its last session";
@@ -389,7 +403,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (askedBy === "any-machine" || own(question.by)));
+  const open = (item.openQuestions ?? []).filter((question) => (!question.proposal || question.late) && question.set === set && (askedBy === "any-machine" || own(question.by)));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, ...naming(asked) });
@@ -408,7 +422,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
  */
 export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
-  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
+  if (claimant && (item.openQuestions ?? []).some((question) => !question.late && question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   return undefined;
 }
 
