@@ -401,11 +401,15 @@ function progressTurn(situation: Situation, w: Wait, ctx: TurnContext): Draft {
   return startTurn(w, { lead: "marked In progress", free: "marked In progress; waiting for a free agent slot, ahead of To do" }, situation, ctx);
 }
 
+/** A pull request that is not an item branch and was not handed back is not Scope Soup's to review. */
+function notReviewed(change: Change): boolean {
+  return change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL);
+}
+
 function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnContext): Draft {
   const { session } = situation;
   const since = change.updatedAt;
-  // A pull request that is not an item branch and was not handed back is not Scope Soup's to review.
-  if (change.branch !== undefined && !change.branch.startsWith(ITEM_BRANCH_PREFIX) && !(change.labels ?? []).includes(HANDBACK_LABEL)) {
+  if (notReviewed(change)) {
     return { actor: "nobody", tone: "waiting", since, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it` };
   }
   if (w.kind !== "start") return { actor: "agent", tone: "waiting", since, reason: "the next tick goes on with it" };
@@ -623,8 +627,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   const w = cardWait(situation, ctx);
   if (lane === "backlog") return waitsInBacklogTurn(situation, w, ctx);
-  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221).
-  if (w.kind === "not-started" && item.backlog) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
+  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221). A person's own pull request covers the Item in To
+  // do too, so the move would change nothing: the card names that instead.
+  if (w.kind === "not-started" && item.backlog && !(change && notReviewed(change))) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
   // Its open blockers and its open children hold it alike (#386).
   if (w.kind === "blocker" && lane !== "queued" && lane !== "checking") {
     // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (#422): only a person ends that.
