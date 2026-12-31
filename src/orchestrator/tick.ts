@@ -31,7 +31,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -49,7 +49,7 @@ import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
 import { driveQueue, settleQueueBelowLevel4 } from "./queueMerge.ts";
-import { checkHoldings, readHoldings, WorkNotFound } from "./workspaces.ts";
+import { checkHoldings, ClonesRefused, readHoldings, WorkNotFound } from "./workspaces.ts";
 import { awaitsImplement, retriageCandidate, triagingOn, recheckPromptText, staleTriage, startRecheck } from "./recheck.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { clock } from "../core/forecast.ts";
@@ -890,8 +890,13 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
   if (config.workspaces.kind === "pool" && !readHoldings(store).holdings[job.workspace]?.held) {
     let wait: string | null;
     try {
-      wait = await runner.takeWorkspace(job.item, job.workspace, job.branch, job.head);
+      wait = await runner.takeWorkspace(job.item, job.workspace, job.branch, job.head, true);
     } catch (error) {
+      if (error instanceof ClonesRefused) {
+        // A person is asked only by the machine that holds the Item, as below.
+        if (await holdFor(ctx, job)) await parkClones(ctx, job, error);
+        return;
+      }
       if (error instanceof WorkNotFound) {
         backToImplement(ctx, job, `The hand-over of ${item.ref.id} is not done: ${error.message}.`);
         return;
@@ -902,6 +907,18 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
       ctx.say("orchestrator.workspace_wait", `The hand-over of ${item.ref.id} waits: ${wait}. It goes on when a clone is free.`, key);
       return;
     }
+  }
+  // Where work is shared, an approved change is not handed to the queue before the remote can be read, as commits may have been pushed to its branch (#619): it
+  // stays owed, said once.
+  if (readsBeforeQueue(ctx, job)) {
+    try {
+      await runner.pushedHead?.(job.branch);
+    } catch (error) {
+      if (jobNow(store, ctx.jobs, key) !== job) return;
+      if (error instanceof RemoteUnread) return waitForRemote(ctx, job, errorText(error));
+    }
+    if (jobNow(store, ctx.jobs, key) !== job) return;
+    remoteRead(ctx, job);
   }
   // An answer to a failed hand-over came from a wait that held no claim (#271): the Item is claimed before the hand-over again.
   if (await claimHere(job)) await retryHandOver(ctx, job, item);
@@ -1690,8 +1707,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const head = step === "review" || (step === "implement" && job.resumeWith !== undefined) ? job.head : undefined;
       let noWorkspace: string | null;
       try {
-        noWorkspace = await runner.takeWorkspace(job.item, job.workspace, job.branch, head);
+        noWorkspace = await runner.takeWorkspace(job.item, job.workspace, job.branch, head, step === "review");
       } catch (error) {
+        if (error instanceof ClonesRefused) {
+          // Only the machine that holds the Item asks a person: another may be at work on it, by its own clock.
+          if (await holdFor(ctx, job)) await parkClones(ctx, job, error);
+          continue;
+        }
         if (error instanceof WorkNotFound) {
           backToImplement(ctx, job, `${label} does not start: ${error.message}.`);
           continue;
@@ -1709,6 +1731,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (step === "review" && !job.nothingLeft) {
         const empty = await emptyBranch(ctx, job);
         if (empty) {
+          // On the remote, and the branch here could not be moved to it (#618): a person frees it, nothing is implemented again.
+          const held = await workNotMoved(ctx, job);
+          if (held) {
+            if ("ask" in held) {
+              if (await holdFor(ctx, job)) await parkToRepeat(ctx, job, held.ask);
+            } else ctx.say("orchestrator.remote_wait", `${label} waits: ${held.wait}.`, key);
+            continue;
+          }
           backToImplement(ctx, job, `${label} does not start: ${empty}`);
           continue;
         }
