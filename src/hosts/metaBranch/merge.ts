@@ -155,8 +155,8 @@ export interface TreeMerge {
  * - A path only this side changed takes this side's entry.
  * - `log.jsonl` changed on both sides: both sets of lines (`mergeLogs`).
  * - `item.md` changed on both sides, differently: a real conflict. The other side's version stays
- *   in `item.md`; this side's goes to `item.conflict-<blob>.md` beside it. Neither is lost. A person who settled a conflict with the
- *   version in `item.md` chose it too, though the file did not change (#676).
+ *   in `item.md`; this side's goes to `item.conflict-<blob>.md` beside it. Neither is lost. Settling a
+ *   conflict by keeping the version in `item.md` counts as changing it (#676).
  * - A conflict file this side removed (a resolution) is removed; one the other side added stays.
  * - `settings/settings.json` changed on both sides: the values this side changed, made again on the other side's.
  * - Anything else changed on both sides is not Scope Soup's to merge: a problem.
@@ -165,7 +165,7 @@ export interface TreeMerge {
 export function mergeTrees(base: Files, ours: Files, theirs: Files, text: (sha: string) => string): TreeMerge {
   const result: TreeMerge = { changes: new Map(), conflicts: [], problems: [] };
   const paths = new Set([...base.keys(), ...ours.keys()]);
-  // Whether a side removed a version put aside of an Item: a person settled its conflict there, also when `item.md` stayed as it was.
+  // The ids of the Items whose conflict a person settled on `side`: a version put aside is gone there. Their `item.md` may be unchanged.
   const settledBy = (side: Files): Set<string> => new Set([...base.keys()].filter((path) => itemPath(path)?.file === "conflict" && !side.has(path)).map((path) => itemPath(path)!.id));
   const [mineSettled, otherSettled] = [settledBy(ours), settledBy(theirs)];
   for (const path of [...paths].sort()) {
@@ -174,6 +174,7 @@ export function mergeTrees(base: Files, ours: Files, theirs: Files, text: (sha: 
     const other = theirs.get(path);
     if (same(mine, other)) continue; // both made the same change
     const kind = itemPath(path);
+    // An unchanged `item.md` is still a person's choice on a side that settled the conflict.
     const chose = (settled: Set<string>): boolean => kind?.file === "item.md" && !!mine && !!other && settled.has(kind.id);
     if (same(was, mine) && !chose(mineSettled)) continue; // this side did not change it
     if (same(was, other) && !chose(otherSettled)) {
