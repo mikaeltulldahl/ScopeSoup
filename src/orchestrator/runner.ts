@@ -724,20 +724,23 @@ export function createRunner(deps: RunnerDeps): Runner {
       return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)));
     },
 
-    async unpushed(branch, workspace) {
+    async unpushed(branch, workspace, known) {
       const config = deps.config();
       const strict = deps.sharedWork?.() === true;
       // With no job's workspace (an owed push), or no holding naming the branch (the store was lost, say), every clone of the pool that
       // has it is looked at.
       const repo = workspace === undefined && config.workspaces.kind === "pool" ? null : branchRepo(config, branch);
       if (repo === null) {
+        let unread: unknown;
         for (const each of poolRepos(config)) {
           try {
             if ((await localBranches(git, each, branch)).has(branch) && (await unpushedCommits(git, each, config.mainBranch, config.remote, branch, strict))) return true;
-          } catch {
-            return true;
+          } catch (error) {
+            if (!known) return true;
+            unread ??= error;
           }
         }
+        if (unread !== undefined) throw unread;
         return false;
       }
       if (await unpushedCommits(git, repo, config.mainBranch, config.remote, branch, strict)) return true;
