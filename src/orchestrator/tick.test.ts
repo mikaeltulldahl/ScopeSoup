@@ -9242,6 +9242,16 @@ test("with the git remote gone, cards wait for it and not for a slot, and the st
   assert.ok(reasons().every((reason) => !/git remote/.test(reason)));
 });
 
+test("a claim that another machine won names that machine, and nothing says that the git remote could not be reached (#646)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.store.addUsageSample(usage(0.1, 0.1));
+  w.claim = { won: false, why: "scopesoup on laptop-b claimed it first" };
+  assert.equal((await w.run()).idle, "Nothing was started because 1 is not started here: scopesoup on laptop-b claimed it first.");
+  assert.equal(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()).unreachable, undefined);
+});
+
 test("an owed hand-over whose switch is off says so, not that the remote it could not read before is still away (#542)", async () => {
   for (const level of [4, 2] as const) {
     const w = world(config(level === 4 ? { level, ...MERGES } : { level }), [reviewedOnB()]);
