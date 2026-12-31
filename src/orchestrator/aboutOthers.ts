@@ -297,7 +297,7 @@ export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): str
 export function workingWhy(by: { busy?: (ref: Ref) => boolean; claimant?: string | undefined; at: string }, item: WorkItem, job: Job | undefined): string | null {
   const holder = item.holder && holdStands(item.holder, Date.parse(by.at)) ? item.holder.actor : undefined;
   // Another machine's agent keeps its work from being taken as a person does; this machine's own claim does not.
-  const w = workWait(item, job, { held: holder !== undefined && !(holder.bot && holder.id === by.claimant), chat: by.busy?.(item.ref) === true });
+  const w = workWait(item, job, { takenByOther: holder !== undefined && !(holder.bot && holder.id === by.claimant), chat: by.busy?.(item.ref) === true });
   if (w.kind === "person" && w.why === "holds") return `it is held by ${holder!.name}`;
   if (w.kind === "person" && w.why === "chat") return "a person is talking to one of its sessions";
   if (w.kind === "session") return `its ${w.role} session runs`;
