@@ -1,5 +1,6 @@
-// Random runs in which the person often presses Start over on an Item parked at its implement step, also while its implementor holds for a
-// quick answer (`startsOver`, #629, #634). The other profiles hardly press it. One machine and several, with all rules.
+// Random runs in which, whenever an Item is parked at its implement step with no answer yet, every second step on average is a person's
+// Start over on it, also while its implementor holds for a quick answer (`startsOver`, #629, #634). Such an Item is rare in the runs, so
+// most seeds press it once at most; the other profiles hardly press it. One machine and several, with all rules.
 //
 // Three seeds by default, each with a Start over during a hold; seeds 1 to 60 with several machines and 1 to 40 with one under
 // SCOPESOUP_LONG=1. SCOPESOUP_SIM_SEED=17 plays that seed alone on both; SCOPESOUP_SIM_TRACE=1 prints every step.
