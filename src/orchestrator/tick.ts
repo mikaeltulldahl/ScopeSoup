@@ -42,6 +42,7 @@ import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
 import { adoptStored, changedMeanwhile, dropUnreadable, jobNow, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, LINKS_WRITING_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
+import { WriteLater } from "../ports/host.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
@@ -1334,6 +1335,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   let waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
   const caps = waitingCaps(config);
   const capWaits = new Set<string>();
+  // The Items not started as the git remote could not be read or written.
+  const remoteWaits = new Set<string>();
   let retriageShare: RetriageBudget | undefined;
   const finish = (): TickReport => {
     const ceiling = config.settings.maxParallelSessions.value;
@@ -1344,8 +1347,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const { allow, resumeAt, stopRunning } = usageDecision(store, config, role, at, running, deps.machine);
       return !allow && (resumeAt || stopRunning) ? [[role, resumeAt ? { resumeAt } : {}] as const] : [];
     });
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], ...(remoteWaits.size > 0 ? { remoteAway: true as const } : {}), retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
+    // Once, however many Items wait for it; git's own words are in Activity (#646).
+    if (remoteWaits.size > 0) reasons.push(`the git remote could not be read or written; ${plural(remoteWaits.size, "item")} ${remoteWaits.size === 1 ? "waits" : "wait"} for it`);
     if (capWaits.size > 0) report.capped = [...capWaits];
     // A blocker this tick closed (the store has it at once) frees what waited for it in this tick.
     noteBlockersChanged(ctx, seq0);
@@ -1523,7 +1528,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Last, as it asks git; a paused role's step is asked for too, bringing nothing, so that its card knows when the role goes on.
     const away = await workHere(ctx, job, stepAt(job) === "review" && w.cause !== "switch");
     if (away !== null && w.cause !== "switch") {
-      reasons.push(`${item.ref.id} waits: ${away}`);
+      if (job.remoteUnread) remoteWaits.add(key);
+      else reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
     }
     waiting.push({ item, job });
@@ -1759,9 +1765,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           continue;
         }
         noWorkspace = `its workspace could not be prepared: ${errorText(error)}`;
+        if (error instanceof RemoteUnread) remoteWaits.add(key);
       }
       if (noWorkspace) {
-        reasons.push(`${entry.item.ref.id} waits: ${noWorkspace}`);
+        if (!remoteWaits.has(key)) reasons.push(`${entry.item.ref.id} waits: ${noWorkspace}`);
         ctx.say("orchestrator.workspace_wait", `${label} waits: ${noWorkspace}.`, key);
         heldForClone++;
         continue;
@@ -1782,11 +1789,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           claimed = await deps.actions.claim(job.item, until, at);
         } catch (error) {
           claimed = { won: false, why: `the claim could not be written: ${errorText(error)}` };
+          if (error instanceof WriteLater) remoteWaits.add(key);
         }
         if (!claimed.won) {
           // Another machine holds the item (or the claim cannot be shared): the workspace taken for it goes back.
           const reason = `${entry.item.ref.id} is not started here: ${claimed.why}`;
-          reasons.push(reason);
+          if (!remoteWaits.has(key)) reasons.push(reason);
           ctx.say("orchestrator.claim_lost", `${label} does not start: ${claimed.why}.`, key);
           if (!entry.job) await ctx.act("free the workspace of an item held elsewhere", key, () => runner.releaseWorkspace(job.workspace, reason));
           // Work under way here, and another machine's Scope Soup won the Item (after a person's answer, or once this machine's claim
@@ -1892,7 +1900,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       } catch (error) {
         // Not known whether another machine pushed the Item's work: it waits for the remote, with nothing counted against it (#271).
         if (error instanceof RemoteUnread) {
-          reasons.push(`${entry.item.ref.id} waits: ${error.message}`);
+          remoteWaits.add(key);
           ctx.say("orchestrator.remote_wait", `${label} waits: ${error.message}.`, key);
           continue;
         }

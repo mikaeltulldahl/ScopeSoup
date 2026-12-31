@@ -56,6 +56,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(idle ? { idle } : {}),
     ...(paced ? { paced } : {}),
     ...(pacing?.budgetHeld ? { budgetHeld: pacing.budgetHeld } : {}),
+    ...(pacing?.remoteAway ? { remoteAway: true as const } : {}),
     // Counted as the tick counts it before a new start, from the store as it is now.
     ...(pacing?.caps ? { waiting: { count: waitingForPerson(store.list<WorkItem>("work"), loadJobs(store)), caps: pacing.caps } } : {}),
     ...(() => {
