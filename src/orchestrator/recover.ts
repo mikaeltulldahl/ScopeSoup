@@ -225,9 +225,9 @@ function fromSet(job: Job, question: OpenQuestion): string {
 }
 
 /**
- * For a GitHub or Jira Item now that Scope Soup may write to its host: a question it asked while it might not (#551) is only in Scope Soup's
- * record, not in a comment, and may still wait for a person. Then this is the Item with that record as its log, as it was read then. Undefined
- * when no such question waits: it is a comment by now, something newer was asked or answered on the host, or the work went on or started again. Pure.
+ * For a GitHub or Jira Item read with writes on: the Item with Scope Soup's record as its log, when the record holds a question that was asked
+ * with writes off and still waits for an answer (#551). Such a question is in no comment, so nobody can answer it on the host. Undefined when none
+ * waits: it was posted as a comment since, something newer was asked or answered on the host, or the work went on or started again. Pure.
  */
 export function askedWhileWritesOff(item: WorkItem): WorkItem | undefined {
   const log = item.hostRecord?.log ?? [];

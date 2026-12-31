@@ -76,9 +76,10 @@ export function withLogLines(item: WorkItem, lines: readonly LogRecord[]): WorkI
 }
 
 /**
- * Whether writes to a GitHub or Jira `host` were turned on or off since the store read its open issues (#551). With writes off an issue has
- * Scope Soup's own record of it as its log, with writes on it has none. A sync reads only the issues that changed on the host, so the others would keep the old
- * form, and what the agents asked or decided could be missing: when this is true, the first sync reads every issue.
+ * Whether the store holds open issues of a GitHub or Jira `host` that were read before its writes were turned on or off (#551). With writes off,
+ * `log` of an issue is Scope Soup's record of it; with writes on, `log` is absent and the record is in `hostRecord`. An incremental sync reads
+ * only issues that changed on the host, so the others would keep the old form, without the questions and decisions of the record. When this is
+ * true, the first sync must be a full one.
  */
 export const readBeforeWritesSwitched = (host: Host, items: readonly WorkItem[]): boolean =>
   items.some((item) => isIssue(item) && item.ref.host === host.info.id && item.state !== "done" && item.state !== "abandoned" && (host.info.logOnly ? !item.log && (item.hostRecord?.log.length ?? 0) > 0 : item.log !== undefined));
