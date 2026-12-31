@@ -198,15 +198,25 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       }
       if (!write?.appendLog) return { won: true };
       const me = host.info.machine ? `${SCOPESOUP.who}@${host.info.machine}` : undefined;
-      // Look before writing: a claim written over another machine's live claim would only be ordered by the two clocks.
-      const read = await host.work?.getWork(item);
+      const others = (holder: WorkItem["holder"]): boolean => !!holder && !!me && holder.actor.id !== me && holdStands(holder, Date.parse(at));
+      const stands = (holder: WorkItem["holder"]): boolean => !!holder && holder.actor.id === me && holdStands(holder, Date.parse(at));
+      // Look before writing: a claim written over another machine's live claim would only be ordered by the two clocks. The host reads a
+      // copy that may be a minute old, so what the others shared is fetched first (#674): not for a renewal of a claim that stands, where
+      // only a person can have come between, whom `unlessHeld` finds.
+      let read = stands(deps.store.get<WorkItem>(item)?.holder) ? await host.work?.getWork(item) : undefined;
+      let unread: string | undefined;
+      if (!stands(read?.holder)) {
+        unread = await host.work?.share?.();
+        read = await host.work?.getWork(item);
+      }
       const before = read?.holder;
-      if (before && me && before.actor.id !== me && holdStands(before, Date.parse(at))) {
+      if (others(before)) {
         // Read into the store, as a claim that lost after its write is: this machine shows who holds it now (a person's claim made on
         // another machine, #256), not a wait for a slot that the next tick tries to fill again.
         deps.store.put(read!, "sync", new Date().toISOString());
-        return { won: false, why: `held by ${before.actor.name}` };
+        return { won: false, why: `held by ${before!.actor.name}` };
       }
+      if (unread !== undefined) throw new WriteLater(`the claim could not be shared with the other machines (${unread})`);
       // A claim written in the same second as an earlier identical one (a release and a claim again within one tick, which every wait
       // for a person's answers makes, #271) is that line again, which the fold drops (#243). So its `until` is set past this machine's
       // claims written since (each `until` this far out was written this second or later), which makes it a line of its own. Nobody
@@ -216,16 +226,17 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         const lasts = new Date(Date.parse(until) + (since + attempt) * 1000).toISOString();
         // Other machines see the claim only once it is shared; one that is not shared protects nothing, and must not take the Item from
         // the machine that has it when it is pushed later (#565): also not a renewal, once the claim it renews ran out and another took it.
-        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, { onlyShared: true }).catch((error: unknown) => {
+        const outcome = await write.appendLog(item, { kind: "claimed", by: SCOPESOUP, fields: { until: lasts } }, { onlyShared: true, unlessHeld: others }).catch((error: unknown) => {
           if (error instanceof WriteLater) return { shared: "pending" as const, problem: error.message };
           throw error;
         });
         if (outcome.shared === "pending") {
-          // The pushes that were refused brought the others' lines: they may say who has it.
+          // The pushes that were refused brought the others' lines: they may say who has it. A claim among them counts as first, whatever the
+          // clocks say: its machine may have read it back and started.
           const now = await host.work?.getWork(item);
-          if (now?.holder && me && now.holder.actor.id !== me && holdStands(now.holder, Date.parse(at))) {
+          if (now && others(now.holder)) {
             deps.store.put(now, "sync", new Date().toISOString());
-            return { won: false, why: `held by ${now.holder.actor.name}` };
+            return { won: false, why: `held by ${now.holder!.actor.name}` };
           }
           // Nobody else has it, so it is not lost: it is tried again, and work under way goes on under the claim that stands.
           throw new WriteLater(`the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}`);
@@ -326,10 +337,10 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     // through. New text is made inert like all host text. Not on a host that keeps its own log (meta branch): the board writes there.
     ...(write?.editWork && !write.appendLog
       ? {
-        async replaceDescription(item: Ref, text: string) {
+        async replaceDescription(item: Ref, text: string, madeFrom?: (body: string) => boolean) {
           if (!mine(item)) return false;
           const was = wasSha(item);
-          await write.editWork!(item, { body: inertText(text) });
+          await write.editWork!(item, { body: inertText(text) }, madeFrom && { madeFrom });
           const round = rewriteOf(loadJobs(deps.store)[refKey(item)])?.round;
           await logOnHost(item, "edited", { changed: ["description"], via: round ? `triage, round ${round}` : "triage", wasSha: was });
           return true;
@@ -352,7 +363,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             },
           }
           : {}),
-        async editItem(item: Ref, patch: WorkPatch) {
+        async editItem(item: Ref, patch: WorkPatch, madeFrom?: (body: string) => boolean) {
           if (!mine(item)) return false;
           const inert: WorkPatch = { ...patch };
           if (patch.body !== undefined) inert.body = inertText(patch.body);
@@ -368,7 +379,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             const hadParent = deps.store.get<WorkItem>(item)?.parent;
             try {
               // A parent the host cannot keep goes in the records, from inside the write (Jira, #386).
-              await write.editWork!(item, inert);
+              await write.editWork!(item, inert, madeFrom && { madeFrom });
             } finally {
               // Read back whatever the write did, so the store and the next request see the host as it is; the parents too, which count
               // their children on the host.

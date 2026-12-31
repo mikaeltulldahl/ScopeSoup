@@ -282,6 +282,9 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   assert.equal(turnOf({ ...paused, review: "paused", paused: true }, 2).reason, "waits to be handed to the merge queue, which is paused (Resume on Merge queue)");
   // The merge queue on, the hand-over waits for the tick (a free clone, its claim): it is not in the queue yet.
   assert.equal(turnOf({ ...owed, level: 4 }, 2).reason, "waits to be handed to the merge queue");
+  // The remote cannot be read (#619): the card says so, and nobody is asked.
+  const unread = turnOf({ ...owed, level: 4, jobs: [{ ...owed.jobs![0]!, remoteUnread: { since: at(-3), why: "origin could not be read" } }] }, 2);
+  assert.deepEqual([unread.actor, unread.reason], ["nobody", "waits until the git remote can be read again, to look for its work there; it tries again by itself (origin could not be read)"]);
   // Below level 4 there is no merge queue: the hand-over is to a person, and the Item stays in review.
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });
@@ -317,6 +320,9 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
     ],
   });
   assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["nobody", "open pull request by ada; Scope Soup does not review it"]);
+  // In Backlog too: a move to To do would start nothing, as the pull request covers the Item.
+  const inBacklog = { ...snap, works: [work(1, { backlog: true })] };
+  assert.equal(turnOf(inBacklog, 1).reason, "open pull request by ada; Scope Soup does not review it");
   assert.equal(turnOf(snap, 2).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 3).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
@@ -386,6 +392,21 @@ test("checking: the runner's turn with progress, waiting for a runner, a bisect 
   assert.deepEqual([turnOf(snap, 3).actor, turnOf(snap, 3).reason], ["queue", "batch 5 failed; a bisect is finding which change broke it"]);
   assert.match(turnOf(snap, 4).reason, /this change is the suspect/);
   assert.deepEqual([turnOf(snap, 5).actor, turnOf(snap, 5).reason], ["agent", "it broke batch 4 and was taken out; waiting for an implementor session"]);
+});
+
+test("a batch whose check was cut off says so, and not that a check runs: until the merge queue is resumed, or next once it is", () => {
+  const cut = (status: "testing" | "bisecting", over: Partial<Snapshot> = {}) =>
+    turnOf(snapshot({ works: [work(1)], changes: [change(10, [1])], batches: [batch(1, [queued(1)], { status, startedAt: at(-19) })], cutCheck: "1", mergeQueue: "paused", ...over }), 1);
+  for (const status of ["testing", "bisecting"] as const) {
+    assert.deepEqual([cut(status).actor, cut(status).reason], ["queue", "in batch 1: its check was cut off and runs again when the merge queue is resumed (Resume on Merge queue)"]);
+  }
+  assert.equal(cut("testing", { mergeQueue: "started" }).reason, "in batch 1: its check was cut off and runs again next");
+  // The check could not be run, and the queue paused itself: that is what it waits for, also where a check was cut off before.
+  assert.equal(cut("testing", { mergeQueue: "started", queue: { notes: [], paused: { reason: "The check could not be run: no such program.", at: at(-1) } } }).reason,
+    "in batch 1: the merge queue paused itself (Resume on the Merge queue page): The check could not be run: no such program.");
+  // Another batch's check, and a check a Pause lets finish, run as before.
+  assert.match(cut("testing", { cutCheck: "4" }).reason, /^in batch 1, checking: /);
+  assert.match(cut("testing", { cutCheck: undefined }).reason, /^in batch 1, checking: /);
 });
 
 test("the your-turn list: everyone's turns only, most unblocking first, then oldest", () => {

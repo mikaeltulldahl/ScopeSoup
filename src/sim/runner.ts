@@ -162,6 +162,9 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       git.catchUp(branch);
       git.push(branch);
     },
+    async workBranches() {
+      return [...git.branches.keys()].filter((branch) => branch.startsWith("scopesoup/")).sort();
+    },
     async unpushed(branch, workspace) {
       if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
       const tree = workspace === undefined ? undefined : git.worktrees.get(workspace);
