@@ -1049,6 +1049,13 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   // Read strictly also where work is not shared: a remote that does not answer is not one without the branch (#598).
   g(two, "remote", "set-url", "origin", join(dir, "gone.git"));
   await assert.rejects(w.runner.pushedHead!(branch), /could not be read/);
+  // A clone that cannot be read counts as having work, so nothing is dropped. A claim with no job behind it asks for what is known (#657).
+  g(two, "remote", "set-url", "origin", remote);
+  rmSync(join(one, ".git"), { recursive: true, force: true });
+  assert.equal(await w.runner.unpushed!(branch), true);
+  await assert.rejects(w.runner.unpushed!(branch, undefined, true));
+  g(two, "commit", "-q", "--allow-empty", "-m", "more");
+  assert.equal(await w.runner.unpushed!(branch, undefined, true), true, "found in the clone that can be read");
 });
 
 for (const first of ["dirty", "held"] as const) {

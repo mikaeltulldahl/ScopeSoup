@@ -121,6 +121,8 @@ interface FakeRunner extends AgentRunner {
   attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
+  /** Whether there is work only here cannot be read. */
+  unpushedUnread?: true;
   /** The remote's branch cannot be read (`pushedHead`). */
   remoteUnread?: boolean;
   deleted: string[];
@@ -228,6 +230,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       runner.aheadOfRemote = false;
     },
     async unpushed() {
+      if (runner.unpushedUnread) throw new Error("the remote did not answer");
       return runner.aheadOfRemote ?? true;
     },
     async pushedHead() {
@@ -4260,6 +4263,46 @@ test("a store lost after the queue pushed an Item's change: the job rebuilt from
   v.closesItself = true;
   await v.run();
   assert.deepEqual([v.job("1")?.at.kind === "merged", v.reasons("orchestrator.merged"), v.closes], [false, [], []]);
+});
+
+test("claims across machines: the store was lost with a job whose work is only here, and the log starts the Item as new: the claim stays and the push is owed until it is through", async () => {
+  const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(T0 + 50 * 60_000).toISOString() };
+  const lost = (aheadOfRemote: boolean) => {
+    // In Backlog, so no triage starts here in the same tick and takes the branch over.
+    const w = world(config(), [item("1", { holder, backlog: true })]);
+    w.claimant = holder.actor.id;
+    w.claims = true;
+    w.runner.aheadOfRemote = aheadOfRemote;
+    return w;
+  };
+  const w = lost(true);
+  w.runner.saveFails = true;
+  await w.run();
+  assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("1")), "scopesoup/1"]]);
+  assert.match(w.reasons("orchestrator.push_owed")[0] ?? "", /^1 has work on scopesoup\/1 found only here, and no job/);
+  await w.run();
+  assert.deepEqual([w.calls.filter((call) => call.startsWith("release")), w.reasons("orchestrator.push_owed").length], [[], 1]);
+  // The remote takes it again: pushed, and only then the claim goes back.
+  w.runner.saveFails = false;
+  w.clock.ms += 31 * 60_000;
+  await w.run();
+  await w.run();
+  assert.deepEqual([w.runner.saved.filter((each) => each.startsWith("push")), readOwedPushes(w.store), w.calls.filter((call) => call.startsWith("release"))], [["push scopesoup/1"], [], ["release 1"]]);
+  // A person started it over last: the push is owed, and no claim is kept for it (#344).
+  const over = lost(true);
+  over.runner.saveFails = true;
+  over.store.put(item("1", { holder, backlog: true, log: [{ at: new Date(T0).toISOString(), by: { who: "Ada", agent: false }, kind: "edited", fields: { restart: "todo", after: 0 } }] }), "sync", new Date(T0).toISOString());
+  await over.run();
+  assert.deepEqual([readOwedPushes(over.store).map((each) => [each.branch, each.letGo]), over.calls.filter((call) => call.startsWith("release"))], [[["scopesoup/1", true]], ["release 1"]]);
+  // Whether there is work cannot be read: nothing is owed on a guess, and the claim is not given back yet.
+  const unread = lost(true);
+  unread.runner.unpushedUnread = true;
+  await unread.run();
+  assert.deepEqual([readOwedPushes(unread.store), unread.calls.filter((call) => call.startsWith("release"))], [[], []]);
+  // Nothing only here: the claim goes back at once.
+  const none = lost(false);
+  await none.run();
+  assert.deepEqual([readOwedPushes(none.store), none.calls.filter((call) => call.startsWith("release"))], [[], ["release 1"]]);
 });
 
 test("claims across machines: a wait for a person's answers holds no claim; the step after the answer claims, and a job another machine won is dropped here without acting (#271)", async () => {
