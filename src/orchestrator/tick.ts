@@ -898,7 +898,7 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";
   }
-  // A person restarted the Item on another board while the session ran: its result is not taken, and the Item starts again at triage.
+  // A person restarted the Item on another board while the session ran: its result is not taken, and the Item starts again from its first step.
   const again = item && !over ? restartedMeanwhile(ctx, job) : undefined;
   if (again) {
     await dropRestarted(ctx, key, job, again, session);
