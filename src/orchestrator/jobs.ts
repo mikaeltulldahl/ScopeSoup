@@ -459,9 +459,10 @@ export interface Job {
    */
   epoch?: number;
   /**
-   * How many restarts by a person the Item's log had when the job's newest session started (`restartLines`). More of them when it is over:
-   * a person put the Item back in To do or Triage on another board while it ran, and its result is not taken. A job whose session started
-   * before this was kept has none, and its result is taken as before.
+   * The number of restart lines (`restartLines`: a person put the Item back in To do or Triage) that this job already accounts for: those
+   * in the Item's log when its newest session started, or when it was escalated for a merge its implementor made against its instructions
+   * (`escalateMergeBeforePick`). A higher number in the log means a restart this job has not acted on, and its session's result is not
+   * taken. Undefined if the session started under a version that did not keep it: the result is then taken.
    */
   restarts?: number;
   /**

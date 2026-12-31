@@ -342,8 +342,10 @@ export function asksLate(ctx: Context, job: Job): boolean {
 const RESTARTED = "a person started it again on a board since its last session";
 
 /**
- * Why the result of the job's session is not taken, and an implementor's hold for a quick answer (#5) and its wrap-up are over, if a
- * person put the Item back in To do or Triage on another board since that session started: its log has more restarts than then (`Job.restarts`). A To do move here is carried out by the tick (`dropAsked`).
+ * The reason to drop the job without taking its session's result, or undefined: the Item's log has more restart lines than
+ * `job.restarts`, so a person put the Item back in To do or Triage on another board after that session started. Holds as well for an
+ * implementor's job that is holding for a quick answer or wrapping up (`keepsOf`). Undefined while a move to To do on this machine's own
+ * board is pending on the job, because the tick carries that one out (`dropAsked`).
  */
 export function restartedMeanwhile(ctx: Context, job: Job): string | undefined {
   if (job.restarts === undefined || pickedFor(job, "todo") !== undefined) return undefined;
@@ -378,9 +380,9 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
   // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
-  // One made since a restart, knowing it (`escalateMergeBeforePick`), stays.
-  const known = posting && job.restarts !== undefined && restartLines(read) <= job.restarts;
-  if ((posting || stepAt(job) !== "triage") && !known && restartedSince(read)) return RESTARTED;
+  // A park made after the log's last restart line, which `job.restarts` counts (`escalateMergeBeforePick`), stays.
+  const counted = posting && job.restarts !== undefined && restartLines(read) <= job.restarts;
+  if ((posting || stepAt(job) !== "triage") && !counted && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -1412,7 +1414,7 @@ export async function mergedBeforePick(ctx: Context, job: Job, session: Pick<Ses
 /** Parks the job as escalated for what its implementor merged untold (`mergedBeforePick`), in place of the pick that dropped its result. */
 export async function escalateMergeBeforePick(ctx: Context, job: Job, merged: string, by: string, to: string): Promise<void> {
   const main = ctx.config.mainBranch;
-  // A restart on another board that is in the log now does not end this park, also while its question is still owed (`outOfDate`, #651).
+  // The restart lines in the log now came before this park, so they do not make it out of date while its question is owed (`outOfDate`, #651).
   const item = ctx.deps.store.get<WorkItem>(job.item);
   if (item) job.restarts = restartLines(item);
   await park(

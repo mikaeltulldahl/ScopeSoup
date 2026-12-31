@@ -864,8 +864,8 @@ function deletedText(item: WorkItem): string {
 }
 
 /**
- * The job goes, for a person started the Item again on another board (`why`, `restartedMeanwhile`). What its implementor (`session`) merged
- * untold is on main all the same: a person is told of it instead, as for a pick here (#485).
+ * Drops the job because a person restarted the Item on another board (`why`, from `restartedMeanwhile`), its work pushed first. If its
+ * implementor (`session`) merged to main against its instructions, the job is escalated for that merge instead, as for a pick here (#485).
  */
 async function dropRestarted(ctx: Context, key: string, job: Job, why: string, session: Pick<Session, "role" | "mainAtStart"> | null): Promise<void> {
   const merged = session ? await mergedBeforePick(ctx, job, session) : null;
@@ -893,12 +893,12 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   const lapsed = !!item && !over && claimLapsed(ctx, job);
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
-  // A person's restart on another board while the session ran holds too: the Item starts again, and not from this result.
   const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";
   }
+  // A person restarted the Item on another board while the session ran: its result is not taken, and the Item starts again at triage.
   const again = item && !over ? restartedMeanwhile(ctx, job) : undefined;
   if (again) {
     await dropRestarted(ctx, key, job, again, session);
@@ -1788,7 +1788,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.forget("orchestrator.resource_wait", key);
     let session!: Session;
     let started = false;
-    // As the session is given the Item: a restart that comes from here on is not in it.
+    // The restart lines in the Item as the session is given it, for `job.restarts`: one that comes later is not counted.
     let restarts = 0;
     let chosen: ImplementModel | undefined;
     let startedAs: { level: number; mayMerge: boolean } | undefined;
