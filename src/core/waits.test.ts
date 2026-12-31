@@ -30,6 +30,18 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(w({ at: "hand-over" }), { kind: "start", role: "hand-over", cause: "next" });
   });
 
+  it("a chat and a draft hold a step not started, after a person's hold; with no job a question or someone else's change holds it", () => {
+    assert.deepEqual(w(waiting(), { chat: true, blockers: ["b"] }), { kind: "person", why: "chat" });
+    assert.deepEqual(w(waiting(), { chat: true, heldByPerson: true }), { kind: "person", why: "holds" });
+    assert.deepEqual(w(waiting(), { draft: true }), { kind: "person", why: "draft" });
+    assert.deepEqual(w({ at: "queued" }, { draft: true }), { kind: "queue" });
+    const none = (more: Partial<WaitFacts>) => waitsFor({ facts: { ...facts, ...more }, world });
+    assert.deepEqual(none({ draft: true, backlog: true }), { kind: "person", why: "draft" });
+    assert.deepEqual(none({ asks: true, change: "open" }), { kind: "person", why: "answer" });
+    assert.deepEqual(none({ change: "open", blockers: ["b"] }), { kind: "change" });
+    assert.deepEqual(none({ change: "merged" }), { kind: "nothing" });
+  });
+
   it("a step not started: blockers, a drop, Backlog, text, same files, switch, level, usage, pace, timer, claim, cap, slot", () => {
     assert.deepEqual(w(waiting(), { blockers: ["b"] }), { kind: "blocker", on: ["b"] });
     assert.deepEqual(w({ at: "triage", run: { is: "waiting" }, why: "first" }, { blockers: ["b"] }, {}, { by: "p", to: "triage" }), { kind: "start", role: "triage", cause: "slot" });
