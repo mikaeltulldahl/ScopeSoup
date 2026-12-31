@@ -338,7 +338,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M9",
-    why: "A wait for a person's answers belongs to no machine, and one machine goes on after the answer (#271): no machine holds a live claim on an Item while its job there only waits for a person's answers (its questions posted; not a person's review of the approved change, which keeps it as the hand-over does, #482), once it has ticked with the remote up since; and between one person's input on an Item (an answer, or a pick that changes its job, or a smaller size where it waited for a split, on any board) and the next, one machine only acts on it (starts a session, or writes a line of Scope Soup's to its log: a question, a revision, a merge, a close), unless that machine's claim ran out before the other's claim was written or it has no job on the Item any more (it let it go: blocked, dropped); a machine whose claim lapsed may still write up what it began under it.",
+    why: "A wait for a person's answers belongs to no machine, and one machine goes on after the answer (#271): no machine holds a live claim on an Item while its job there only waits for a person's answers (its questions posted; not a person's review of the approved change, which keeps it as the hand-over does, #482), once it has ticked with the remote up since; and between one person's input on an Item (an answer, or a pick that changes its job, or a smaller size where it waited for a split, on any board) and the next, one machine only acts on it (starts a session, or writes a line of Scope Soup's to its log: a question, a revision, a merge, a close), unless that machine's claim ran out before the other's claim was written or it has no job on the Item any more (it let it go: blocked, dropped), or all it did was start a session before the input reached the remote, whose result it dropped and let the Item go (#651); a machine whose claim lapsed may still write up what it began under it.",
     check(o, memo) {
       // 1. No claim on a wait for answers. The tick that parks lets the claim go; a tick that could not write (offline, or other
       // machines' pushes kept getting in first) leaves it to the next one, so a claim is wrong once the machine ticked online since.
@@ -390,7 +390,9 @@ export const MULTI_RULES: MultiRule[] = [
       const done = (memo.started ??= {}) as Record<string, number>;
       const read = (memo.lines ??= {}) as Record<string, number>;
       const written = (memo.written ??= {}) as Record<string, number>;
-      const goesOn = (memo.goesOn ??= {}) as Record<string, { machine: string; since: number; from: number }>;
+      const goesOn = (memo.goesOn ??= {}) as Record<string, { machine: string; since: number; from: number; last: number }>;
+      // The step at which a person's newest answer or restart on the Item reached the remote.
+      const shared = (memo.shared ??= {}) as Record<string, number>;
       const inputs = (memo.inputs ??= {}) as Record<string, number>;
       const note = (key: string, step: number): void => void (inputs[key] = Math.max(inputs[key] ?? 0, step));
       // The Items that waited for a split before this step: only there is a smaller size an answer (#369).
@@ -428,6 +430,7 @@ export const MULTI_RULES: MultiRule[] = [
         const key = refKey(itemRef(o, id));
         const entries = parseLog(files.log).entries;
         const brought = entries.slice(read[id] ?? 0);
+        if (brought.some((each) => !each.by.agent && (each.kind === "answer" || (each.kind === "edited" && each.data.restart !== undefined)))) shared[key] = o.step;
         for (const [at, entry] of brought.entries()) {
           if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
           // Written offline before a person's answer or restart on the same machine, and pushed together with it (#589): from before the
@@ -459,10 +462,15 @@ export const MULTI_RULES: MultiRule[] = [
           // Either claim ran out before the other was written: the newcomer took a lapsed Item, or the one acting is the machine whose
           // claim lapsed, writing up what it began under it (a session's end, the escalation of the claim it lost).
           const lapsed = !!theirs && !!mine && (mine.at >= theirs.until || theirs.at >= mine.until);
-          const gone = !o.machines.find((each) => each.name === before.machine)?.jobs[act.key];
-          if (!lapsed && !gone) return `${idOf(act.key)}: ${before.machine} went on after the last person's input on it (step ${since}), and ${act.machine} ${act.what} on it too, at step ${act.step}`;
+          const other = o.machines.find((each) => each.name === before.machine);
+          const gone = !other?.jobs[act.key];
+          // It could not know of an input made offline: it started a session before that reached the remote, wrote nothing of it since, and
+          // has let the Item go. The new job it has there waits like any machine's.
+          const unaware = before.last < (shared[act.key] ?? 0) && !other?.live.includes(act.key) && agentOn(o, idOf(act.key))?.machine !== before.machine;
+          if (!lapsed && !gone && !unaware) return `${idOf(act.key)}: ${before.machine} went on after the last person's input on it (step ${since}), and ${act.machine} ${act.what} on it too, at step ${act.step}`;
         }
-        if (!before || before.since !== since || before.machine !== act.machine) goesOn[act.key] = { machine: act.machine, since, from: act.step };
+        if (!before || before.since !== since || before.machine !== act.machine) goesOn[act.key] = { machine: act.machine, since, from: act.step, last: act.step };
+        else before.last = Math.max(before.last, act.step);
       }
       return null;
     },

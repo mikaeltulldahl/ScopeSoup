@@ -99,6 +99,25 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.match(run([asked, answer, next]) ?? "", /A-1: laptop-b went on after the last person's input on it \(step 2\), and laptop-c started a triage session on it too, at step 3/);
   });
 
+  it("holds when a machine drops the session it started before a restart made offline was shared, and fires when it goes on with it (#651)", () => {
+    const restart = JSON.stringify({ at: iso(1), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", changed: ["work"], restart: "triage" });
+    const move: Request = { step: 1, path: "/api/item/move", body: { to: "triage" }, item: "A-1", status: 200, response: {} };
+    const a = (steps: number[], over: Partial<MachineObs> = {}) => machine("laptop-a", { started: steps.map(started), jobs: { [KEY]: waiting }, ...over });
+    const b = (...steps: number[]) => machine("laptop-b", { ledger: ledger({ requests: [move] }), started: steps.map(started) });
+    const takes = claimed(2, "laptop-a");
+    const drops = line(4, "laptop-a", "released");
+    const own = claimed(5, "laptop-b");
+    const run = (log: string[], steps = [2], over: Partial<MachineObs> = {}) =>
+      fires(obs([a([]), b()], [], 1), obs([a([2]), b()], [takes], 2), obs([a([2]), b()], [takes, restart], 3), obs([a(steps, over), b()], [takes, restart, ...log], 4), obs([a(steps, over), b(5)], [takes, restart, ...log, own], 5));
+    const wrong = /A-1: laptop-a went on after the last person's input on it \(step 1\), and laptop-b started a triage session on it too, at step 5/;
+    assert.equal(run([drops]), null);
+    assert.match(run([]) ?? "", wrong, "it still holds the Item");
+    assert.match(run([drops], [2], { live: [KEY] }) ?? "", wrong, "its session still runs");
+    assert.match(run([line(4, "laptop-a", "session", { role: "triage", outcome: "succeeded" }), drops]) ?? "", wrong, "it took the result");
+    assert.match(run([drops], [2, 4]) ?? "", wrong, "it started again once the restart was shared");
+    assert.match(fires(obs([a([]), b()], [], 1), obs([a([]), b()], [restart], 2), obs([a([3]), b()], [restart, takes], 3), obs([a([3]), b(5)], [restart, takes, drops, own], 5)) ?? "", wrong, "the restart was shared before it started");
+  });
+
   it("counts no question about a closed Item's branch as going on, and any other question it does (#589)", () => {
     const both = [machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b")];
     const first = [claimed(0, "laptop-a"), line(1, "laptop-a", "session", { role: "triage", outcome: "succeeded" })];
