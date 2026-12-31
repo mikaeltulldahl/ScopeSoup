@@ -380,6 +380,52 @@ describe("Implement anyway answers the not-ready question the log holds open", (
   });
 });
 
+describe("Start over, read from the log by a tick while it is still being written", () => {
+  /** Presses Start over; `tick` changes the jobs once the restart is in the log, before the request goes on. */
+  async function press(tick: (store: Store) => void, start: Partial<Job> = {}) {
+    const asked = { at: T0, by: { id: "scopesoup", name: "scopesoup", bot: true }, question: "Metres or feet?", options: [], set: `1@${T0}` };
+    const store = openStore(":memory:");
+    store.put({ ...item, needsDecision: true, openQuestions: [asked], log: [{ at: T0, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "session", fields: { role: "implement" } }] }, "sync", T0);
+    saveJobs(store, { [key]: job({ at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres or feet?", at: T0, byStep: true } }, parks: 1, ...start }) });
+    const written: string[] = [];
+    const write = { appendLog: async (_ref: unknown, line: { kind: string }) => { written.push(line.kind); if (line.kind === "edited") tick(store); return { shared: true }; } };
+    const server = createServer({ store, now: () => new Date(T0), port: 0, heartbeatMs: 20, configFile: "scopesoup.config.json", planning: () => ({ bugLabels: [], level: 3 }), items: { host: item.ref.host, write: write as never } });
+    try {
+      const response = await fetch(`${(await server.start()).url}/api/start-over`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: key }) });
+      return { status: response.status, body: await response.text(), written, job: loadJobs(store)[key], moved: store.eventsOfKinds(["person.moved"], 10).length };
+    } finally {
+      await server.stop();
+      store.close();
+    }
+  }
+
+  test("the tick dropped the job for it, or has its triage running already: it is a success, and that triage is left alone", async () => {
+    const dropped = await press((store) => saveJobs(store, {}));
+    assert.deepEqual([dropped.status, dropped.written, dropped.job], [200, ["answer", "edited"], undefined]);
+    const again = job({ startedAt: "2099-01-01T00:00:00.000Z", at: atStep("triage", { is: "running", session: "s2" }) });
+    const begun = await press((store) => saveJobs(store, { [key]: again }));
+    assert.deepEqual([begun.status, sessionIdOf(begun.job), begun.job?.pick], [200, "s2", undefined]);
+  });
+
+  test("the tick went on with the implementor as if the question was answered: its work is dropped, its session ended", async () => {
+    const waiting = await press((store) => saveJobs(store, { [key]: job() }));
+    assert.deepEqual([waiting.status, pickedFor(waiting.job, "todo"), waiting.job?.pick?.ending, waiting.moved], [200, "Ada", undefined, 1]);
+    const running = await press((store) => saveJobs(store, { [key]: job({ at: atStep("implement", { is: "running", session: "s1" }) }) }));
+    assert.deepEqual([running.status, pickedFor(running.job, "todo"), running.job?.pick?.ending], [200, "Ada", T0]);
+  });
+
+  test("work that must be pushed first keeps the job until it is, and the press is a success", async () => {
+    const owed = await press(() => undefined, { unpushed: { since: T0, lastError: "the remote is away" } });
+    assert.deepEqual([owed.status, pickedFor(owed.job, "todo"), owed.job?.unpushed], [200, "Ada", { since: T0, lastError: "the remote is away" }]);
+  });
+
+  test("one that cannot be made is still refused, with the reason", async () => {
+    const queued = await press((store) => saveJobs(store, { [key]: job({ at: { kind: "parked", step: "implement", parked: { as: "queued", reason: "queued", at: T0 } } }) }));
+    assert.equal(queued.status, 409);
+    assert.match(queued.body, /is not started over: it is in the merge queue/);
+  });
+});
+
 describe("a pick for an Item whose work runs on another machine (#156)", () => {
   const held = { ...item, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2099-01-01T00:00:00Z" } };
   let lines: string[];
