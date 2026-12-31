@@ -165,3 +165,64 @@ it("a change whose reviewer asked for changes, finished at level 2 with nothing 
   await p.answer(p.a, "Why so?");
   await reviewedFirst(p, p.a);
 });
+
+/** Level 4, and the reviewer is at work on the implementor's change, which has no commit when it did `nothing`. */
+async function reviewing(nothing = false): Promise<Play> {
+  const p = await play(4);
+  await p.end(p.a, READY);
+  await p.end(p.a, BUILT, !nothing);
+  assert.equal(p.roles(p.a).at(-1), "review");
+  return p;
+}
+
+it("a commit made while the reviewer works is reviewed before it is queued (#612)", async () => {
+  const p = await reviewing();
+  await p.end(p.a, APPROVED, true);
+  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review", "review"]);
+  await reviewedFirst(p, p.a);
+});
+
+for (const nothing of [false, true]) {
+  it(`with the store lost after it too${nothing ? ", when the review was to check that nothing is left" : ""}: a Merge queue pick queues no unreviewed commit (#612)`, async () => {
+    const p = await reviewing(nothing);
+    p.commit(p.a);
+    p.a.world.runner.end(p.a.world.liveFor(ID)!, "succeeded", APPROVED);
+    await p.look(p.a);
+    await p.a.world.apply({ kind: "lose-store" });
+    await p.a.world.apply({ kind: "switch", to: "resume" });
+    await p.a.world.request("POST", "/api/review/pause", {});
+    await p.look(p.a);
+    // Refused, or carried out as a review.
+    await p.a.world.request("POST", "/api/item/move", { ref: p.a.world.key(ID), to: "merge-queue" }, ID);
+    await p.look(p.a);
+    assert.equal(p.queued(p.a), undefined);
+    await p.a.world.apply({ kind: "switch", to: "resume" });
+    await reviewedFirst(p, p.a);
+  });
+}
+
+it("a commit another machine pushes while the reviewer works is reviewed too (#612)", async () => {
+  const p = await reviewing();
+  const { git } = p.a.world;
+  const read = p.head(p.a)!;
+  git.remoteBranches.set(BRANCH, git.commit([read], ["src/b.ts"], "elsewhere", "person"));
+  await p.end(p.a, APPROVED);
+  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review", "review"]);
+  assert.equal(p.queued(p.a), undefined);
+  assert.equal(p.head(p.a), git.remoteBranches.get(BRANCH));
+  await reviewedFirst(p, p.a);
+});
+
+it("a pushed branch that cannot be merged in here does not have the same revision reviewed again and again (#612)", async () => {
+  const p = await play(4);
+  await p.end(p.a, READY);
+  const { git } = p.a.world;
+  // Pushed before the review, and never merged in: the worktree has an edit that is not committed.
+  p.commit(p.a);
+  git.remoteBranches.set(BRANCH, git.commit([git.main], ["src/b.ts"], "elsewhere", "person"));
+  for (const tree of git.worktrees.values()) if (tree.branch === BRANCH) tree.dirty.push("src/a.ts");
+  await p.end(p.a, BUILT);
+  await p.end(p.a, APPROVED);
+  assert.deepEqual(p.roles(p.a), ["triage", "implement", "review"]);
+  assert.equal(p.queued(p.a), p.head(p.a));
+});
