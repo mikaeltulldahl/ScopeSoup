@@ -1457,10 +1457,16 @@ export const RULES: Rule[] = [
       // No job goes with work only here (#271, #288), in a tick or by a person's request on the board (Start over): where claims are
       // shared, a job that went whose branch is kept with commits neither main nor its pushed branch has leaves that branch on the owed
       // list. A person's abandon is excused.
-      const lost = first(o.items, (i) => {
-        const gone = prevOf(prev, i.key)?.job;
+      // A lost store takes every job with it. The first tick after it has read the logs again: each such Item has its job back on that
+      // branch, or its work is accounted for as any other's.
+      const taken = (memo.taken ??= {}) as Record<string, string>;
+      const storeLost = o.action.kind === "lose-store" || (o.action.kind === "inside-tick" && o.action.inner.kind === "lose-store");
+      if (storeLost) for (const i of prev?.items ?? []) if (i.job) taken[i.key] = i.job.branch;
+      const lost = storeLost ? null : first(o.items, (i) => {
+        const gone = prevOf(prev, i.key)?.job ?? (isTick(o) && taken[i.key] ? { branch: taken[i.key]! } : undefined);
         return o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch) ? `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed` : null;
       });
+      if (isTick(o) && !storeLost) memo.taken = {};
       if (lost) return lost;
       if (!isTick(o) || !prev) return null;
       const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);
