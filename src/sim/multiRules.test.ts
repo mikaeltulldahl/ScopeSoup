@@ -449,3 +449,19 @@ it("E4: seed 7010 at level 4, shrunk: the other machine's implementor merged unt
   ], "E4");
   assert.deepEqual(result.failures.filter((f) => f.rule === "E4").map((f) => f.message), []);
 });
+
+it("A3: seed 7012 at level 4, shrunk: another machine holds the Item, so the job parked on a question here goes until the Item is free (#543)", async () => {
+  const result = await playMulti(7012, { machines: 3, items: 4, level: 4, slots: 1, steps: 150, profile: "calm", long: false, personReviews: true }, undefined, [
+    on(1, { kind: "tick" }), on(2, { kind: "tick" }), on(2, { kind: "end", item: "A-2", v: 345950 }), on(2, { kind: "tick" }), { m: 1, kind: "fetch" },
+    on(1, { kind: "end", item: "A-1", v: 982988 }), on(1, { kind: "answer", item: "A-2", v: 601586 }), on(0, { kind: "sync" }),
+    { m: 0, kind: "offline", steps: 12 }, on(1, { kind: "tick" }), on(2, { kind: "tick" }), on(1, { kind: "sync" }), on(1, { kind: "tick" }),
+    on(1, { kind: "tick" }), on(1, { kind: "sync" }), on(2, { kind: "answer", item: "A-1", v: 430711 }), on(2, { kind: "tick" }),
+    { m: 1, kind: "fetch" }, on(1, { kind: "sync" }), on(0, { kind: "tick" }), on(1, { kind: "tick" }), on(0, { kind: "tick" }),
+    on(0, { kind: "end", item: "A-2", v: 18227 }), on(0, { kind: "tick" }), { m: 1, kind: "fetch" }, on(0, { kind: "clock", ms: 60000 }),
+    on(0, { kind: "tick" }), on(0, { kind: "end", item: "A-2", v: 235607 }), on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 10800000 }),
+    on(1, { kind: "tick" }), on(0, { kind: "tick" }),
+    // The Item is free again, and the job is rebuilt from its log.
+    on(1, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "tick" }),
+  ], "A3");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "A3").map((f) => f.message), []);
+});

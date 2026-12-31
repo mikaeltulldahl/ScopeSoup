@@ -352,6 +352,9 @@ export const RULES: Rule[] = [
     why: "One count of what is asked: the job's open asks and the host's open question lines agree; none open unless a person is asked (#194, #209). Answers a sync read (another machine's board) are settled by the next tick (#248).",
     check(o, prev, memo) {
       const rebuild = toRebuild(o, prev, memo);
+      // A job parked on this machine's question goes when another machine's Scope Soup holds the Item, and is rebuilt from the log as
+      // after a lost store: at the first tick that finds the Item free.
+      for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject && (e.data as { holder?: unknown }).holder !== undefined && parkedOf(prevOf(prev, e.subject)?.job)) rebuild[e.subject] = true;
       // A question answered while its implementor wrapped up, or while its work waited to be pushed (#5, #271): that finishes first, and
       // the tick after the one that ended it settles the answer, so whoever wins the claim then goes on. Ticks since then, by Item.
       const kept = (memo.kept ??= {}) as Record<string, number>;

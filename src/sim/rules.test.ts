@@ -258,6 +258,25 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close it?", options: [] }] });
     assert.match(fires("A3", obs({ items: [item("A-1", { kind: "not-started" }, { host })] })) ?? "", /open question/);
   });
+  it("A3", "a job parked on a question here is dropped as another machine holds the Item: rebuilt at the first tick that finds it free (#543)", () => {
+    const question = { at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, question: "Commit it?", options: [], set: `1@${AT}` };
+    const under = job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "Commit it?", at: AT } } as Job["at"], parks: 1 });
+    const at = (action: Action, over: { holder?: string; until?: string; job?: Job; dropped?: Record<string, unknown> } = {}) => {
+      const asked = workItem("A-1", { openQuestions: [question], ...(over.holder ? { holder: { actor: { id: over.holder, name: over.holder, bot: true }, until: over.until ?? "2026-11-19T23:00:00.000Z" } } : {}) });
+      const events = over.dropped ? [{ kind: "orchestrator.job_dropped", subject: key("A-1"), data: { reason: "held", ...over.dropped } }] : [];
+      return obs({ machine: "laptop-a", action, events: events as unknown as Observation["events"], items: [item("A-1", over.job ? { kind: "person", why: "escalated" } : { kind: "not-started" }, { item: asked, host: asked, ...(over.job ? { job: over.job } : {}) })] });
+    };
+    const b = "scopesoup@laptop-b";
+    const parked = at({ kind: "sync" }, { holder: b, job: under });
+    const drops = at(tick, { holder: b, dropped: { holder: b } });
+    const lost = /A-1 has 1 open question line\(s\) on the host, but W is not-started/;
+    assert.equal(fires("A3", parked, drops, at(tick, { holder: b }), at({ kind: "sync" }), at(tick, { job: under })), null);
+    assert.match(fires("A3", parked, drops, at(tick)) ?? "", lost, "the Item is free, and the tick did not rebuild the job");
+    assert.match(fires("A3", parked, drops, at(tick, { holder: b, until: "2026-11-18T09:00:00.000Z" })) ?? "", lost, "that machine's claim ran out");
+    assert.match(fires("A3", parked, at(tick, { holder: b })) ?? "", lost, "no event says that the job went");
+    assert.match(fires("A3", parked, at(tick, { holder: b, dropped: {} })) ?? "", lost, "it went for another reason");
+    assert.match(fires("A3", at({ kind: "sync" }, { holder: b }), drops) ?? "", lost, "no job here was parked on it");
+  });
   it("A3", "a park answered on another board, and the next park of the same instant answered there too: not read yet, it is excused (#284)", () => {
     // laptop-b parked, a person answered there, it went on and parked again, all in one second; this machine rebuilt the second park and
     // has read the first answer only (multiplayer seed 78). The host's answer to the second set is new, though its time and text match.
