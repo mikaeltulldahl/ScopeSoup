@@ -30,6 +30,7 @@ import type { Snapshot } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import type { MetaHistory } from "../hosts/metaBranch/history.ts";
+import { parseItem } from "../hosts/metaBranch/item.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
@@ -3777,7 +3778,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!current || !write?.resolveConflict) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     try {
       const done = await write.resolveConflict(current.ref, body.text, supersedes);
-      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["the text, settling a conflict"] } }) : done;
+      // The chosen version may open an Item that the log says is closed, or the other way round: the line says so, as each change of the
+      // state does. Else a question asked from now on counts as asked of a closed Item, and nobody sees it (#677).
+      const settled = "the text, settling a conflict";
+      const chosen = parseItem(body.text, current.ref.id);
+      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [settled] }, fieldsFrom: (log) => {
+        const was = log.findLast((line) => line.kind === "edited" && typeof line.fields.state === "string")?.fields.state ?? "todo";
+        const is = chosen.ok ? chosen.fields.state : was;
+        return is !== was && [is, was].some((state) => state === "done" || state === "abandoned") ? { changed: [settled, "state"], state: is } : {};
+      } }) : done;
       return written(response, { ...logged, conflict: done.conflict });
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
