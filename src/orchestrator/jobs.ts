@@ -419,6 +419,8 @@ export interface Job {
   reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
+  /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
+  movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
   personApproved?: string;
   /** The criterion in words the newest review was asked to judge (#462), set when it starts: a later change of it asks a person. */
@@ -1267,7 +1269,8 @@ export function resumesStep(job: Job): boolean {
 /**
  * Picks a parked job up again: a person answered the decision, or says "try again". An implement step that
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
- * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
+ * triage (`"start-over"` always does the latter; one that holds for a quick answer is forgotten by the next tick,
+ * once its work is pushed). Returns false when there is no parked job for the item.
  */
 export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on", answer?: string): boolean {
   return store.tx(() => {
@@ -1376,6 +1379,10 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     // The triage runs again with the answers; work paused on the Item keeps its branch, its implementor's session and its findings.
     release(job);
     job.failures = 0;
+  } else if (keeps?.is === "holding") {
+    // Its worktree and work are still only here, and nothing says so yet: the tick drops it as a To do move, which pushes first (#271).
+    release(job);
+    pick(job, actor, "todo");
   } else delete jobs[key];
   return was;
 }

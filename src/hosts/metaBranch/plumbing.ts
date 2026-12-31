@@ -4,6 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { devNull } from "node:os";
+import { sshProgram } from "../reach.ts";
 import type { RunGit } from "./git.ts";
 import { isItemId, isMetaRef, isSha } from "./ids.ts";
 import type { TreeEntry } from "./merge.ts";
@@ -440,7 +441,7 @@ export function sshCommand(fromEnv: string | undefined, configured: string | und
   const own = fromEnv?.trim() || configured?.trim();
   if (own) {
     // PuTTY's plink (and TortoisePlink) take -batch, not OpenSSH's -o.
-    const program = (/^"([^"]+)"|^(\S+)/.exec(own)?.slice(1).find(Boolean) ?? "").replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+    const program = sshProgram(own);
     return program === "plink" || program === "tortoiseplink" ? `${own} -batch` : `${own} -o BatchMode=yes`;
   }
   if (gitSsh?.trim()) return null;
