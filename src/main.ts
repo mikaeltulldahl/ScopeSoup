@@ -52,6 +52,7 @@ import { metaSettings } from "./config/metaSettings.ts";
 import { repositoryOf } from "./config/shared.ts";
 import { takeTokens } from "./config/tokens.ts";
 import { recommendations } from "./config/recommend.ts";
+import { createReach } from "./hosts/reach.ts";
 import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
 import { remoteBranches } from "./items/remoteBranch.ts";
 import { jiraBoard } from "./items/jiraBackend.ts";
@@ -82,7 +83,8 @@ import { loadSnapshot } from "./server/snapshot.ts";
 import type { ShareState } from "./core/snapshot.ts";
 import type { SharingReport } from "./hosts/metaBranch/writer.ts";
 import { desktopNotify, answerWaitTickHook } from "./orchestrator/answerWait.ts";
-import { realGit, realProcesses } from "./orchestrator/process.ts";
+import type { Git } from "./orchestrator/process.ts";
+import { reachingGit, realProcesses } from "./orchestrator/process.ts";
 import { createCheckRunner } from "./orchestrator/checkRunner.ts";
 import { createSetupRunner } from "./orchestrator/setup.ts";
 import { createQueueDriver, githubCiRefusal } from "./orchestrator/queueDriver.ts";
@@ -224,6 +226,10 @@ async function main(): Promise<void> {
     delete hostSet.meta;
     console.log(`This machine is not set up for the project's ${setup.kind === "jira" ? "Jira" : setup.kind === "github" ? "GitHub" : "meta branch"} host: ${setup.missing.join(" and ")} missing. The board asks for it; no agent starts until it is there and Scope Soup is started again.`);
   }
+  // One answer to "does the remote answer" for the meta branch and the project's own fetches and pushes: a tick waits for both.
+  const reach = createReach();
+  hostSet.reach = reach;
+  const git = reachingGit(reach);
   // Singleplayer or multiplayer as the file says now: a switch on the Settings page holds from the next sharing round.
   const multiplayer = (): boolean => config?.load().config?.multiplayer ?? first?.config?.multiplayer ?? true;
   if (hostSet.shares) hostSet.shares = multiplayer;
@@ -234,7 +240,7 @@ async function main(): Promise<void> {
   if (env.SCOPESOUP_MACHINE !== undefined) console.log("SCOPESOUP_MACHINE is no longer read: the configuration file's machineName names this machine.");
   // A GitHub or Jira project's meta branch beside its host: agents' drafts (#339), read into the store with only those, and
   // Scope Soup's records of the issues (#399).
-  const beside = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? metaBeside(first.config, configFile, multiplayer) : undefined;
+  const beside = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? metaBeside(first.config, configFile, multiplayer, false, reach) : undefined;
   if (beside?.records) hostSet.records = beside.records;
   // What Scope Soup makes outside its config folder goes on the manifest, for offboarding.
   const configured = createHosts(hostSet, env, console.log, existsSync(configFile) ? (repo, name) => void recordInManifest(configFile, [{ kind: "label", repo, name }], "scopesoup") : undefined,
@@ -328,7 +334,7 @@ async function main(): Promise<void> {
     // The limited resources; a shared one is held on the project's remote, one lease per unit, named by this machine.
     const units = createResources({
       store, config: current, now: iso,
-      lease: (resource, unit) => createMergeQueue({ git: realGit, repo: current().repoPath, remote: current().remote, machine: current().machineName, ref: unitRef(resource, unit), doing: `holds ${resource} unit ${unit}`, alone: () => !multiplayer() }),
+      lease: (resource, unit) => createMergeQueue({ git, repo: current().repoPath, remote: current().remote, machine: current().machineName, ref: unitRef(resource, unit), doing: `holds ${resource} unit ${unit}`, alone: () => !multiplayer() }),
     });
     // What an earlier run held goes back: its sessions did not survive it.
     resources = units;
@@ -336,14 +342,14 @@ async function main(): Promise<void> {
     // A session's item commands (the triage's search) read this project's configuration, wherever the session runs.
     // Whether another machine may push an Item's work is the host actions' claims, made below (#271).
     let shared = (): boolean => false;
-    runner = createRunner({ store, config: current, env: { ...env, SCOPESOUP_CONFIG: configFile }, onFinished: () => loop?.refresh(), stopped: (role) => roleStopped(store, role), resources: units, media, sharedWork: () => shared() });
+    runner = createRunner({ store, git, config: current, env: { ...env, SCOPESOUP_CONFIG: configFile }, onFinished: () => loop?.refresh(), stopped: (role) => roleStopped(store, role), resources: units, media, sharedWork: () => shared() });
     // Without a host that may be written to, finished work stays on its local branch and the board says why (hostWrites).
     // Writing items (meta branch) is not that; a host that keeps items' logs itself (meta branch) gets the check and merging lines.
-    const writes = await hostWrites(configured, hostSet.github?.repo, realGit, first.config.repoPath, first.config.remote);
+    const writes = await hostWrites(configured, hostSet.github?.repo, git, first.config.repoPath, first.config.remote);
     const writable = "host" in writes ? writes.host : undefined;
     if ("off" in writes) readOnly = writes.off;
     restructureHost = writable?.write?.createWork ? writable : undefined;
-    const actions = writable ? createHostActions({ host: writable, git: realGit, config: current, store }) : readOnlyActions;
+    const actions = writable ? createHostActions({ host: writable, git, config: current, store }) : readOnlyActions;
     shared = () => actions.claims === true;
     console.log("host" in writes ? `Writes to ${writes.host.info.id} are on.` : writes.off);
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
@@ -379,7 +385,7 @@ async function main(): Promise<void> {
     const answerWaitHook = answerWaitTickHook(store, desktopNotify(), () => loadSnapshot(store, new Date().toISOString(), claimantOf(writable?.info.machine)));
     // Several machines share the main branch: only the one that holds the merge queue lease merges. SCOPESOUP_MERGE_QUEUE=off leaves it out.
     const machine = writable?.info.machine;
-    mergeQueue = machine && env.SCOPESOUP_MERGE_QUEUE !== "off" ? createMergeQueue({ git: realGit, repo: first.config.repoPath, remote: first.config.remote, machine, alone: () => !multiplayer() }) : undefined;
+    mergeQueue = machine && env.SCOPESOUP_MERGE_QUEUE !== "off" ? createMergeQueue({ git, repo: first.config.repoPath, remote: first.config.remote, machine, alone: () => !multiplayer() }) : undefined;
     if (mergeQueue) console.log(multiplayer() ? `Merging waits for the merge queue lease on ${first.config.remote} (this machine: ${machine}).` : "Singleplayer: the merge queue lease is a local ref, never pushed.");
     // The batches go to remoteUrl and their pull requests to the GitHub host: refused at start when they are not one repository.
     const ciRefused = githubCiRefusal(first.config, hostSet.github?.repo) ?? undefined;
@@ -388,7 +394,7 @@ async function main(): Promise<void> {
       store, runner, config, actions, now: iso, machine: machineStore, wakeTick: () => loop?.refresh(), ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
       // Merging through the merge queue (level 4): its own clone, the check command, Start/Pause merge queue.
       // With mergeQueue.ci "github" the project's CI on the writable GitHub host (remote checked above) checks each batch.
-      queue: queue = createQueueDriver({ store, config: current, git: realGit, runCheck: createCheckRunner(realProcesses), runSetup: createSetupRunner(realProcesses, process.env, () => config.load().config ?? undefined), now: iso, paused: () => !mergeQueueOn(store) || (config.load().config?.level ?? 4) < 4, stopped: () => mergeQueueStopped(store), resources: units, ...(writable?.queueCi && !ciRefused ? { ci: writable.queueCi } : {}), ...(ciRefused ? { ciRefused } : {}) }),
+      queue: queue = createQueueDriver({ store, config: current, git, runCheck: createCheckRunner(realProcesses), runSetup: createSetupRunner(realProcesses, process.env, () => config.load().config ?? undefined), now: iso, paused: () => !mergeQueueOn(store) || (config.load().config?.level ?? 4) < 4, stopped: () => mergeQueueStopped(store), resources: units, ...(writable?.queueCi && !ciRefused ? { ci: writable.queueCi } : {}), ...(ciRefused ? { ciRefused } : {}) }),
       onTick: (report) => {
         const state = config.load().config;
         awake.set(shouldStayAwake({ enabled: state?.keepAwake ?? false, level: state?.level ?? 0, paused: report.paused === true, running: report.running, queued: report.queued, waitingForTime: report.wakeAt !== undefined }));
@@ -598,7 +604,7 @@ async function main(): Promise<void> {
                   if (!state.config) throw new Error("no project configuration");
                   return state.config;
                 },
-                git: realGit,
+                git,
                 now: () => new Date(),
               },
               ref,
@@ -612,7 +618,7 @@ async function main(): Promise<void> {
                   if (!state.config) throw new Error("no project configuration");
                   return state.config;
                 },
-                git: realGit,
+                git,
                 now: () => new Date(),
               },
               ref,
@@ -628,7 +634,7 @@ async function main(): Promise<void> {
               if (!state.config) throw new Error("no project configuration");
               return state.config;
             },
-            git: realGit,
+            git,
             now: () => new Date(),
           };
           return {
@@ -640,7 +646,7 @@ async function main(): Promise<void> {
     // A person's hand-back is read from the project's remote, into the repository Scope Soup works from.
     ...(config
       ? {
-          branches: remoteBranches(realGit, () => {
+          branches: remoteBranches(git, () => {
             const loaded = config.load().config;
             if (!loaded) throw new Error("no project configuration");
             return { repo: loaded.repoPath, remote: loaded.remote, mainBranch: loaded.mainBranch };
@@ -710,7 +716,7 @@ async function main(): Promise<void> {
   const where = await server.start();
   upgrader.start();
   if (configured.length > 0) sync.start();
-  const stopMigration = startMetaMigration(configured, mergeQueue, hostSet.meta, store, multiplayer);
+  const stopMigration = startMetaMigration(configured, mergeQueue, hostSet.meta, store, multiplayer, git);
   loop?.start();
   // The orchestrator came up paused: start again what Get latest or Go back paused, as it was before.
   upgrader.restore();
@@ -804,13 +810,13 @@ function privateWhere(file: string): ReturnType<typeof repositoryOf> | null {
  * The lease is merging's (`merge queue`, on the project's remote); without one (SCOPESOUP_MERGE_QUEUE=off: one machine only, or a
  * meta branch with no remote) the migration needs none. Returns a function that stops the retries.
  */
-function startMetaMigration(hosts: Host[], mergeQueue: MergeQueue | undefined, meta: HostSettings["meta"], store: Store, multiplayer: () => boolean): () => void {
+function startMetaMigration(hosts: Host[], mergeQueue: MergeQueue | undefined, meta: HostSettings["meta"], store: Store, multiplayer: () => boolean, git: Git): () => void {
   const host = hosts.find((one): one is MetaBranchHost => "writer" in one && (one as MetaBranchHost).writer !== null) as MetaBranchHost | undefined;
   const writer = host?.writer;
   const machine = host?.info.machine;
   if (!writer || !machine) return () => undefined;
   // No merging lease here (say, its remote is not the configured one): the lease is taken on the meta branch's own remote.
-  const lease = env.SCOPESOUP_MERGE_QUEUE === "off" ? null : (mergeQueue ?? (meta?.remote ? createMergeQueue({ git: realGit, repo: meta.repoPath, remote: meta.remote, machine, alone: () => !multiplayer() }) : null));
+  const lease = env.SCOPESOUP_MERGE_QUEUE === "off" ? null : (mergeQueue ?? (meta?.remote ? createMergeQueue({ git, repo: meta.repoPath, remote: meta.remote, machine, alone: () => !multiplayer() }) : null));
   let said = "";
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;

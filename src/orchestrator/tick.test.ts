@@ -4434,6 +4434,60 @@ test("claims across machines: a park whose question is still to be posted is out
   assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, 0, "nothing is posted");
 });
 
+describe("a question asked offline by a machine that had lost the Item (#627)", () => {
+  const at = new Date(T0).toISOString();
+  const by = { who: "scopesoup", machine: "laptop-a", agent: true as const };
+  const asked = { at, by, question: "Metres or feet?", options: [], set: `1@${at}` };
+  const holder = (id: string) => ({ actor: { id: `scopesoup@${id}`, name: `scopesoup on ${id}`, bot: true }, until: new Date(T0 + 60 * 60_000).toISOString() });
+  const on = (claimant: string, own: Partial<Job>) => {
+    const w = world(config(), [item("1")]);
+    w.claimant = `scopesoup@${claimant}`;
+    w.claims = true;
+    saveJobs(w.store, { [refKey(ref("1"))]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement"), ...own } });
+    return w;
+  };
+  const parked: Partial<Job> = { parks: 1, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "Metres or feet?", at, byStep: true } } };
+
+  test("is withdrawn with a line that says why, and the job goes: the machine that holds the Item goes on", async () => {
+    const w = on("laptop-a", parked);
+    w.store.put(item("1", { openQuestions: [{ ...asked, late: true }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1);
+    assert.match(answers[0]!, /scopesoup on laptop-b had 1 and was going on with it before this question reached the other machines/);
+    assert.match(w.reasons("orchestrator.question_withdrawn")[0] ?? "", /^The question asked here on 1 is withdrawn: /);
+  });
+
+  test("is withdrawn as well when it proposes a restructuring, with no decision on that", async () => {
+    const proposal = { id: "abc12345", reason: "Two things in one.", ops: [] };
+    const w = on("laptop-a", { parks: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two things in one.", at }, ask: { is: "restructuring", proposal } } });
+    w.store.put(item("1", { openQuestions: [{ ...asked, question: "Two things in one.", proposal, late: true }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const answers = w.calls.filter((call) => call.startsWith("appendLog 1 answer"));
+    assert.equal(answers.length, 1);
+    assert.doesNotMatch(answers[0]!, /"proposal"/);
+  });
+
+  test("stays when it reached the others in time", async () => {
+    const w = on("laptop-a", parked);
+    w.store.put(item("1", { openQuestions: [asked], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+    await w.run();
+    assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 answer")).length, 0);
+    assert.ok(w.job("1"), "the wait stands");
+  });
+
+  test("does not stop the machine that holds the Item", async () => {
+    for (const late of [true, false]) {
+      const w = on("laptop-b", {});
+      w.store.put(item("1", { openQuestions: [{ ...asked, ...(late ? { late } : {}) }], needsDecision: true, holder: holder("laptop-b") }), "sync", at);
+      await w.run();
+      assert.equal(w.events("orchestrator.job_dropped").length, late ? 0 : 1, `late: ${late}`);
+    }
+  });
+});
+
 // Another machine's triage settled on the Item (its session line, its blockers, its release) while this machine took it after that
 // machine's claim had run out by this clock: the claim's fetch brings those lines in, so the second triage does not start (#337 step 2,
 // multiplayer seed 611).
@@ -6759,6 +6813,41 @@ test("on GitHub a person's review is a question comment with the label; its answ
   assert.equal(parkedOf(ghJob())?.as, "queued");
   assert.equal((w.queue as ReturnType<typeof fakeQueue>).enqueued.length, 1);
   assert.deepEqual(labelsOn(fake), []);
+});
+
+test("a deleted question whose implementor still holds for a quick answer: the work only here is pushed before the job goes, and a failing push keeps the job (#629)", async () => {
+  const cfg = config();
+  const w = world(cfg, [ghItem("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  const ghJob = () => loadJobs(w.store)[ghKey("1")];
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  w.runner.aheadOfRemote = true;
+  await step(w, "1", "succeeded", { done: false, summary: "Half done.", question: { question: "Metres or feet?", options: ["metres", "feet"], recommendation: "metres" } });
+  assert.equal(keepsOf(ghJob())?.is, "holding");
+  const id = parkedOf(ghJob())?.questions?.[0];
+  assert.ok(id);
+  fake.deleteComment(Number(id));
+  const read = await host.work.getWork(ghRef("1"));
+  w.store.put(read!, "sync", new Date(w.clock.ms).toISOString());
+  // The push fails: the job stays, says that it owes it, and holds no slot any more.
+  w.runner.saveFails = true;
+  await w.run();
+  assert.ok(ghJob()?.unpushed);
+  assert.equal(keepsOf(ghJob()), undefined);
+  assert.deepEqual(w.reasons("orchestrator.job_released"), []);
+  w.runner.saveFails = false;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.ok(w.runner.saved.includes("push scopesoup/1"));
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github: the Item is no longer parked/);
+  assert.equal(w.runner.requests.at(-1)?.role, "triage");
 });
 
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {

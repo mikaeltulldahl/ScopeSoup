@@ -28,7 +28,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { leaveOut, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { keepsOf, leaveOut, plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -322,7 +322,21 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
   const { actions, store } = ctx.deps;
   const holder = store.get<WorkItem>(job.item)?.holder;
   if (!holder?.actor.bot || holder.actor.id === actions.claimant || !holdStands(holder, Date.parse(ctx.at))) return false;
+  if (asksLate(ctx, job)) {
+    // Ended in the log: nobody is asked what no work waits for.
+    const why = `${holder.actor.name} had ${job.item.id} and was going on with it before this question reached the other machines, so nothing waits for an answer`;
+    const ended = await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item), why);
+    if (ended === "failed" || jobNow(store, ctx.jobs, refKey(job.item)) !== job) return false;
+    // None is ended where the wait was rebuilt from another machine's question: that machine ends it.
+    if (ended > 0) ctx.commit("orchestrator.question_withdrawn", `The question asked here on ${job.item.id} is withdrawn: ${why}.`, refKey(job.item), { holder: holder.actor.id });
+  }
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
+}
+
+/** Whether the job waits for answers to questions that reached the log after another machine had taken the Item (`OpenQuestion.late`). */
+export function asksLate(ctx: Context, job: Job): boolean {
+  const set = parkedOf(job) ? parkSet(job) : undefined;
+  return set !== undefined && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.late && question.set === set);
 }
 
 const RESTARTED = "a person started it again on a board since its last session";
@@ -390,7 +404,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (askedBy === "any-machine" || own(question.by)));
+  const open = (item.openQuestions ?? []).filter((question) => (!question.proposal || question.late) && question.set === set && (askedBy === "any-machine" || own(question.by)));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, ...naming(asked) });
@@ -409,7 +423,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
  */
 export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
-  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
+  if (claimant && (item.openQuestions ?? []).some((question) => !question.late && question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   return undefined;
 }
 
@@ -685,6 +699,8 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   const texts = parkedOf(job)?.texts ?? [];
   // A person's review is approved or answered with findings by the answer's text (#462).
   const answer = ids.flatMap((id) => (item.answers ?? []).filter((given) => given.to === id).map((given) => given.answer)).join("\n");
+  // The Item starts again and the job goes: what an implementor that held for a quick answer left only here is pushed first (#271).
+  if (settled.withdrawn && !(await savedHeldWork(ctx, job))) return false;
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
@@ -695,6 +711,24 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
     if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
   }
   return true;
+}
+
+/**
+ * A job that holds for a quick answer (#5) has not said that it owes a push, as any other wait has (`park`). Before it is forgotten its
+ * hold ends and its work goes to the remote. False when the job stays: the push failed (it is owed now, and tried again on its own), or a
+ * person changed the job meanwhile.
+ */
+async function savedHeldWork(ctx: Context, job: Job): Promise<boolean> {
+  if (keepsOf(job)?.is !== "holding" || job.unpushed) return true;
+  const local = await hasLocalWork(ctx, job);
+  if (changedSince(ctx, job)) return false;
+  setKeeps(job, undefined);
+  if (local) {
+    job.unpushed = { owed: true };
+    if (await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when its question was deleted`)) return false;
+  }
+  await ctx.act("remove the worktree", refKey(job.item), () => ctx.deps.runner.releaseWorkspace(job.workspace));
+  return !changedSince(ctx, job);
 }
 
 /**
