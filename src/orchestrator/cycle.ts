@@ -26,7 +26,7 @@ import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
-import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
+import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, RewritePosted, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
 import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, rewriteTaken, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
@@ -742,7 +742,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   // The rewrite itself was decided on the host, by this board's request or another machine's. Whoever decided goes on with the settle
   // (links, a stop); this one only sees to it once that has not happened for a while (#432). A rewrite with no questions is decided alone.
   const decided = (item.answers ?? []).find((answer) => answer.to === posted.id);
-  if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
+  if (decided) return followDecided(ctx, job, item, rewrite, posted, decided);
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
   // As the store has it now: the tick's own read of the Item can be from before this tick posted the rewrite.
@@ -782,20 +782,9 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     return true;
   }
   if (posted.questions.length === 0 || posted.answered) return false;
-  const open = new Set((item.openQuestions ?? []).map((question) => question.id));
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
-  const gone = posted.questions.flatMap((id, index) => (!open.has(id) && !given[index] ? [posted.texts?.[index] ?? { question: rewrite.questions[index]?.question ?? "" }] : []));
-  if (gone.length > 0) {
-    // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
-    if (!(await holdFor(ctx, job))) return false;
-    // The rewrite comment and its other questions are answered, so the rewrite no longer waits there for a job to be rebuilt on it.
-    if ((await endOpenQuestions(ctx, job, item, `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
-    const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
-    if (!was) return false;
-    ctx.commit("orchestrator.job_released", `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
-    await questionsDeleted(ctx, job.item, gone.filter((each) => each.question.trim()));
-    return true;
-  }
+  const gone = goneQuestions(posted, rewrite, item);
+  if (gone.length > 0) return rewriteQuestionsGone(ctx, job, item, rewrite, gone);
   if (given.some((answer) => !answer)) return false;
   const answers = given.map((answer) => plainText(answer!.answer));
   const settle = ctx.deps.actions.settleQuestions;
@@ -814,6 +803,26 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   return true;
 }
 
+/** The rewrite's questions whose comments were deleted on the host before an answer to them was kept: neither open nor answered there. */
+function goneQuestions(posted: RewritePosted, rewrite: Rewrite, item: WorkItem): AskedText[] {
+  const there = new Set([...(item.openQuestions ?? []).map((question) => question.id), ...(item.answers ?? []).map((answer) => answer.to)]);
+  return posted.questions.flatMap((id, index) => (there.has(id) ? [] : [posted.texts?.[index] ?? { question: rewrite.questions[index]?.question ?? "" }]));
+}
+
+/** A question comment of the rewrite parked here was deleted on the host: the Item starts again at its triage. True when the job left its parked state. */
+async function rewriteQuestionsGone(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, gone: readonly AskedText[]): Promise<boolean> {
+  const key = refKey(job.item);
+  // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
+  if (!(await holdFor(ctx, job))) return false;
+  // The rewrite comment and its other questions are answered, so the rewrite no longer waits there for a job to be rebuilt on it.
+  if ((await endOpenQuestions(ctx, job, item, `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
+  const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
+  if (!was) return false;
+  ctx.commit("orchestrator.job_released", `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
+  await questionsDeleted(ctx, job.item, gone.filter((each) => each.question.trim()));
+  return true;
+}
+
 /** How long a decision on the host is left to the board that took it, between its decision comment and its settle (seconds), or its tick's go-on. */
 export const DECIDED_WAIT_MS = 5 * 60_000;
 
@@ -822,9 +831,10 @@ export const DECIDED_WAIT_MS = 5 * 60_000;
  * settles its job right after the comment, and a machine that has it parked sees the other go on. After it: when a Scope Soup line
  * newer than the decision is in the Item's record, someone went on, and this job is dropped; else the settle is made from what the host
  * has (the answers and the decision, as `settleRewrite` would), so a stop or links are not lost with a board that stopped, and the
- * claim in the tick decides which machine acts. True when the job left its parked state.
+ * claim in the tick decides which machine acts. With a question comment deleted, what it was answered is not known: the
+ * Item starts again at its triage, as before a decision. True when the job left its parked state.
  */
-async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, ids: readonly string[], decided: RecordedAnswer): Promise<boolean> {
+async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, posted: RewritePosted, decided: RecordedAnswer): Promise<boolean> {
   if (Date.parse(decided.at) + DECIDED_WAIT_MS > Date.parse(ctx.at)) return false;
   const key = refKey(job.item);
   const went = (item.hostRecord?.log ?? []).some((line) => line.by.agent && line.by.who === SCOPESOUP_WHO && Date.parse(line.at) > Date.parse(decided.at));
@@ -834,7 +844,11 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
     ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
     return true;
   }
-  const answers = ids.map((id) => { const given = (item.answers ?? []).find((answer) => answer.to === id)?.answer; return given === undefined ? undefined : plainText(given); });
+  // The decision can be Scope Soup's own, of the machine that saw the deletion first (`rewriteQuestionsGone`): its triage runs again, here
+  // when that machine did not go on with it.
+  const gone = goneQuestions(posted, rewrite, item);
+  if (gone.length > 0) return rewriteQuestionsGone(ctx, job, item, rewrite, gone);
+  const answers = posted.questions.map((id) => { const given = (item.answers ?? []).find((answer) => answer.to === id)?.answer; return given === undefined ? undefined : plainText(given); });
   if (answers.some((answer) => answer === undefined)) return false;
   const action = decided.proposal === "rejected" ? "reject" : decided.proposal === "edited" ? "edit" : "accept";
   const settle = rewriteSettle(rewrite, answers as string[], action, ctx.at);

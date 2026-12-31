@@ -890,4 +890,41 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
+
+  test("A7: seed 2, two machines, shrunk (#543): a machine goes on from a question comment a person deleted when the other one ended the rewrite and went no further", async () => {
+    await holdsOnMachines("A7", 2, { machines: 2, items: 4, level: 4, slots: 1, steps: 80, profile: "normal", personReviews: true, reviewers: "parallel", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1002", act: "link", v: 341848 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1001", state: "done" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1002", v: 244461 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1004", act: "delete-comment", v: 377491 } },
+      { m: 1, kind: "act", a: { kind: "sync" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 1860000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("A7: seed 61060, two machines, shrunk (#543): the same machine, whose end of the rewrite reached GitHub though the request failed", async () => {
+    await holdsOnMachines("A7", 61060, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "rough", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 658165 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1004", state: "abandoned" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "move", item: "1002", v: 557727 } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "delete-comment", v: 714839 } },
+      { m: 0, kind: "act", a: { kind: "network", how: "lost-502", after: 4 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });
