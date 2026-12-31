@@ -1347,7 +1347,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const { allow, resumeAt, stopRunning } = usageDecision(store, config, role, at, running, deps.machine);
       return !allow && (resumeAt || stopRunning) ? [[role, resumeAt ? { resumeAt } : {}] as const] : [];
     });
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], ...(remoteWaits.size > 0 ? { remoteAway: true as const } : {}), retriage: { used: share.used, share: share.share, reason: share.reason } });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), ...(held.length > 0 ? { budgetHeld: Object.fromEntries(held) } : {}), waiting: waitingNow, caps, waits: [...capWaits], ...(remoteWaits.size > 0 ? { remoteWaits: [...remoteWaits] } : {}), retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
     // Once, however many Items wait for it; git's own words are in Activity (#646).
     if (remoteWaits.size > 0) reasons.push(`the git remote could not be read or written; ${plural(remoteWaits.size, "item")} ${remoteWaits.size === 1 ? "waits" : "wait"} for it`);

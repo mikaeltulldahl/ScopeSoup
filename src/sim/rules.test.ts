@@ -310,6 +310,13 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const idle = obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] });
     assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
     assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
+    // The remote gone: only the Items whose cards say they wait for it are left out, not another that waits in the same tick (#646).
+    const gone = "Nothing was started because the git remote could not be read or written; 1 item waits for it.";
+    const remote = item("A-1", SLOT, { card: card("A-1", { reason: "triage next; waits until the git remote can be read and written again, and goes on by itself" }) });
+    const own = item("A-2", SLOT, { card: card("A-2", { reason: "triage next; waiting for a free agent slot" }) });
+    const away = { down: true, refusedRewrites: 0, items: 2, retries: 0 } as unknown as Observation["remote"];
+    assert.equal(fires("A6", obs({ action: tick, remote: away, tick: report({ idle: gone }), items: [remote] })), null);
+    assert.match(fires("A6", obs({ action: tick, remote: away, tick: report({ idle: gone }), items: [remote, own] })) ?? "", /A-2 waits only for a slot/);
     // It names the slots only for an Item that waits for one (#542).
     const says = (idle: string, w: W): string | null => fires("A6", obs({ action: tick, tick: report({ idle }), liveCount: 1, items: [item("A-1", w)] }));
     const used = "Nothing was started because the 1 session slot is in use.";

@@ -9063,6 +9063,12 @@ test("with the git remote gone, cards wait for it and not for a slot, and the st
   const reasons = () => buildBoard({ ...loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), level: 2 }, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).map((each) => each.reason);
   assert.equal((await w.run()).idle, "Nothing was started because the git remote could not be read or written; 3 items wait for it.");
   assert.deepEqual(reasons(), Array(3).fill("triage next; waits until the git remote can be read and written again, and goes on by itself"));
+  // An Item held by something of its own in the same tick is still said by name, and its card does not blame the remote.
+  w.runner.takeWorkspace = async (target) => (target.id === "1" ? "no clone of the pool is free" : null);
+  w.clock.ms += 60_000;
+  assert.equal((await w.run()).idle, "Nothing was started because 1 waits: no clone of the pool is free; the git remote could not be read or written; 2 items wait for it.");
+  assert.equal(reasons().filter((reason) => /git remote/.test(reason)).length, 2);
+  w.runner.takeWorkspace = async () => null;
   // Git's own words are in Activity.
   assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", /does not appear to be a git repository/);
   w.onClaim = undefined;

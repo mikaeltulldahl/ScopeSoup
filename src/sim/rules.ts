@@ -297,7 +297,8 @@ export const RULES: Rule[] = [
         if (step && step.cause !== "slot" && !newCap && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         // A tick that could not reach the remote started nothing for that reason: with no session running, no slot is missing (#646).
         const tried = isTick(o) && !!o.tick?.idle && o.remote.down && o.liveCount === 0 && heldSlots(o) === 0 && !/slot/.test(o.tick.idle);
-        if (step?.cause === "slot" && tried && saysSlot(card.reason)) return `${i.id}: no claim can be shared while the remote is away, but the card says "${card.reason}"`;
+        // One held by something of its own is named in the status line.
+        if (step?.cause === "slot" && tried && !o.tick!.idle!.includes(`${i.id} `) && saysSlot(card.reason)) return `${i.id}: no claim can be shared while the remote is away, but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
@@ -451,16 +452,16 @@ export const RULES: Rule[] = [
         if (/session slots? (is|are) in use/.test(o.tick.idle) && !waits("slot", "claim")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no Item waits for a slot`;
         if (/the free slot is kept/.test(o.tick.idle) && !waits("timer")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no step of work under way starts in a moment`;
       }
-      if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
-      // Claims the remote refused, as it kept moving, are said once and by their number (#646).
-      if (/the git remote could not be read or written/.test(o.tick.idle)) return null;
+      if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;
       // An Item whose claim did not take is said by name in the idle line: the status line says why (#243).
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      // One the tick could not start as the remote refused it is counted there, not named, and its own card says so (#646).
+      const saidRemote = (i: ItemObs): boolean => /the git remote could not be read or written/.test(o.tick!.idle!) && /until the git remote can be read and written/.test(i.card?.reason ?? "");
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !saidRemote(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },

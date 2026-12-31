@@ -12,7 +12,7 @@ export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "
  * Why a known next step has not started, in the order of #211. `claim`: another machine's agent has the Item; `backlog`: in Backlog, the implement step waits for a person's move
  * to To do; `text`: the description Scope Soup wrote is not read back yet; `elsewhere`: the revision its log names is neither here nor on
  * the remote, so its work is on another machine and not pushed yet (#344); `cap`: too much waits for a person for new triage or new
- * work to start (#223); `remote`: the last tick could not read or write the git remote, so nothing can be claimed (#646); `next`: nothing holds it, the next tick does it (an owed hand-over needs no session).
+ * work to start (#223); `remote`: the last tick could not read or write the git remote to start it (#646); `next`: nothing holds it, the next tick does it (an owed hand-over needs no session).
  */
 export type StartCause = "claim" | "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "elsewhere" | "cap" | "remote" | "slot" | "next";
 
@@ -76,7 +76,7 @@ export interface WaitWorld {
   workElsewhere?: boolean;
   /** How many things wait for a person, and the caps on new triage and new work (#223). */
   waiting?: { count: number; caps: WaitingCaps };
-  /** The last tick started something in vain, as the git remote could not be read or written. */
+  /** The last tick could not start it, as the git remote could not be read or written. */
   remoteAway?: boolean;
 }
 

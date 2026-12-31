@@ -198,7 +198,7 @@ function cardWait(situation: Situation, ctx: TurnContext): Wait {
     claimedElsewhere: !!item.holder?.actor.bot && holdStands(item.holder, now) && !(job && item.holder.actor.id === snapshot.claimant),
     workElsewhere: !!job?.elsewhere || !!job?.remoteUnread,
     ...(snapshot.waiting ? { waiting: snapshot.waiting } : {}),
-    ...(snapshot.remoteAway ? { remoteAway: true } : {}),
+    ...(snapshot.remoteWaits?.includes(key) ? { remoteAway: true } : {}),
   }, { ...(next ? { next } : {}), ...(snapshot.level === undefined ? { skipsTriage: !ctx.notTriaged?.has(key) } : {}) });
 }
 

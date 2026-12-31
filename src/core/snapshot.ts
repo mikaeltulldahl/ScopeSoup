@@ -69,8 +69,8 @@ export interface Snapshot {
   paced?: PaceHold;
   /** The roles whose start a usage budget holds back (the orchestrator's last tick), each with when it goes on, when that is known (#542). */
   budgetHeld?: Partial<Record<Step, { resumeAt?: string }>>;
-  /** The orchestrator's last tick could not read or write the git remote, so an Item it wanted to start waits for that (#646). */
-  remoteAway?: true;
+  /** The Items (keys) the orchestrator's last tick could not start as the git remote could not be read or written (#646). */
+  remoteWaits?: string[];
   /**
    * How many things wait for a person now, and the caps on new triage and new work as the orchestrator's last tick had them (#223): a
    * card whose step they hold back says so. Absent before the first tick.
