@@ -358,7 +358,7 @@ export const MULTI_RULES: MultiRule[] = [
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
           const holder = agentOn(o, idOf(key));
           const holds = holder?.machine === m.name && holder.until > m.now;
-          // Let go while offline: the line goes with its next sync, which leaves nothing that waits (#589).
+          // Its release is written in its clone, and goes out at its next sync (#589).
           if (!waits || !holds || m.down || m.live.includes(key) || m.letGo?.includes(key)) {
             delete seen[id];
             delete seen[`${id}|answered`];
@@ -425,13 +425,13 @@ export const MULTI_RULES: MultiRule[] = [
         const brought = entries.slice(read[id] ?? 0);
         for (const [at, entry] of brought.entries()) {
           if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
-          // Written offline before the person's answer or restart on this machine, and brought by the same push (#589): a machine's lines
-          // keep their order.
+          // Written offline before a person's answer or restart on the same machine, and pushed together with it (#589): from before the
+          // input, as a machine's lines keep their order.
           if (brought.slice(at + 1).some((each) => !each.by.agent && each.by.machine === entry.by.machine && (each.kind === "answer" || (each.kind === "edited" && each.data.restart !== undefined)))) continue;
           // GitHub's records name Scope Soup as the writer of what a person did on a board: an edit (all but the blockers a triage found),
           // the links they set or accepted, and their answer, which on the meta branch are the person's lines.
           if (o.host === "github" && (entry.kind === "answered" || entry.kind === "links" || (entry.kind === "edited" && entry.data.via !== "triage"))) continue;
-          // Nor one that asks whether to delete a closed Item's branch or keep it (#342): it is asked because the work ended.
+          // A question whether to delete a closed Item's branch or keep it (#342) is no going on: it is asked because the work ended.
           if (entry.kind === "question" && entry.data.branch !== undefined) continue;
           // Nor does a machine go on that ends its own question (a size set smaller, #369): whoever wins the claim then does.
           if (entry.kind === "answer" && entries.some((each) => each.kind === "question" && each.by.machine === entry.by.machine && Date.parse(each.at) === Date.parse(String(entry.data.to)))) continue;
@@ -538,7 +538,7 @@ export const MULTI_RULES: MultiRule[] = [
         const maker = input.r && machine !== input.by ? o.machines.find((each) => each.name === input.by) : undefined;
         return maker?.reachedAt?.(input.r!) ?? input.step;
       };
-      // Read as it reaches the remote, for the other machines.
+      // For the other machines: whether an agent elsewhere held the Item when the restart reached the remote.
       for (const [key, list] of Object.entries(all)) {
         for (const each of list) if (each.restart && each.heldShared === undefined && at(each, "") <= o.step) each.heldShared = heldBeside(idOf(key), o.machines.find((m) => m.name === each.by)!);
       }
@@ -556,7 +556,7 @@ export const MULTI_RULES: MultiRule[] = [
         const last = known.filter((each) => each.restart && !held(each)).sort((x, y) => at(x, s.machine) - at(y, s.machine) || x.step - y.step).at(-1);
         if (!last) continue;
         const restart = at(last, s.machine);
-        // A person's later input on the Item, or a triage since on any machine: the restart is behind it. Also one by a machine that had
+        // A person's later input on the Item, or a triage since on any machine: the restart no longer counts. Also a triage by a machine that had
         // not read the restart: it holds only while no other work line came in (`restartedSince`, #277).
         if (known.some((each) => (!each.restart || held(each)) && (at(each, s.machine) > restart || (each.by === last.by && each.step > last.step)))) continue;
         if ((triaged[s.key] ?? 0) > last.step) continue;
@@ -730,7 +730,7 @@ export function noteTexts(o: MultiObs, memo: Record<string, unknown>): void {
   for (const m of o.machines) {
     for (const [key, text] of m.ledger.texts) {
       const id = `${m.name}|${key}`;
-      // Each write is an object of its own: the same text written again is the last one again.
+      // Compared as objects, one for each write: the same text written again counts as the newest.
       if (seen[id] === text) continue;
       seen[id] = text;
       last[key] = { step: o.step, body: text.body, on: m.name };

@@ -285,7 +285,7 @@ export const RULES: Rule[] = [
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
-        // Two versions of its text ask a person first (#589).
+        // An Item in conflict: its card asks a person to settle that before it names the timer (#589).
         const settles = hasConflict(i.item) && i.item.needsDecision === true && card.actor === "anyone";
         // The pace comes before the timer and the caps (#211), and the product's pace also holds back what the checker's does not know of:
         // its words are taken only while the snapshot has such a hold.
@@ -1652,7 +1652,7 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== "todo" || before !== "backlog") return null;
-        // The text that says Backlog may be put aside, with another machine's in its place: work that has not begun waits until a person chooses (J6, #589).
+        // In conflict: the version that says Backlog may be the one put aside. Nothing starts until a person settles it (J6, #589).
         if (hasConflict(i.item)) return null;
         // Or a person moved its parent, and the answer says it came along (#362).
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
@@ -1687,7 +1687,7 @@ export const RULES: Rule[] = [
       return first(o.started, (s) => {
         const before = prevOf(prev, s.item);
         const now = o.items.find((each) => each.key === s.item);
-        // The start's own claim may be what brings the other version here.
+        // Read after the start: the fetch of the start's own claim may have brought the other version.
         return before && now && !before.job && hasConflict(now.item) ? `a ${s.role} session started on ${before.id}, whose text two machines changed and no person settled` : null;
       });
     },
