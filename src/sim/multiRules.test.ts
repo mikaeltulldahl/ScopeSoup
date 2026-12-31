@@ -501,3 +501,18 @@ it("M7: drafts that sessions proposed may appear, several in one tick, and nothi
   assert.match(firesOf("M7", at(["A-1", "A-2"]), at(["A-1", "A-2", "DA-1", "DB-1"])) ?? "", appeared, "nobody proposed them");
   assert.match(firesOf("M7", before, at(["A-1", "A-2", "DA-1", "DA-2", "DB-1", "DB-2"], [one], [two])) ?? "", /^2 Item/, "each made twice");
 });
+
+it("B7: seed 7116, shrunk: a triage proposes the text another board accepted while it ran (#664)", async () => {
+  const result = await playMulti(7116, { machines: 2, items: 3, level: 3, slots: 2, steps: 150, profile: "normal", long: false, reviewers: "parallel" }, undefined, [
+    { m: 0, kind: "act", a: { kind: "tick" } }, { m: 0, kind: "act", a: { kind: "end", item: "A-2", v: 772580 } }, { m: 0, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "tick" } },
+    { m: 0, kind: "act", a: { kind: "answer", item: "A-2", v: 576026 } }, { m: 0, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "sync" } },
+    { m: 0, kind: "act", a: { kind: "clock", ms: 10800000 } }, { m: 1, kind: "act", a: { kind: "tick" } }, { m: 0, kind: "act", a: { kind: "end", item: "A-2", v: 508004 } },
+    { m: 1, kind: "act", a: { kind: "end", item: "A-2", v: 25850 } }, { m: 1, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "answer", item: "A-2", v: 114171 } },
+    { m: 0, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "answer", item: "A-2", v: 909050 } }, { m: 0, kind: "fetch" },
+    { m: 1, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "end", item: "A-2", v: 690852 } }, { m: 1, kind: "act", a: { kind: "tick" } }, { m: 0, kind: "act", a: { kind: "tick" } },
+    { m: 0, kind: "act", a: { kind: "answer", item: "A-2", v: 43354 } }, { m: 0, kind: "act", a: { kind: "tick" } }, { m: 1, kind: "act", a: { kind: "answer", item: "A-2", v: 227148 } },
+    { m: 0, kind: "act", a: { kind: "end", item: "A-2", v: 138835 } }, { m: 0, kind: "act", a: { kind: "tick" } },
+    { m: 0, kind: "act", a: { kind: "tick" } },
+  ], "B7");
+  assert.deepEqual(result.failures.map((f) => f.message), []);
+});

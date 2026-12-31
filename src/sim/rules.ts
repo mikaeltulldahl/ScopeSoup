@@ -720,12 +720,24 @@ export const RULES: Rule[] = [
         seen[key] = { session: s.session, step: o.step };
       }
       for (const [key, n] of o.ledger.asksInFair) if (n > 3) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
+      // The description as this machine read it at the step before, and the rounds asked in the tick that first read their text in it:
+      // another board accepted the same text, and this machine reads the Item again only as it writes its question (#664).
+      const bodies = (memo.bodies ?? {}) as Record<string, string>;
+      const crossed = (memo.crossed ??= {}) as Record<string, number>;
+      memo.bodies = Object.fromEntries(o.items.map((i) => [i.key, squash(i.item.body ?? "")]));
       return first(o.items, (i) => {
         const asked = askOf(i.job);
         const rewrite = i.w.kind === "person" && i.w.why === "rewrite" && asked?.is === "rewrite" ? asked.rewrite : undefined;
         // Questions (or label changes) come with the description unchanged, as its own text: that is no rewrite to accept. A rewrite
         // that differs from the description only in whitespace is dropped in every case, and a rewrite alone that equals it is none.
         if (rewrite && squash(rewrite.text) === squash(i.item.body ?? "")) {
+          // The next tick here reads the rewrite from the description as it is now (`rewrite_caught_up`).
+          if (o.action?.kind === "tick") {
+            const askedNow = o.events.some((e) => e.kind === "orchestrator.needs_decision" && e.subject === i.key);
+            if (o.machine && askedNow && bodies[i.key] === squash(rewrite.original)) crossed[i.key] = rewrite.round;
+            else delete crossed[i.key];
+          }
+          if (crossed[i.key] === rewrite.round) return null;
           const alone = rewrite.questions.length === 0 && !rewrite.labels;
           if (alone || rewrite.text !== rewrite.original) return `${i.id} shows a rewrite that equals its description${alone ? "" : " apart from whitespace"}`;
         }

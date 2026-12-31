@@ -759,6 +759,27 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5), owing: [key("A-1")] }), obs({ action: tick, remote: remote(5), events: [owed] })) ?? "", /line_owed/);
     assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(0), events: [written] })) ?? "", /line_written/);
   });
+  it("B7", "another board accepted the same text in the tick that asks: the card shows it until this machine's next tick, and no longer (#664)", () => {
+    const [old, now] = ["Do thing 1.", "Do thing 1, better."];
+    const at = (over: { kind?: "tick" | "sync"; read?: string; original?: string; asks?: boolean; machine?: string | undefined; round?: number } = {}) => {
+      const rewrite = { original: over.original ?? old, text: now, questions: [{ question: "?", options: [], recommendation: "" }], round: over.round ?? 3 };
+      const parked = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "", at: AT }, ask: { is: "rewrite", rewrite } } });
+      return obs({ machine: "machine" in over ? over.machine : "laptop-a", action: { kind: over.kind ?? "tick" }, events: over.asks === false ? [] : [event(key("A-1"), "orchestrator", "orchestrator.needs_decision")],
+        items: [item("A-1", { kind: "person", why: "rewrite" }, { item: workItem("A-1", { body: over.read ?? now }), job: parked })] });
+    };
+    const before = (body: string, machine: string | undefined = "laptop-a") => obs({ machine, items: [item("A-1", { kind: "session", role: "triage" }, { item: workItem("A-1", { body }) })] });
+    const quiet = { asks: false } as const;
+    assert.equal(fires("B7", before(old), at()), null);
+    assert.equal(fires("B7", before(old), at(), at({ ...quiet, kind: "sync" })), null, "no tick here since");
+    assert.equal(fires("B7", before(old), at(), at({ ...quiet, original: now })), null, "the next tick caught up");
+    const equal = /A-1 shows a rewrite that equals its description apart from whitespace/;
+    assert.match(fires("B7", before(old), at(), at(quiet)) ?? "", equal, "the next tick did not catch up");
+    assert.match(fires("B7", before(old), at(), at({ ...quiet, kind: "sync", round: 4 })) ?? "", equal, "another round");
+    assert.match(fires("B7", before(now), at()) ?? "", equal, "this machine had read the text before it asked");
+    assert.match(fires("B7", before("Something else."), at()) ?? "", equal, "not the text the rewrite was made from");
+    assert.match(fires("B7", before(old), at(quiet)) ?? "", equal, "asked earlier");
+    assert.match(fires("B7", obs({ items: before(old).items }), at({ machine: undefined })) ?? "", equal, "no other machine");
+  });
   it("G1", "a switch is still started after a restart", () => {
     assert.match(fires("G1", obs(), obs({ action: { kind: "restart" } })) ?? "", /switch is started/);
     // A queued change after the level was lowered to 2: the restart ends the queue's run, and the implementor merges it (#264).
