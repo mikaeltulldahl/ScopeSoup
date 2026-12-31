@@ -378,6 +378,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A6", inside("A-1")), null);
     assert.match(fires("A6", inside("A-2")) ?? "", /waits only for a slot/);
     assert.match(fires("A6", inside("A-1", tick)) ?? "", /waits only for a slot/);
+    // It names the slots only for an Item that waits for one (#542).
+    const says = (idle: string, w: W): string | null => fires("A6", obs({ action: tick, tick: report({ idle }), liveCount: 1, items: [item("A-1", w)] }));
+    const used = "Nothing was started because 1 session is running; the 1 session slot is in use.";
+    const kept = "Nothing was started because the free slot is kept for the next step of work under way.";
+    assert.match(says(used, { kind: "start", role: "implement", cause: "cap" }) ?? "", /no Item waits for a slot/);
+    assert.equal(says(used, SLOT), null);
+    assert.match(says(kept, { kind: "start", role: "implement", cause: "same-files" }) ?? "", /no step of work under way starts in a moment/);
+    assert.equal(says(kept, { kind: "start", role: "review", cause: "timer" }), null);
   });
   it("A7", "everything asked is answered, but the card or the page still asks, or the tick does not go on (#447, #450)", () => {
     const parkedAt = (as: string): JobAt => ({ kind: "parked", step: "triage", parked: { as, reason: "Which?", at: AT } }) as JobAt;
