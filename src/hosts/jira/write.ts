@@ -22,7 +22,7 @@ import type { JiraRead } from "./conventions.ts";
 import { COMMENT_PROPERTY, HANDBACK_KIND, PROPERTY_LIMIT, propertySize, splitMarked } from "./conventions.ts";
 import { toJiraText, writeDescription } from "./description.ts";
 import type { JiraScope } from "./map.ts";
-import { ISSUE_FIELDS, isoTime, itemsJql, jqlString, NEEDS_DECISION_LABEL, priorityOf, projectOf, stateOf, workRef } from "./map.ts";
+import { ISSUE_FIELDS, isoTime, issueToWork, itemsJql, jqlString, NEEDS_DECISION_LABEL, priorityOf, projectOf, stateOf, workRef } from "./map.ts";
 import type { JiraComment, JiraIssue } from "./rest.ts";
 
 /** What Scope Soup moves an issue to: the workflow's transition is named per target in the configuration. */
@@ -508,10 +508,11 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
      * the blockers as links and the state as a transition; then a re-read that must show them. A new description is refused when
      * the description holds what Scope Soup cannot write back; a new verification alone is spliced in.
      */
-    async editWork(subject, patch) {
+    async editWork(subject, patch, options) {
       if (patch.state === "waiting") throw new Error(`${subject.id}: waiting is not a state of a Jira issue.`);
       if (patch.conflictsWith !== undefined) throw new Error(`${subject.id}: Scope Soup keeps the Conflicts with links of a Jira issue in its own record.`);
       const issue = await issueOf(subject);
+      if (options?.madeFrom && !options.madeFrom(issueToWork(scope, issue).item.body ?? "")) throw new BodyChanged(`The description of ${subject.id} changed on Jira meanwhile.`);
       const fields: Record<string, unknown> = {};
       const update: Record<string, unknown[]> = {};
       if (patch.title !== undefined && patch.title !== issue.fields.summary) fields.summary = patch.title;

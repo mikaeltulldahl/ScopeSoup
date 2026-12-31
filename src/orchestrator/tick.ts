@@ -31,8 +31,8 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
+import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, restartLines, withOutbox } from "./outbox.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, restartedMeanwhile, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers, readsBeforeQueue, remoteRead } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -45,7 +45,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { headIsChange, logsRead, othersLines, recoverFromLogs, restartedSince } from "./recover.ts";
+import { headIsChange, isNewStore, logsRead, othersLines, recoverFromLogs, restartedSince, workFoundHere } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -265,6 +265,60 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
       ctx.say("orchestrator.action_failed", `Could not release the claim: ${errorText(error)}`, key);
     }
   }
+}
+
+/** The Item branches `oweWorkFoundHere` has still to look at (JSON); "new" in a new store, until they are listed. */
+const FOUND_HERE_KEY = "orchestrator.branches_to_look_at";
+/** How many of them are looked at in one tick: each reads the remote. */
+const LOOKS_A_TICK = 10;
+
+/**
+ * Owes a push for the commits a lost store left on this machine only, on Items it has no job for (#672). The Items' logs bring back jobs,
+ * but not for an Item that another machine claimed since, nor where the log names no step or question to go on with.
+ * `releaseClaimsHeldForNothing` looks only at this machine's own claims. So a new store looks once at each Item branch on this machine
+ * that has no job. When the Item is open, no person holds it (another machine may), and the branch has commits that neither the remote's
+ * branch nor its main has:
+ * - `workFoundHere` says "ours": the push is owed (`owePush`), which merges them into the remote's branch and never forces.
+ * - It says that a person had the Item or set the work aside since: they stay here, and an event names the branch.
+ * A branch whose Item is not in the store yet, or for which the remote cannot be read, is looked at again at the next tick.
+ */
+async function oweWorkFoundHere(ctx: Context, items: readonly WorkItem[]): Promise<void> {
+  const { actions, runner, store } = ctx.deps;
+  if (!actions.claims || !runner.workBranches || !runner.unpushed) return;
+  const known = store.getValue(FOUND_HERE_KEY) ?? "[]";
+  let left: string[] | undefined;
+  try {
+    left = known === "new" ? await runner.workBranches() : (JSON.parse(known) as string[]);
+  } catch {
+    // Listed at the next tick.
+  }
+  const byBranch = new Map(items.map((item) => [workBranch(item.ref), item.ref]));
+  for (const branch of (left ?? []).filter((each) => byBranch.has(each)).slice(0, LOOKS_A_TICK)) {
+    const ref = byBranch.get(branch)!;
+    const wanted = (): WorkItem | undefined => {
+      const item = store.get<WorkItem>(ref);
+      if (!item || item.state === "done" || item.state === "abandoned" || ctx.jobs[refKey(ref)] || (item.holder && !item.holder.actor.bot)) return undefined;
+      return workFoundHere(actions.claimant, item) !== null && !readOwedPushes(store).some((each) => each.branch === branch) ? item : undefined;
+    };
+    if (wanted()) {
+      let local: boolean;
+      try {
+        local = await runner.unpushed(branch, undefined, true);
+      } catch (error) {
+        if (error instanceof RemoteUnread) break;
+        // Something of this branch alone: it goes to the end of the list, and the others are looked at.
+        left = [...left!.filter((each) => each !== branch), branch];
+        continue;
+      }
+      const item = local ? wanted() : undefined;
+      const found = item && workFoundHere(actions.claimant, item);
+      if (found === "ours") owePush(ctx, { item: ref, branch }, "Not tried yet.", `${ref.id} has work on ${branch} found only here, and no job`);
+      else if (found) ctx.commit("orchestrator.branch_kept", `${ref.id} has work on ${branch} found only here, and ${found}: it is not pushed, and the branch stays here.`, refKey(ref), { branch });
+    }
+    left = left!.filter((each) => each !== branch);
+  }
+  const now = left ? JSON.stringify(left) : "new";
+  if (now !== known) store.setValue(FOUND_HERE_KEY, now);
 }
 
 /**
@@ -864,6 +918,18 @@ function deletedText(item: WorkItem): string {
 }
 
 /**
+ * Drops the job because a person restarted the Item on another board (`why`, from `restartedMeanwhile`), its work pushed first. If its
+ * implementor (`session`) merged to main against its instructions, the job is escalated for that merge instead, as for a pick here (#485).
+ */
+async function dropRestarted(ctx: Context, key: string, job: Job, why: string, session: Pick<Session, "role" | "mainAtStart"> | null): Promise<void> {
+  const merged = session ? await mergedBeforePick(ctx, job, session) : null;
+  if (jobNow(ctx.deps.store, ctx.jobs, key) !== job) return;
+  if (!merged) return void (await dropForOther(ctx, job, `${job.item.id} is out of date here: ${why}`));
+  ctx.commit("orchestrator.result_dropped", `The result of the ${stepAt(job)} session of ${job.item.id} is not taken: ${why}.`, key, sessionIdOf(job) ? { session: sessionIdOf(job) } : {});
+  await escalateMergeBeforePick(ctx, job, merged, "a person", "To do or Triage on another board");
+}
+
+/**
  * Takes the result of the job's own session once that is over ("taken": the job moved on). "gone": another machine goes on with the Item,
  * settling the result closed the job, or a person changed the job first: the next tick takes the result, or not, as their change says.
  */
@@ -884,6 +950,12 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
+    return "gone";
+  }
+  // A person restarted the Item on another board while the session ran: its result is not taken, and the Item starts again from its first step.
+  const again = item && !over ? restartedMeanwhile(ctx, job) : undefined;
+  if (again) {
+    await dropRestarted(ctx, key, job, again, session);
     return "gone";
   }
   // Before the job moves on (and frees its clone): the remote's main moved only fast-forward, whoever pushed.
@@ -1080,6 +1152,13 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // An implementor holding the Item for a quick answer (#5): it keeps its slot while it holds; once the hold is over it wraps up, and
   // the wrap-up's end pushes the work and ends the hold. Within the hold an answer releases it (its own session goes on).
   if (keepsOf(job) && item && !over) {
+    // Not ended by `endHold`: its session line would come after the person's restart, which would then count as carried out (#651).
+    const again = restartedMeanwhile(ctx, job);
+    const wrapUp = sessionNamed(store, wrapUpOf(job));
+    if (again && !(wrapUp && isLive(wrapUp))) {
+      await dropRestarted(ctx, key, job, again, wrapUp ?? { role: "implement" });
+      return "not-running";
+    }
     const held = await keepHold(ctx, key, job, item);
     if (held === "wrapping") return "running";
     if (held === "changed" || !still()) return "not-running";
@@ -1269,6 +1348,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   noteBlockersChanged(ctx, seq0);
   // A new store (data/ deleted): jobs and answers come back from the items' logs (meta branch). One whose change main holds already
   // merged while nothing here knew (the merge queue pushed it before its notice was taken, then the store was lost).
+  // Kept before the logs count as read: a tick that is cut off after this leaves the branches to the next one (`oweWorkFoundHere`).
+  if (ctx.deps.actions.claims && isNewStore(store) && (store.getValue(FOUND_HERE_KEY) ?? null) === null) store.setValue(FOUND_HERE_KEY, "new");
   for (const key of recoverFromLogs(ctx, items)) {
     await mergedMeanwhile(ctx, key, itemByKey.get(key));
     // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
@@ -1352,6 +1433,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // This machine's claim on an Item it has no work under way for goes back: its job closed, the store was lost, or it parked on
   // questions in this tick (step 1b, the questions about other Items, a lost claim, the queue) and only waits for a person (#271).
   await releaseClaimsHeldForNothing(ctx, items);
+  // Work a lost store left here on Items this machine has no claim on (another machine took them since).
+  await oweWorkFoundHere(ctx, items);
   // The pushes this machine owes for jobs that went: one a tick, whether or not claims are shared now.
   await retryOwedPushes(ctx, items);
   // The needs-decision labels left on the host by an answer whose write failed after it landed (#588): one a tick.
@@ -1763,6 +1846,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     ctx.forget("orchestrator.resource_wait", key);
     let session!: Session;
     let started = false;
+    // The restart lines in the Item as the session is given it, for `job.restarts`: one that comes later is not counted.
+    let restarts = 0;
     let chosen: ImplementModel | undefined;
     let startedAs: { level: number; mayMerge: boolean } | undefined;
     try {
@@ -1879,6 +1964,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // The Item as the store has it now: the claim read it from the host, maybe with a person's edit there since this tick's read
         // (#486). The session is given that text, and a triage keeps it, so the edit does not make it out of date as soon as it settles.
         const current = store.get<WorkItem>(entry.item.ref) ?? entry.item;
+        restarts = restartLines(current);
         // The texts as this triage finds them, kept with its answer.
         if (step === "triage") job.triaging = triagingOn(current, store.list<WorkItem>("work"));
         // Checked again with no await before the start: a chat turn a person began meanwhile keeps the item.
@@ -1956,6 +2042,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     jobs[key] = target;
     startSession(target, session.ref.id);
+    target.restarts = restarts;
     // Where main is once the session's branch is cut: a branch head already in it is not taken for a merge, and one new in it is (a
     // session that merged, told or not). `roundBase` is this round's; `base` the work's first. The runner read it before the agent
     // started; main read here, with the session running, may already hold the session's own merge, which then looks like no work at

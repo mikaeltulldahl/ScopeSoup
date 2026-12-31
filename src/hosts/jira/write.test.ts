@@ -171,6 +171,16 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(edited?.verification, "Open the board, see DEMO-1 and DEMO-2.");
     });
 
+    test("a new description is refused when the issue's own is not the one it was made from; nothing is written", async () => {
+      const { fake, host, write, ref } = writable(deployment);
+      const was = (await host.work.getWork(ref("DEMO-1")))!.body!;
+      await write.editWork!(ref("DEMO-1"), { body: "By another person." }, { madeFrom: (body) => body === was });
+      const theirs = structuredClone(fake.issues.get("DEMO-1")!.fields.description);
+      await assert.rejects(write.editWork!(ref("DEMO-1"), { title: "Mine", body: "Mine." }, { madeFrom: (body) => body === was }), BodyChanged);
+      assert.deepEqual(fake.issues.get("DEMO-1")!.fields.description, theirs);
+      assert.notEqual(fake.issues.get("DEMO-1")!.fields.summary, "Mine");
+    });
+
     test("a description with what Scope Soup cannot write is not replaced, but its verification can be added", async () => {
       const { fake, write, ref } = writable(deployment);
       await assert.rejects(write.editWork!(ref("DEMO-2"), { body: "Flattened." }), (error: Error) => error instanceof BodyChanged && /cannot write back \((mention|panel)/.test(error.message));
