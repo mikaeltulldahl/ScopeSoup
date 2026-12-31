@@ -13,7 +13,7 @@ import type { Action, WorldOptions } from "./world.ts";
 import { numberOf, SimWorld } from "./world.ts";
 import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { askOf, keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, keepsOf, owesHandOver, parkedOf, pickedFor, resumesStep } from "../orchestrator/jobs.ts";
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
@@ -149,6 +149,10 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   if (options.raises) {
     const raised = raising(world, rnd, open, jobs);
     if (raised) return raised;
+  }
+  if (options.startsOver) {
+    const waiting = open.filter((i) => parkedOf(jobs[refKey(i.ref)]) && resumesStep(jobs[refKey(i.ref)]!) && !answeredInLog(jobs[refKey(i.ref)]!, i)).map((i) => i.ref.id);
+    if (waiting.length > 0 && rnd.chance(0.5)) return { kind: "start-over", item: rnd.pick(waiting)! };
   }
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
