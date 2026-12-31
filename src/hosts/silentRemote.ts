@@ -1,18 +1,21 @@
 // For tests: a git remote on this machine that takes every connection and never says a word, as a hung network does.
 
 import { createServer } from "node:net";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import type { Reach } from "./reach.ts";
 
-/** `url` is git's own protocol, where git measures no silence; `http` is the same server. */
+/** `url` is git's own protocol, where git measures no silence; `http` is the same server. `close` ends its connections too. */
 export async function silentRemote(): Promise<{ url: string; http: string; close: () => void }> {
+  const open = new Set<Socket>();
   const server = createServer((socket) => {
+    open.add(socket);
+    socket.on("close", () => open.delete(socket));
     socket.on("error", () => undefined);
     socket.resume();
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const at = `127.0.0.1:${(server.address() as AddressInfo).port}/x`;
-  return { url: `git://${at}`, http: `http://${at}`, close: () => void server.close() };
+  return { url: `git://${at}`, http: `http://${at}`, close: () => { server.close(); for (const socket of open) socket.destroy(); } };
 }
 
 /**
