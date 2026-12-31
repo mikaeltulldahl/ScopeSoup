@@ -6,11 +6,12 @@ import type { Known } from "./known.ts";
 
 export const KNOWN_GITHUB: Known[] = [
   // The lane of a claim that ran out by this machine's clock is not worked out again until GitHub is read.
+  { rule: "A1", seed: 3, long: false, what: "as seed 4" },
+  { rule: "A1", seed: 3, long: true, what: "as seed 4" },
   { rule: "A1", seed: 4, long: false, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 4, long: true, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 12, long: true, what: "as seed 4" },
   { rule: "A1", seed: 15, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 25, long: true, what: "as seed 4" },
   { rule: "A1", seed: 31, long: true, what: "as seed 4" },
   { rule: "A1", seed: 58, long: true, what: "as seed 4" },
   // A question another machine's triage asks about an Item does not stop a job between two steps here.
@@ -21,6 +22,7 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "M9", seed: 6, long: true, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
   { rule: "M9", seed: 22, long: true, what: "as seed 6" },
   { rule: "M9", seed: 33, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 41, long: true, what: "as seed 6" },
   { rule: "M9", seed: 48, long: true, what: "as seed 6" },
   { rule: "M9", seed: 53, long: true, what: "as seed 6" },
   { rule: "M9", seed: 59, long: true, what: "as seed 6" },
@@ -31,6 +33,6 @@ export const KNOWN_GITHUB: Known[] = [
   // A job that another machine's work or answer has overtaken stays where it was.
   { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
   { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
-  // A person's answers to a rewrite comment that was deleted on GitHub are refused until a read of every issue finds it gone.
-  { rule: "B7", seed: 47, long: true, what: "each refused answer counts as asked again, so an Item is asked 4 times under Fair" },
+  { rule: "A6", seed: 27, long: true, what: "as seed 35" },
+  { rule: "G1", seed: 42, long: true, what: "a refused answer brought the other board's answers just before a restart, and the first tick follows them; a sync there does the same" },
 ];

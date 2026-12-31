@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
-import { type Host, type HostEvent, NotPermitted, type Page } from "../ports/host.ts";
+import { AskGone, type Host, type HostEvent, NotPermitted, type Page } from "../ports/host.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { buildBoard } from "../core/board.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { REWRITES_A_POLL } from "../hosts/rewriteLooks.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { createSync } from "./sync.ts";
 import { storeRead } from "./storeRead.ts";
@@ -512,4 +513,100 @@ test("GitHub: comments from an old copy beside a fresh issue do not keep the ope
   fake.fetch = real;
   for (let n = 0; n < 3; n++) await sync();
   assert.deepEqual(open(), ["Metric?"]);
+});
+
+test("GitHub: a waiting rewrite with no question, whose comment is deleted, leaves the store at the next poll, not at the next full pass (#543)", async () => {
+  const { fake, host, one, question, sync, stored } = await onGitHub();
+  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
+  const posted = await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+  for (let n = 0; n < 3; n++) await sync();
+  assert.equal(stored().hostRecord?.rewrite?.id, posted!.id);
+  assert.deepEqual(stored().openQuestions ?? [], []);
+  fake.deleteComment(Number(posted!.id));
+  await sync();
+  assert.equal(stored().hostRecord?.rewrite, undefined);
+});
+
+test("GitHub: a quiet poll looks at two of 30 waiting rewrites, in turn, at none of a closed Item, and at once at one whose answer was refused (#543)", async () => {
+  const ids = Array.from({ length: 30 }, (_, n) => n + 1);
+  const fake = fakeIssues("harbour/tides", ids);
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: (url, init) => fake.fetch(url, init), allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
+  const store = openStore(":memory:");
+  const refs = ids.map((id): Ref => ({ host: "github", kind: "work", id: String(id) }));
+  const rewrites: string[] = [];
+  for (const ref of refs) rewrites.push((await host.write!.postRewrite!(ref, { round: 1, text: "Show the tides in metres.", original: "Show the tides." }))!.id);
+  /** One poll, and the issues whose comments it listed. */
+  const poll = async (): Promise<string[]> => {
+    fake.clear();
+    assert.deepEqual((await syncHost(store, host, { full: false, pipelines: [], recentLimit: 5, batchLimit: 5 }, () => fake.clock)).filter((failure) => failure.part === "work"), []);
+    return fake.calls.flatMap((call) => /\/issues\/(\d+)\/comments/.exec(call)?.[1] ?? []);
+  };
+  const shown = (at: number): string | undefined => store.get<WorkItem>(refs[at]!)?.hostRecord?.rewrite?.id;
+  for (let n = 0; n < 3; n++) await poll();
+  const turns: string[] = [];
+  for (let n = 0; n < 15; n++) {
+    const looked = await poll();
+    assert.equal(looked.length, REWRITES_A_POLL);
+    turns.push(...looked);
+  }
+  assert.equal(new Set(turns).size, 30);
+  // Not one of the two whose turn is next.
+  const last = Number(turns.at(-1)) - 1;
+  fake.deleteComment(Number(rewrites[last]));
+  await poll();
+  assert.equal(shown(last), rewrites[last]);
+  await assert.rejects(host.write!.checkRewrite!(refs[last]!, rewrites[last]!), AskGone);
+  await poll();
+  assert.equal(shown(last), undefined);
+  // Seen first by a read that is not stored, then by a poll that reads a copy from before it: the poll after that finds it.
+  const old = (last + 15) % 30;
+  const before = structuredClone(fake.state());
+  fake.deleteComment(Number(rewrites[old]));
+  await host.work.getWork(refs[old]!);
+  const real = fake.fetch;
+  fake.fetch = (url, init) => {
+    if (url.includes(`/issues/${refs[old]!.id}/comments`)) fake.behind = structuredClone(before);
+    return real(url, init);
+  };
+  await poll();
+  fake.fetch = real;
+  assert.equal(shown(old), rewrites[old]);
+  await poll();
+  assert.equal(shown(old), undefined);
+  for (const ref of refs) await host.write!.closeWork!(ref, "Not needed.");
+  for (let n = 0; n < 3; n++) await poll();
+  assert.deepEqual(await poll(), []);
+});
+
+test("GitHub: a deleted rewrite that a read outside the polls saw first leaves the board at the next poll, though that read was not stored (#543)", async () => {
+  const { fake, host, one, question, sync, stored } = await onGitHub();
+  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
+  const posted = await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+  for (let n = 0; n < 3; n++) await sync();
+  fake.deleteComment(Number(posted!.id));
+  await host.work.getWork(one);
+  assert.equal(stored().hostRecord?.rewrite?.id, posted!.id);
+  await sync();
+  assert.equal(stored().hostRecord?.rewrite, undefined);
+});
+
+test("GitHub: a deleted rewrite leaves the board though a read that was not stored saw it first while a poll ran (#543)", async () => {
+  const { fake, host, one, question, sync, stored } = await onGitHub();
+  await host.write!.answerQuestion!(one, question, { answer: "Yes", by: "Ada" });
+  const posted = await host.write!.postRewrite!(one, { round: 1, text: "Show the tides in metres.", original: "Show the tides." });
+  for (let n = 0; n < 3; n++) await sync();
+  // The poll has its page, with a person's edit, and has not stored it yet.
+  Object.assign(fake.issues.get("1")!, { title: "Tide table", updated_at: fake.clock });
+  const { work } = host;
+  const real = work.listWork.bind(work);
+  work.listWork = async (since) => {
+    const page = await real(since);
+    fake.deleteComment(Number(posted!.id));
+    await work.getWork(one);
+    return page;
+  };
+  await sync();
+  work.listWork = real;
+  await sync();
+  assert.equal(stored().hostRecord?.rewrite, undefined);
 });

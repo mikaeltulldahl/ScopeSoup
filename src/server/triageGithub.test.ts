@@ -132,6 +132,18 @@ describe("triage rewrites and restructurings as comments", () => {
     ]);
   });
 
+  test("Accept of a rewrite whose comment was deleted on GitHub is refused, and the board reads the issue again at once (#543)", async () => {
+    const { rewrite } = await rewriteParked("3");
+    await syncInto(store);
+    const waiting = () => store.get<WorkItem>(ref("3"))?.hostRecord?.rewrite?.id;
+    assert.equal(waiting(), rewrite);
+    fake.deleteComment(Number(rewrite));
+    const refused = await post("/api/rewrite", { ref: key("3"), parkedAt: at, answers: ["Metric"], action: "accept" });
+    assert.equal(refused.status, 400);
+    assert.match(((await refused.json()) as { error: { message: string } }).error.message, /is gone \(it may have been deleted\)/);
+    assert.equal(waiting(), undefined);
+  });
+
   test("Accept after a person edited the body is a 409 BODY_CHANGED; nothing is written, the new body is in the store, and Edit still settles it", async () => {
     const { rewrite } = await rewriteParked("2");
     const issue = fake.issues.get("2")!;

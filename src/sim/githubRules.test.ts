@@ -33,10 +33,55 @@ async function holdsOnMachines(id: string, seed: number, options: MultiOptions, 
 }
 
 describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
+  // The hold for a quick answer ended, and the session that asked was resumed to wrap up beside the person.
+  for (const rule of ["A4", "B6"]) {
+    test(`${rule}: seed 6115, shrunk: a question nobody answered in time does not resume its implementor on an Item a person took`, async () => {
+      await holdsOn(rule, { items: 5, level: 3, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+        { kind: "tick" },
+        { kind: "end", item: "1001", v: 980827 },
+        { kind: "tick" },
+        { kind: "clock", ms: 60000 },
+        { kind: "tick" },
+        { kind: "claim", item: "1001" },
+        { kind: "end", item: "1001", v: 590011 },
+        { kind: "tick" },
+        { kind: "clock", ms: 10800000 },
+        { kind: "tick" },
+      ]);
+    });
+  }
+
   test("G2: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
     await holdsOn("G2", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
       { kind: "tick" },
       { kind: "host-down", steps: 3 },
+      { kind: "clock", ms: 10800000 },
+      { kind: "tick" },
+    ]);
+  });
+
+  // The board answered 400 as the label still showed, and the store did not have the answer when the hold for it ended.
+  test("B1: seed 6014, shrunk: an answer that reached GitHub is known here though the label's removal does not show yet (#588)", async () => {
+    await holdsOn("B1", { items: 6, level: 2, slots: 1, steps: 150, profile: "calm", on: "github", personReviews: true }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 441069 },
+      { kind: "on-github", item: "1002", act: "assign", v: 72072 },
+      { kind: "tick" },
+      { kind: "answer", item: "1001", v: 750101 },
+      { kind: "end", item: "1003", v: 439521 },
+      { kind: "tick" },
+      { kind: "answer", item: "1003", v: 128767 },
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 318153 },
+      { kind: "tick" },
+      { kind: "answer", item: "1001", v: 457173 },
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 52932 },
+      { kind: "tick" },
+      { kind: "end", item: "1003", v: 778311 },
+      { kind: "tick" },
+      { kind: "network", how: "behind", after: 5 },
+      { kind: "answer", item: "1003", v: 784039 },
       { kind: "clock", ms: 10800000 },
       { kind: "tick" },
     ]);
@@ -949,6 +994,42 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "tick" } },
       { m: 0, kind: "act", a: { kind: "sync" } },
       { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
+
+  test("B7: a rewrite with no question whose comment was deleted on GitHub is asked no more once a poll has read the issue: seed 47, two machines, shrunk, with 20 seconds before the next tick", async () => {
+    await holdsOnMachines("B7", 47, { machines: 2, items: 4, level: 3, slots: 1, steps: 80, profile: "calm", personReviews: true, on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "pick", item: "1001", v: 790641 },
+      { m: 0, kind: "pick", item: "1002", v: 84978 },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "close", item: "1003", state: "done" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1004", v: 641699 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1004", act: "delete-comment", v: 697677 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "move", item: "1004", v: 230182 } },
+      { m: 1, kind: "fetch" },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 644995 } },
+      { m: 0, kind: "act", a: { kind: "fair" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 0 } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 20000 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "answer", item: "1004", v: 0 } },
+      { m: 1, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 1 } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "sync" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 2 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1004", v: 1066 } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 1860000 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1004", act: "reply", v: 3 } },
     ]);
   });
 });

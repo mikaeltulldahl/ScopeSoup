@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { changeText } from "../model/labels.ts";
 import type { Ref } from "../model/types.ts";
 import type { WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, UnsureLater, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, AskGone, BodyChanged, UnsureLater, WriteLater } from "../ports/host.ts";
 import type { Thread } from "./github/conventions.ts";
 import { answersBody, keepAnswered, nextQuestionNumber, questionBody, questionNumber, readMarker, rewriteBody, waitsForAnswer, withdrawnBody } from "./github/conventions.ts";
 import type { RestComment } from "./github/rest.ts";
@@ -32,6 +32,8 @@ export interface ThreadHost {
   name: string;
   nameOf(subject: Ref): string;
   read(subject: Ref): Promise<ThreadRead>;
+  /** An answer's comment to answer is not there: the next poll is to read the issue again. */
+  missed(subject: Ref): void;
   /** The description as it is now: the hash of what the host keeps, and its text as an Item's `body` has it. */
   description(subject: Ref): Promise<{ sha: string; text: string }>;
   /** Throws `TooLarge` for a comment over the host's limit; `what` begins its message. */
@@ -87,6 +89,11 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
       const read = await source.read(subject);
       return source.records ? { ...read, thread: keepAnswered(subject, read.thread, recordIn(await source.records.read("none"), subject).answered) } : read;
     },
+  };
+  /** The refusal of an answer to a comment that is not there, which the next poll then sees too. */
+  const gone = (subject: Ref, message: string): AskGone => {
+    host.missed(subject);
+    return new AskGone(message);
   };
   /** A failure that can change by itself becomes `WriteLater`, so the orchestrator tries the step again instead of escalating. */
   async function orLater<T>(write: () => Promise<T>): Promise<T> {
@@ -188,7 +195,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
         if (thread.answers.some((answer) => answer.to === to)) throw new AlreadyAnswered(`Question ${to} on ${item} has an answer already.`);
         // A person's decision on a triage rewrite answers the rewrite comment.
         const rewrite = given.proposal !== undefined && thread.rewrites.some((each) => each.id === to && !each.answered);
-        if (!rewrite && !thread.openQuestions.some((question) => question.id === to)) throw new Error(`There is no open question ${to} on ${item} (it may have been deleted).`);
+        if (!rewrite && !thread.openQuestions.some((question) => question.id === to)) throw gone(subject, `There is no open question ${to} on ${item} (it may have been deleted).`);
         const n = questionNumber(comments.find((comment) => String(comment.id) === to));
         return { to: Number(to), ...(n ? { n } : {}), given };
       });
@@ -228,7 +235,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
     async checkRewrite(subject, id) {
       const item = host.nameOf(subject);
       const rewrite = (await host.read(subject)).thread.rewrites.find((each) => each.id === id);
-      if (!rewrite) throw new Error(`The rewrite comment ${id} on ${item} is gone (it may have been deleted).`);
+      if (!rewrite) throw gone(subject, `The rewrite comment ${id} on ${item} is gone (it may have been deleted).`);
       if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on ${item} has an answer already.`);
       if ((await host.description(subject)).sha !== rewrite.bodySha) throw new BodyChanged(`The description of ${item} changed on ${host.name} since the rewrite of round ${rewrite.round} was written.`);
     },

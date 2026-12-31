@@ -16,6 +16,7 @@ import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
 import { workRef } from "./map.ts";
 import type { PushRights } from "./pushRights.ts";
+import type { RewriteLooks } from "../rewriteLooks.ts";
 import type { RestComment, RestTimelineEvent } from "./rest.ts";
 
 export type MarkerKind = "question" | "answer" | "rewrite" | "merged" | "batch" | "assumption" | "moved";
@@ -529,6 +530,8 @@ export interface ConventionsDeps {
   records?: Records;
   /** Who besides the token may answer: people with push rights to the repository (#482). */
   pushRights: PushRights;
+  /** The issues with a waiting rewrite, which the polls look at in turn. */
+  looks: RewriteLooks;
 }
 
 /**
@@ -586,6 +589,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
   /** Issues with an open question. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
   const parkedIssues = new Set<string>();
+  const { looks } = deps;
   /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`), and when they may be read again for it. */
   const unsure = new Map<string, number>();
 
@@ -617,6 +621,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     const open = (filled.openQuestions?.length ?? 0) > 0;
     if (open) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
+    looks.waits(item.ref.id, !open && filled.hostState === "open" && filled.hostRecord?.rewrite !== undefined);
     // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
     // change; after a refusal only while a question or a rewrite waits there (a rewrite with no open question is decided by an answer
     // comment too), so a lasting one does not keep every issue it met.
@@ -636,11 +641,11 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     (a?.size ?? 0) === b.size && [...b].every(([id, comment]) => a?.get(id)?.body === comment.body);
 
   /**
-   * The parkedIssues issues whose comments changed since the last look, with what `kept` holds updated. An issue whose comments
+   * The parkedIssues issues, and those whose turn it is (`rewriteLooks.ts`), whose comments changed since the last look, with what `kept` holds updated. An issue whose comments
    * cannot be listed any more (moved: 301, deleted: 410, or 404) goes into `gone`, and is parked no more.
    */
   async function relistParked(changed: Set<string>, gone: Set<string>): Promise<void> {
-    for (const id of [...parkedIssues]) {
+    for (const id of new Set([...parkedIssues, ...looks.next()])) {
       if (!kept) continue;
       let got: Awaited<ReturnType<typeof commentsOf>>;
       try {
@@ -648,10 +653,13 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       } catch (error) {
         if (!(error instanceof GitHubError && [301, 404, 410].includes(error.status))) throw error;
         parkedIssues.delete(id);
+        looks.waits(id, false);
+        looks.looked(id);
         kept.delete(id);
         gone.add(id);
         continue;
       }
+      looks.looked(id);
       // A 304 is not enough: another read of the same list (a board's answer, a write's check) may have taken the change first.
       if (sameComments(kept.get(id), got.comments)) continue;
       if (got.comments.size > 0) kept.set(id, got.comments);
@@ -665,6 +673,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
    * then, so a poll after one that failed does not see it again by itself.
    */
   const owed = { changed: new Set<string>(), gone: new Set<string>() };
+  /** Issues where a read outside the polls found a comment gone: the next poll owes them. Not in `owed` yet, as a poll under way clears that. */
+  const lostElsewhere = new Set<string>();
 
   return {
     async listWork(since) {
@@ -672,6 +682,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const page = await work.listWork(since);
       for (const id of await pollComments(since)) owed.changed.add(id);
       await relistParked(owed.changed, owed.gone);
+      for (const id of lostElsewhere) owed.changed.add(id);
+      lostElsewhere.clear();
       const changed = new Set(owed.changed);
       for (const [id, again] of unsure) if (again <= deps.now()) changed.add(id);
       // A parkedIssues issue that was transferred or deleted leaves the board now, not at the next full sync.
@@ -740,7 +752,12 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const filled = await fill(item, comments.values(), await recordsHere());
       // A comment that is gone was deleted, or this list came from a copy of GitHub that is behind (#543). No later poll would bring it back,
       // as its cursor is past the comment: the polls look at this issue's comments too, as at a parked one's, until it is filled again.
-      if (lost) parkedIssues.add(ref.id);
+      // And the next poll brings the issue, as this read may not be stored and `kept` has the change already.
+      if (lost) {
+        parkedIssues.add(ref.id);
+        lostElsewhere.add(ref.id);
+        looks.soon(ref.id);
+      }
       return filled;
     },
   };

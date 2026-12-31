@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
+import { githubWorld, jiraWorld } from "../hosts/threadWorld.ts";
 import type { Host, WorkPatch } from "../ports/host.ts";
+import { AlreadyAnswered } from "../ports/host.ts";
 import { openStore } from "../store/store.ts";
 import { createHostActions } from "./hostActions.ts";
 import type { Git } from "./process.ts";
@@ -167,3 +169,64 @@ test("on the meta branch the labels a triage may propose are every label the hos
   assert.equal(createHostActions({ host: { info: host.info }, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store }).repoLabels, undefined);
 });
 
+
+// The answer is several requests: the comment, a read that it counts, the label off. One that is on the host counts, whatever failed.
+for (const [name, make] of [["GitHub", githubWorld], ["Jira Cloud", () => jiraWorld("cloud")], ["Jira Data Center", () => jiraWorld("datacenter")]] as const) {
+  test(`an answer that reached ${name} counts though a later request failed or its reply was lost (#588)`, async () => {
+    const config = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
+    if (!config.ok) assert.fail(config.errors.join("\n"));
+    for (const how of ["label stays", "label's reply lost", "post's reply lost", "not posted", "read-back fails too", "not posted, an old answer in the store, read-back fails", "answered on the host first"] as const) {
+      const w = make();
+      const store = openStore(":memory:");
+      const actions = createHostActions({ host: w.machine("laptop-a").host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config.config, store });
+      const asked = await actions.askQuestions!(w.ref, [{ question: "Round up or down?", options: ["up", "down"], parked: "needs-decision", step: "implement" }]);
+      const to = asked!.ids[0]!;
+      if (how === "label stays") w.fails("label off", 500);
+      if (how === "label's reply lost") w.fails("label off", 502, "applied");
+      if (how === "post's reply lost") w.fails("post", 502, "applied");
+      if (how === "not posted") w.fails("post", 500);
+      if (how === "not posted, an old answer in the store, read-back fails") {
+        w.fails("post", 500);
+        w.before("post", async () => w.fails("read issue", 500));
+        const old = store.get<WorkItem>(w.ref)!;
+        store.put({ ...old, answers: [{ subject: w.ref, answer: "up", by: "Ada", at: T0, to }] }, "sync", T0);
+        await assert.rejects(() => actions.answerQuestion!(w.ref, to, { answer: "up", by: "Ada" }), `${how}: only a read of the host says that it is there`);
+        store.close();
+        continue;
+      }
+      if (how === "read-back fails too") {
+        w.fails("label off", 500);
+        w.before("label off", async () => w.fails("read issue", 500));
+      }
+      if (how === "answered on the host first") await w.says("robin", "A1: down");
+      const send = () => actions.answerQuestion!(w.ref, to, { answer: "up", by: "Ada" });
+      const known = () => (store.get<WorkItem>(w.ref)?.answers ?? []).map((each) => each.answer);
+      const failures = () => store.eventsAfter(0, 1000).filter((event) => event.kind === "orchestrator.host_write_failed").length;
+      if (how === "not posted") {
+        await assert.rejects(send, how);
+        assert.deepEqual(known(), [], how);
+        assert.deepEqual(await send(), { open: 0 }, `${how}: sent again, it goes through`);
+        assert.deepEqual(known(), ["up"], how);
+      } else if (how === "read-back fails too") {
+        await assert.rejects(send, `${how}: not known to be there, so not said to be`);
+        assert.deepEqual(known(), [], how);
+        await assert.rejects(send, AlreadyAnswered, how);
+        assert.deepEqual(known(), ["up"], `${how}: a second try finds it`);
+      } else if (how === "post's reply lost" && name !== "GitHub") {
+        // Jira's mark of an answer is a second request, never sent: the comment is a plain one, so the refusal is true. Sent again, it counts.
+        await assert.rejects(send, how);
+        assert.deepEqual(known(), [], how);
+        assert.deepEqual(await send(), { open: 0 }, how);
+        assert.deepEqual(known(), ["up"], how);
+      } else if (how === "answered on the host first") {
+        await assert.rejects(send, AlreadyAnswered, how);
+        assert.deepEqual(known(), ["down"], `${how}: the refusal brings the answer that stands`);
+      } else {
+        assert.deepEqual(await send(), { open: 0 }, how);
+        assert.deepEqual(known(), ["up"], how);
+        assert.equal(failures(), 1, `${how}: what failed is an event`);
+      }
+      store.close();
+    }
+  });
+}
