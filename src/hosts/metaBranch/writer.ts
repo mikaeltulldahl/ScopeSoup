@@ -14,7 +14,7 @@ import type { ItemFields } from "./item.ts";
 import { parseItem } from "./item.ts";
 import { MAX_APPEND_LOG_BYTES, MAX_FILE_BYTES } from "./limits.ts";
 import type { Files, PathChange, TreeEntry } from "./merge.ts";
-import { parseLog } from "./log.ts";
+import { foldLog, parseLog } from "./log.ts";
 import { addedLines, appendLines, appendOnlyProblem, isLogFile, itemPath, logLines, lostLines, mergeTrees, moveItemPaths, renameInHeader } from "./merge.ts";
 import type { SettingChange } from "./settings.ts";
 import { isSettingsPath, SETTINGS_FILE, SETTINGS_LOG } from "./settings.ts";
@@ -56,6 +56,7 @@ import type { ItemInput } from "./serialize.ts";
 import type { SharedWrite } from "../../ports/host.ts";
 import { WriteLater } from "../../ports/host.ts";
 import { RefusedWrite, canonicalItem, serializeItem, serializeLogLine } from "./serialize.ts";
+import { actorOfWriter } from "../../model/logWords.ts";
 import { plural } from "../../model/plural.ts";
 
 /** The refs one round works from, read together: see `heads` in `createMetaWriter`. */
@@ -309,6 +310,9 @@ const STALE_LOCK_MS = 10 * 60_000;
 
 /** Said of a round that gave up; not when the write was taken back. */
 const STAY = " The commits stay here and go with the next push.";
+
+/** Said of a write that `SharedWrite.unlessHeld` stopped. */
+const GIVEN_UP = "another holds the item since";
 
 /** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. */
 const MOVED_WINDOW_MS = 60 * 60_000;
@@ -942,14 +946,19 @@ export function createWriter(config: WriterConfig): Writer {
     return null;
   }
 
-  /** Pushes the local ref, fast-forward only. A refusal because the remote moved: fetch, put own commits on top, push again, a bounded number of times. */
-  async function push(report: SharingReport): Promise<void> {
+  /**
+   * Pushes the local ref, fast-forward only. A refusal because the remote moved: fetch, put own commits on top, push again, a bounded
+   * number of times. `stop` is asked before a push on top of commits that came since the write: whether to give the write up.
+   */
+  async function push(report: SharingReport, stop?: (seen: string) => Promise<boolean>): Promise<void> {
     if (remote === null) return;
     const env = await sshEnv();
+    let moved = false;
     for (;;) {
       let { local, seen, shared } = await heads();
       if (local && seen && local !== seen && (await relation(git, local, seen)) !== "ahead") {
         await integrate(report, { local, seen, shared, incoming: null });
+        moved = true;
         ({ local, seen, shared } = await heads());
       }
       if (!local || local === seen) {
@@ -960,6 +969,11 @@ export function createWriter(config: WriterConfig): Writer {
       if (report.pushes >= pushAttempts) {
         report.state = "pending";
         report.problem = `The remote refused ${plural(report.refusedPushes, "push", "pushes")} because it kept moving; gave up after ${pushAttempts}.${STAY}`;
+        return;
+      }
+      if (stop && moved && seen && (await stop(seen))) {
+        report.state = "pending";
+        report.problem = GIVEN_UP;
         return;
       }
       report.pushes++;
@@ -979,11 +993,12 @@ export function createWriter(config: WriterConfig): Writer {
       }
       report.refusedPushes++;
       await integrate(report, await fetchRemote(there));
+      moved = true;
     }
   }
 
   /** `push`: what is here is pushed. `share`: the remote is fetched first. `fetch`: it is only fetched, with the quick git. */
-  async function shareNow(round: "push" | "share" | "fetch"): Promise<SharingReport> {
+  async function shareNow(round: "push" | "share" | "fetch", stop?: (seen: string) => Promise<boolean>): Promise<SharingReport> {
     const report = newReport();
     try {
       if (!(await sharing())) return (last = report);
@@ -993,7 +1008,7 @@ export function createWriter(config: WriterConfig): Writer {
       if (config.fetchOnly || round === "fetch") {
         const { local, seen } = await heads();
         if (local === seen) report.state = "shared";
-      } else await push(report);
+      } else await push(report, stop);
     } catch (error) {
       report.state = "pending";
       report.problem = error instanceof Error ? error.message : String(error);
@@ -1024,17 +1039,23 @@ export function createWriter(config: WriterConfig): Writer {
     return true;
   }
 
-  async function write(plan: (state: ReadState) => Promise<Plan>, options: SharedWrite = {}): Promise<WriteResult> {
+  async function write(plan: (state: ReadState) => Promise<Plan>, options: SharedWrite = {}, stop?: (seen: string) => Promise<boolean>): Promise<WriteResult> {
     const done = await commitWrite(plan);
     // A write that changed nothing still pushes what an earlier round left behind.
     written = done.changed ? done.commit : null;
-    const sharing = await shareNow("push");
+    const sharing = await shareNow("push", stop);
     const moved = sharing.renamed.find((rename) => rename.from === done.id);
     if (options.onlyShared && sharing.state === "pending" && (await takeBack())) {
       if (moved) await forgetMoved(moved);
       sharing.waiting = Math.max(0, sharing.waiting - 1);
       sharing.problem = sharing.problem?.replace(STAY, "");
-      throw new WriteLater(`the other machines could not be told, so it was not kept here either: ${sharing.problem ?? "the push did not land"}`);
+      const later = new WriteLater(`the other machines could not be told, so it was not kept here either: ${sharing.problem ?? "the push did not land"}`);
+      // Given up on purpose, with everything of the others' read: nothing is wrong with the sharing, and what else waits goes with the next.
+      if (sharing.problem === GIVEN_UP) {
+        delete sharing.problem;
+        if (sharing.waiting === 0) sharing.state = "shared";
+      }
+      throw later;
     }
     const id = moved?.to ?? done.id;
     // The tree this write made is still the ref's when sharing did not move the ref (heads() in sharing drops the cache if it did): no read.
@@ -1332,10 +1353,20 @@ export function createWriter(config: WriterConfig): Writer {
         const each = Array.isArray(line) ? (line as readonly LineWrite[]) : [line as LineWrite];
         if (each.length === 0) throw new RefusedWrite(`No line to append to the log of ${id}.`);
         const at = now();
+        const { unlessHeld } = options;
+        const held = (log: string): boolean => {
+          const { holder } = foldLog(parseLog(log));
+          return !!unlessHeld?.(holder && { actor: actorOfWriter(holder.by), ...(holder.until ? { until: holder.until } : {}) });
+        };
+        const stop = unlessHeld && (async (seen: string): Promise<boolean> => {
+          const entry = (await readTree(git, seen)).get(`items/${id}/log.jsonl`);
+          return entry !== undefined && held((await readTexts(git, [entry.sha])).get(entry.sha) ?? "");
+        });
         return write(async (state) => {
           if (!exists(state.tree, id)) throw new RefusedWrite(`There is no item ${id}.`);
           const path = `items/${id}/log.jsonl`;
           const old = (await state.text(path)) ?? "";
+          if (unlessHeld && held(old)) throw new WriteLater(GIVEN_UP);
           // Worked out again on every try (a write retried after another writer moved the ref reads the log afresh). Lines of one batch
           // each read the log from before the write, not each other.
           const read = each.some((one) => one.fieldsFrom) ? loggedLines(parseLog(old).entries) : [];
@@ -1352,7 +1383,7 @@ export function createWriter(config: WriterConfig): Writer {
           if (problem) throw new RefusedWrite(`The log of ${id} is append-only: ${problem}.`);
           if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The log of ${id} would be over ${maxAppend} bytes; nothing more is appended to it.`);
           return { id, message: `${id}: append ${[...new Set(each.map((one) => one.kind))].join(", ")}`, changes: new Map<string, PathChange>([[path, { text: next }]]) };
-        }, options);
+        }, options, stop);
       });
     },
 
