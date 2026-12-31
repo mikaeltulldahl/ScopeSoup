@@ -3,6 +3,7 @@
 
 import type { Batch, BisectProbe, Ref, Run } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
+import type { Snapshot } from "./snapshot.ts";
 import { durationWords, ms } from "./snapshot.ts";
 
 export const HISTORY_SIZE = 10;
@@ -194,12 +195,24 @@ export function activeRuns(batch: Batch, runByKey: ReadonlyMap<string, Run>): Ru
 }
 
 /**
+ * Why no check runs on a batch that is being tested, in words: the queue paused itself (the check could not be run, say), or the check was
+ * cut off. Undefined when neither is so.
+ */
+export function noCheckWords(batch: Batch, { cutCheck, mergeQueue, queue }: Pick<Snapshot, "cutCheck" | "mergeQueue" | "queue">): string | undefined {
+  if (batch.status !== "testing" && batch.status !== "bisecting") return undefined;
+  if (queue?.paused) return `the merge queue paused itself (Resume on the Merge queue page): ${queue.paused.reason}`;
+  if (cutCheck !== batch.ref.id) return undefined;
+  return `its check was cut off and runs again ${mergeQueue === "started" ? "next" : "when the merge queue is resumed (Resume on Merge queue)"}`;
+}
+
+/**
  * One bar for a batch. With no host runs (checked on this machine) it follows the whole batch, against the median of the
  * earlier ones (`batches` is that history). Otherwise it follows the run that will finish last. The ETA is the largest
  * remaining time over the batch's runs, and is given only once all of them have started
- * and all have an estimate (Zuul's rule).
+ * and all have an estimate (Zuul's rule). `stopped`: why no check runs (`noCheckWords`), so there is no bar.
  */
-export function batchProgress(batch: Batch, runByKey: ReadonlyMap<string, Run>, runs: readonly Run[], batches: readonly Batch[], now: Date): Progress {
+export function batchProgress(batch: Batch, runByKey: ReadonlyMap<string, Run>, runs: readonly Run[], batches: readonly Batch[], now: Date, stopped?: string): Progress {
+  if (stopped !== undefined) return finished(stopped);
   if (batch.status === "merged" || batch.status === "failed") return finished(batch.status);
   if (batch.status === "forming") return finished("forming");
   const active = activeRuns(batch, runByKey);
