@@ -9,6 +9,8 @@ import { holdsBack, mayConflictWith, namedInLog, sameFilesAs, triageTime } from 
 import { childMap, openChildrenOf, openChildrenWords } from "../core/links.ts";
 import type { Phase } from "../core/phase.ts";
 import { firstImplement, sessionOf } from "../core/phase.ts";
+import type { Wait } from "../core/waits.ts";
+import { waitsFor } from "../core/waits.ts";
 import { phaseOf } from "./phase.ts";
 import { jobScope, logOf } from "./scope.ts";
 
@@ -39,31 +41,49 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     // In progress (state doing) is a person's mark that it is started: with no job and no hold it is ready like a To do Item, and goes
     // first (`compareItems`, #379). Work under way, or held, is not a candidate.
     if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
-    let reason: string | undefined;
-    const parked = parkedOf(job);
-    // A draft (#339) waits for a person's Approve wherever it is: no agent starts or triages it.
-    if (item.draft) reason = DRAFT_REASON;
-    else if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;
-    else if (item.needsDecision) reason = "waits for a decision by a person";
-    else if (item.holder && holdStands(item.holder, at)) reason = `held by ${item.holder.actor.name}`;
-    else if (touched.has(key)) reason = "an open change already covers it";
-    else if (merged.has(key)) reason = "its change is merged; waiting for the host to close the item";
-    // Backlog (#221): nothing starts it until a person moves it to To do.
-    else if (item.backlog) reason = BACKLOG_REASON;
-    else {
-      const open = item.blockedBy.filter((blocker) => {
-        const other = byKey.get(refKey(blocker));
-        return !other || (other.state !== "done" && other.state !== "abandoned");
-      });
-      // A parent waits on its open children as on its blockers (#386); once they are done it is started like any Item.
-      const children = openChildrenOf(item, childrenByParent);
-      const waits = [...(open.length > 0 ? [`blocked by ${open.map((blocker) => blocker.id).join(", ")}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children)}`] : [])];
-      if (waits.length > 0) reason = waits.join("; ");
+    if (job) {
+      const parked = parkedOf(job);
+      result.held.push({ item, reason: item.draft ? DRAFT_REASON : parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})` });
+      continue;
     }
-    if (reason) result.held.push({ item, reason });
-    else result.ready.push(item);
+    const open = item.blockedBy.filter((blocker) => {
+      const other = byKey.get(refKey(blocker));
+      return !other || (other.state !== "done" && other.state !== "abandoned");
+    });
+    // A parent waits on its open children as on its blockers (#386); once they are done it is started like any Item.
+    const children = openChildrenOf(item, childrenByParent);
+    const blockers = [...(open.length > 0 ? [`blocked by ${open.map((blocker) => blocker.id).join(", ")}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children)}`] : [])];
+    const holder = item.holder && holdStands(item.holder, at) ? item.holder.actor : undefined;
+    // The switches, the level, usage, pace and caps are the dispatch's to look at, per start.
+    const w = waitsFor({
+      facts: {
+        closed: false, heldByPerson: holder !== undefined && !holder.bot, answered: false, draft: item.draft === true, asks: item.needsDecision,
+        ...(touched.has(key) ? { change: "open" as const } : merged.has(key) ? { change: "merged" as const } : {}), backlog: item.backlog === true, blockers, textHash: "",
+      },
+      world: { claimedElsewhere: holder?.bot === true },
+    });
+    if (w.kind === "start" && w.cause === "slot") result.ready.push(item);
+    else result.held.push({ item, reason: heldWords(w, holder?.name) });
   }
   return result;
+}
+
+/** Why an Item with no job is not started, in words after its number. */
+function heldWords(w: Wait, holder = "someone"): string {
+  switch (w.kind) {
+    case "person":
+      return w.why === "draft" ? DRAFT_REASON : w.why === "holds" ? `held by ${holder}` : "waits for a decision by a person";
+    case "change":
+      return "an open change already covers it";
+    case "nothing":
+      return "its change is merged; waiting for the host to close the item";
+    case "blocker":
+      return w.on.join("; ");
+    case "start":
+      return `held by ${holder}`;
+    default:
+      return BACKLOG_REASON;
+  }
 }
 
 /** Why a draft is not started, in words. */

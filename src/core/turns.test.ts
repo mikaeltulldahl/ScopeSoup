@@ -282,6 +282,9 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   assert.equal(turnOf({ ...paused, review: "paused", paused: true }, 2).reason, "waits to be handed to the merge queue, which is paused (Resume on Merge queue)");
   // The merge queue on, the hand-over waits for the tick (a free clone, its claim): it is not in the queue yet.
   assert.equal(turnOf({ ...owed, level: 4 }, 2).reason, "waits to be handed to the merge queue");
+  // The remote cannot be read (#619): the card says so, and nobody is asked.
+  const unread = turnOf({ ...owed, level: 4, jobs: [{ ...owed.jobs![0]!, remoteUnread: { since: at(-3), why: "origin could not be read" } }] }, 2);
+  assert.deepEqual([unread.actor, unread.reason], ["nobody", "waits until the git remote can be read again, to look for its work there; it tries again by itself (origin could not be read)"]);
   // Below level 4 there is no merge queue: the hand-over is to a person, and the Item stays in review.
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });
@@ -317,6 +320,9 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
     ],
   });
   assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["nobody", "open pull request by ada; Scope Soup does not review it"]);
+  // In Backlog too: a move to To do would start nothing, as the pull request covers the Item.
+  const inBacklog = { ...snap, works: [work(1, { backlog: true })] };
+  assert.equal(turnOf(inBacklog, 1).reason, "open pull request by ada; Scope Soup does not review it");
   assert.equal(turnOf(snap, 2).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 3).reason, "waiting for a reviewer session");
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
@@ -591,9 +597,6 @@ test("with a job, the lane and the reason follow what the Item waits for (#211, 
   for (const opened of [change(1, [1]), { ...change(1, [1]), ref: subject }]) {
     assert.deepEqual([turnOf(snapshot({ works: [work(1, { backlog: true })], changes: [opened] }), 1)].map((turn) => [turn.actor, turn.reason]), [["nobody", "in Backlog: waits for a person to move it to To do"]]);
   }
-  // A person's own pull request holds it back in To do as well: a move would not start it.
-  const theirs = change(1, [1], { branch: "robin/fix", author: { id: "robin", name: "robin" } });
-  assert.equal(turnOf(snapshot({ works: [work(1, { backlog: true })], changes: [theirs] }), 1).reason, "open pull request by robin; Scope Soup does not review it");
   // In Backlog, a person's one-off triage that waits for the text their Accept wrote says so too (#268).
   const inBacklog = work(1, { backlog: true });
   const backlogTriage = turnOf(snapshot({ works: [inBacklog], jobs: [{ subject, stage: "start", step: "triage", phase: { at: "triage", run: { is: "waiting", text: { from: itemTextHash(inBacklog), at: at(-1) } }, why: "first" } }] }), 1).reason;
