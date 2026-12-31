@@ -495,3 +495,21 @@ test("an older read of an Item with a log on GitHub is refused too, and one of a
     assert.equal(storeRead(store, item("2026-11-22T09:00:01Z"), "2026-11-22T09:00:16Z"), true, host);
   }
 });
+
+test("GitHub: comments from an old copy beside a fresh issue do not keep the open question out of the store until the next full pass (#543)", async () => {
+  const { fake, host, store, one, sync, stored } = await onGitHub();
+  const open = (): string[] => (stored().openQuestions ?? []).map((each) => each.question);
+  assert.deepEqual(open(), ["Metric?"]);
+  // A direct read: the issue is fresh, its comments come from a copy from before the question was posted.
+  const before = structuredClone(fake.state());
+  before.comments.set("1", []);
+  const real = fake.fetch;
+  fake.fetch = (url, init) => {
+    if (url.includes("/issues/1/comments")) fake.behind = structuredClone(before);
+    return real(url, init);
+  };
+  store.put((await host.work.getWork(one))!, "sync", fake.clock);
+  fake.fetch = real;
+  for (let n = 0; n < 3; n++) await sync();
+  assert.deepEqual(open(), ["Metric?"]);
+});
