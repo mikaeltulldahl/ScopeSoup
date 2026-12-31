@@ -770,8 +770,10 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     return true;
   }
   // Rebuilt here before the machine that asks had posted all of the rewrite's questions: the card shows them now, else Accept passes over them.
+  // Only open ones it does not have, while it has lost none: when some were withdrawn and the rest asked again, the answered ones stay on the host, and are not asked again.
   const now = ctx.deps.store.get<WorkItem>(job.item) ?? item;
-  const missing = (now.hostRecord?.rewrite?.questions.length ?? 0) - posted.questions.length;
+  const asked = new Set((now.openQuestions ?? []).map((question) => question.id));
+  const missing = goneQuestions(posted, rewrite, now).length > 0 ? 0 : (now.hostRecord?.rewrite?.questions ?? []).filter((question) => question.id !== undefined && asked.has(question.id) && !posted.questions.includes(question.id)).length;
   const again = missing > 0 ? jobFromHost(now) : null;
   const waits = rewritePosted(again);
   if (again && waits?.id === posted.id) {

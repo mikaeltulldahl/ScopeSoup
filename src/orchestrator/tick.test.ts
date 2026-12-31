@@ -6891,6 +6891,34 @@ test("a rewrite left without its questions is ended when triage ran again: a lat
   assert.equal(item?.answers?.find((answer) => answer.to === posted!.id)?.proposal, "rejected");
 });
 
+test("a question withdrawn after another was answered: the rest is asked again once, and the card takes no answered one back (#637)", async () => {
+  const { w, fake, host, deps, sync } = await questionWorld(true, [1, 2, 3]);
+  const { rewriteThere, answerQuestion, answerQuestions } = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  Object.assign(deps.actions, { rewriteThere, answerQuestion, answerQuestions });
+  const others = [ghItem("2", { holder: { actor: { id: "p", name: "Pat" } } }), ghItem("3", { holder: { actor: { id: "p", name: "Pat" } } })];
+  for (const other of others) w.store.put(other, "sync", new Date(w.clock.ms).toISOString());
+  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "related", item: "2", reason: "They overlap." }, { type: "related", item: "3", reason: "They overlap." }] });
+  await tick(deps);
+  const asked = () => parkedRewrite(loadJobs(w.store)[ghKey("1")])?.questions.length;
+  assert.equal(asked(), 3);
+  // A link is accepted by a reply, then the other link's Item closes.
+  fake.reply(1, "robin", "OWNER", "A3: Accept");
+  w.clock.ms += 60_000;
+  await sync();
+  await tick(deps);
+  w.store.put({ ...others[0]!, state: "abandoned" }, "sync", new Date(w.clock.ms).toISOString());
+  const counts: (number | undefined)[] = [];
+  for (let n = 0; n < 5; n++) {
+    w.clock.ms += 60_000;
+    await tick(deps);
+    await sync();
+    counts.push(asked());
+  }
+  assert.equal(w.reasons("orchestrator.question_withdrawn").length, 1);
+  assert.deepEqual(counts, [2, 2, 2, 2, 2]);
+  assert.deepEqual(w.reasons("orchestrator.rewrite_questions_read"), []);
+});
+
 test("a triage round posts its rewrite as a comment with the hash of the body it read, and its questions as question comments naming it", async () => {
   const { w, fake, deps } = await questionWorld();
   w.runner.end("1", "succeeded", TRIAGE);
