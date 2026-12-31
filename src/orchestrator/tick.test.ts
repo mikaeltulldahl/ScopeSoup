@@ -36,7 +36,7 @@ import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
 import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { itemFacts } from "../hosts/metaBranch/map.ts";
-import { WriteLater } from "../ports/host.ts";
+import { NotShared, WriteLater } from "../ports/host.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
@@ -9223,7 +9223,7 @@ test("with the git remote gone, cards wait for it and not for a slot, and the st
   w.claimant = "scopesoup@laptop-a";
   w.store.addUsageSample(usage(0.1, 0.1));
   w.onClaim = () => {
-    throw new WriteLater("the claim could not be shared with the other machines (git fetch failed: fatal: '/srv/remote.git' does not appear to be a git repository)");
+    throw new NotShared("the claim could not be shared with the other machines (git fetch failed: fatal: '/srv/remote.git' does not appear to be a git repository)");
   };
   const reasons = () => buildBoard({ ...loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), level: 2 }, new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards).map((each) => each.reason);
   assert.equal((await w.run()).idle, "Nothing was started because the git remote could not be read or written; 3 items wait for it.");
@@ -9723,6 +9723,19 @@ describe("answers with a keyword, made inert by the host (#432)", () => {
       await boards.stop();
     }
   });
+});
+
+test("Jira itself not answering is said of Jira, not of the git remote (#646)", async () => {
+  const w = world(config({ level: 2, ...MERGES }));
+  const jira = writable("cloud", { clock: w.clock });
+  const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
+  w.store.put((await jira.host.work.getWork(made.work))!, "sync", new Date(w.clock.ms).toISOString());
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const deps = w.depsFor();
+  deps.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config({ level: 2, ...MERGES }), store: w.store });
+  jira.fake.fail(/issue/, 503, 1000);
+  assert.equal((await tick(deps)).idle, "Nothing was started because Jira could not be read or written; 1 item waits for it.");
+  assert.match(cardJira(w, refKey(made.work)).reason, /waits until Jira can be read and written again, and goes on by itself$/);
 });
 
 test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {

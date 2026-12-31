@@ -10,7 +10,7 @@ import { begunIn } from "../model/restructure.ts";
 import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
 import type { Cursor, Host, WorkPort, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, WorkGone, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, NotShared, WorkGone, WriteLater } from "../ports/host.ts";
 
 /** One line to write. The records add the machine, and the time when it has none. */
 export interface RecordWrite {
@@ -266,7 +266,7 @@ function clipped(kind: string, fields: Record<string, unknown>): Record<string, 
 }
 
 /** What needs the other machines' lines, or them this one's, cannot be done now: the remote could not be reached. */
-const unshared = (what: string, problem: string | undefined): WriteLater => new WriteLater(`${what} could not be shared with the other machines${problem ? ` (${problem})` : ""}`);
+const unshared = (what: string, problem: string | undefined): WriteLater => new NotShared(`${what} could not be shared with the other machines${problem ? ` (${problem})` : ""}`);
 
 export interface RecordWritesDeps {
   records: Records;

@@ -12,7 +12,7 @@ import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
 import { KEPT_LINK_TYPES, refKey } from "../model/types.ts";
 import type { AnswerWrite, AssumptionWrite, LinkDelta, RewriteWrite, Host, QuestionWrite, WorkPatch, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, NotShared, WriteLater } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import type { Actions } from "./ports.ts";
 import { inertText } from "./hostText.ts";
@@ -228,7 +228,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             return { won: false, why: `held by ${now.holder.actor.name}` };
           }
           // Nobody else has it, so it is not lost: it is tried again, and work under way goes on under the claim that stands.
-          throw new WriteLater(`the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}`);
+          throw new NotShared(`the claim could not be shared with the other machines${outcome.problem ? ` (${outcome.problem})` : ""}`);
         }
         // The claim is written and shared; the fold of the log says whose it is. The earliest claim stands. Read back into the store,
         // so the next tick sees the new `until` and does not renew it again.

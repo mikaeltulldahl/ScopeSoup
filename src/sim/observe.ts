@@ -145,8 +145,8 @@ export interface Observation {
   overPace: boolean;
   /** The product's snapshot says that pacing holds starts back: it knows more of it than `overPace` does. */
   paced?: boolean;
-  /** The Items (keys) the board counts as held back by the git remote, as the last tick wrote them (#646). */
-  remoteWaits?: string[];
+  /** The Items (keys) the board counts as held back by the git remote or their host, as the last tick wrote them (#646). */
+  remoteWaits?: Record<string, string>;
   /**
    * Some window's use is over its pace line now and more than a fresh window's (about one session's worth): with nothing running, no
    * session may start either (the kick is for a fresh window, #223).

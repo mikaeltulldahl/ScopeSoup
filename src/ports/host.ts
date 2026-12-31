@@ -375,6 +375,9 @@ export class WriteLater extends Error {
   }
 }
 
+/** What was to be shared with the other machines did not get through the git remote (or it kept moving): not the issue host's failure (#646). */
+export class NotShared extends WriteLater {}
+
 /**
  * A write held back because whether a reply's author may answer could not be read now (GitHub's push rights, #482): a
  * `WriteLater` that says so, so a caller can tell it from a failed write. What the write keeps all the same was kept.
