@@ -442,8 +442,8 @@ function personsTurn({ item }: Situation, change: Change, ctx: TurnContext): Dra
 
 /**
  * Whether the Item has an open pull request of Scope Soup's that nothing works on: this machine has no job for it, as a person restarted
- * the Item or the machine lost its store. No reviewer comes then (#655). Not so when a person or another machine holds the Item, or the
- * change is approved or was handed back; nor on the meta branch, where the change and the Item are one.
+ * the Item or the machine lost its store. No reviewer comes then (#655). Not so when anyone holds the Item (this machine too, while it
+ * owes a push), or the change is approved or was handed back; nor on the meta branch, where the change and the Item are one.
  */
 function ownWithNoJob({ item, change, approved }: Situation, ctx: TurnContext): boolean {
   if (!change || change.state !== "open" || !change.branch?.startsWith(ITEM_BRANCH_PREFIX) || change.ref.id === item.ref.id || (change.labels ?? []).includes(HANDBACK_LABEL)) return false;

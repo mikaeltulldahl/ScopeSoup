@@ -26,7 +26,7 @@ export interface WaitingAbout {
   /** Each question names who asked. */
   questions: Decision[];
   rewrite?: string;
-  /** The description that the triage read when it proposed `rewrite`, as a hash (`descriptionHash`). If the Item's is another now, a person changed it. */
+  /** The description that the triage read when it proposed `rewrite`, as a hash (`descriptionHash`). If the Item's differs now, it was changed since. */
   read?: string;
   at: string;
 }

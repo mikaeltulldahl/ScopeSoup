@@ -54,7 +54,7 @@ export interface MoveInput {
    * this machine lets the Item go (the push stays owed, and goes into the branch when it can).
    */
   owesPush?: true;
-  /** A person's open pull request for this Item, in words ("pull request 12 by Ada"). Agents start the Item only once that is closed (#655). */
+  /** An open pull request for this Item that is not from the Item's own branch, in words ("pull request 12 by Ada"). Agents start the Item only once it is closed (#655). */
   heldByChange?: string;
   /** Everything the job asked is answered, as the board shows it. */
   answered?: true;

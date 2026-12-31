@@ -2404,8 +2404,8 @@ async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], sai
 }
 
 /**
- * Ends a rewrite comment whose questions never came (#637), once triage ran again. Left open, it would wait for a person as soon as the
- * description changes, and the needs-decision label would stay.
+ * Ends a rewrite comment whose questions are not on the host (never posted, or deleted; #637), once triage ran again. Left open, it
+ * would wait for a person as soon as the description changes, and the needs-decision label would stay.
  */
 async function endUnasked(ctx: Context, job: Job): Promise<void> {
   const left = ctx.deps.store.get<WorkItem>(job.item)?.hostRecord?.rewrite;
