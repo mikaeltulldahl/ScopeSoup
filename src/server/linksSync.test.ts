@@ -10,7 +10,9 @@ import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
+import { refKey } from "../model/types.ts";
 import { createSync } from "../sync/index.ts";
+import { arrives, signal } from "../testing/arrives.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
 
@@ -21,6 +23,8 @@ let store: Store;
 let server: ScopeSoupServer;
 let base: string;
 let syncsBegun = 0;
+/** Called when the server reads an Item: a link request reads its own and takes its turn in one stretch. */
+let onRead: ((ref: string) => void) | undefined;
 let clockTick = 0;
 const clock = (): string => new Date(Date.parse("2026-11-18T09:00:00Z") + 60_000 * clockTick++).toISOString();
 
@@ -32,8 +36,12 @@ before(async () => {
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false });
   const real = host.write!;
   const write = { ...real, editWork: async (...args: Parameters<NonNullable<typeof real.editWork>>) => { await sleep(500); return real.editWork!(...args); } };
+  const read: Store["get"] = (ref) => {
+    onRead?.(refKey(ref));
+    return store.get(ref);
+  };
   server = createServer({
-    store, port: 0, items: { host: "metaBranch", write },
+    store: { ...store, get: read }, port: 0, items: { host: "metaBranch", write },
     syncNow: async () => { syncsBegun++; await sync.refreshNow(); await sleep(100); },
   });
   base = (await server.start()).url;
@@ -78,10 +86,15 @@ test("syncs queued by turns that wrote nothing do not hide a meta branch write: 
   await sleep(300);
   // Two refused turns, then a write that takes a while, then a turn whose ring check needs that write.
   const requests: Promise<{ status: number; body: Record<string, unknown> }>[] = [];
-  for (const send of [() => blockedBy(b, a), () => blockedBy(b, a), () => blockedBy(c, d), () => blockedBy(d, c)]) {
-    requests.push(send());
-    await sleep(10);
+  for (const [ref, other] of [[b, a], [b, a], [c, d], [d, c]] as const) {
+    const turn = signal();
+    onRead = (read) => {
+      if (read === ref) turn.come();
+    };
+    requests.push(blockedBy(ref, other));
+    await arrives(`the request on ${ref}`, turn.came);
   }
+  onRead = undefined;
   const [first, second, write, ring] = await Promise.all(requests);
   assert.deepEqual([first!.status, second!.status, write!.status, ring!.status], [409, 409, 200, 409]);
 });
