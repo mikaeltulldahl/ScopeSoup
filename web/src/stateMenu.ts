@@ -29,7 +29,7 @@ export interface StateOption {
 
 /** What the menu reads of the Item page. */
 export type MenuPage = Pick<ItemPage, "lane" | "hold" | "moves" | "canEdit" | "remote"> & {
-  item: Pick<ItemPage["item"], "state" | "holder" | "label"> & Partial<Pick<ItemPage["item"], "ref">>;
+  item: Pick<ItemPage["item"], "state" | "holder" | "label"> & Partial<Pick<ItemPage["item"], "ref" | "backlog">>;
   sessions: { live: Pick<ItemPage["sessions"]["live"][number], "role" | "chat">[] };
 };
 
@@ -62,6 +62,8 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   const moves = page.moves;
   const hold = page.hold;
   const other = otherPerson(page);
+  // Not `lane` alone: an unmerged branch or pull request can keep the card of an Item in Backlog in another lane.
+  const inBacklog = page.item.backlog === true || page.lane === "backlog";
   // An agent's claim shows as doing on GitHub and Jira; a person's "started" mark (In progress) is the state alone.
   const botHeld = page.item.holder?.actor.bot === true;
   // A person's hold goes first when the pick moves the Item on (anyone may release anyone's hold).
@@ -77,7 +79,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   // To do: out of Backlog (a person's choice, #211), or back from work under way (dropped, so it starts again at triage).
   const todo = ((): Pick<StateOption, "why" | "steps"> => {
     if (closed) return page.canEdit ? { steps: [{ kind: "state", state: "todo" }, lane("todo")] } : { why: NO_EDIT, steps: [] };
-    if (page.lane === "backlog") return page.canEdit ? { steps: [...releasing, lane("todo")] } : { why: NO_EDIT, steps: [] };
+    if (inBacklog) return page.canEdit ? { steps: [...releasing, lane("todo")] } : { why: NO_EDIT, steps: [] };
     const drop = moves?.todo;
     if (drop?.why) return { why: drop.why, steps: [] };
     const steps: Step[] = [...releasing, ...(drop ? [{ kind: "move" as const, to: "todo" as const }] : [])];
@@ -92,8 +94,8 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   const backlog = ((): Pick<StateOption, "why" | "steps"> => {
     if (!page.canEdit) return { why: NO_EDIT, steps: [] };
     if (closed) return { steps: [{ kind: "state", state: "todo" }, lane("backlog")] };
-    if (page.lane === "backlog") return { why: "in Backlog already", steps: [] };
     const drop = moves?.todo;
+    if (page.lane === "backlog" || (inBacklog && !drop)) return { why: "in Backlog already", steps: [] };
     if (drop?.why) return { why: drop.why, steps: [] };
     if (other && releasing.length === 0) return { why: hold?.release?.why ?? NO_EDIT, steps: [] };
     const before: Step[] = [...releasing, ...(drop ? [{ kind: "move" as const, to: "todo" as const }] : [])];
@@ -147,7 +149,9 @@ export function effectNote(key: StateKey, page: MenuPage, theme: ThemeWords): st
   // On another machine the role is told by the column: the reviewer in In review, the triage in Triage, else the implementor.
   const runs = session?.role ?? (elsewhere ? (page.lane === "in-review" ? "review" : currentState(page) === "triage" ? "triage" : "implement") : undefined);
   const role = runs ? theme.roles[runs === "triage" ? "triage" : runs === "review" ? "review" : "implement"] : undefined;
-  if (role) {
+  // Out of Backlog only the lane changes: what runs goes on.
+  const laneOnly = steps.some((step) => step.kind === "lane" && step.lane === "todo") && !steps.some((step) => step.kind === "move");
+  if (role && !laneOnly) {
     const who = `the ${role}${elsewhere ? ` on ${elsewhere}` : ""}`;
     if (INTERRUPTS.includes(key)) notes.push(`interrupts ${who}${elsewhere ? ", within a minute" : ""}`);
     else if (key === "done") notes.push(`stops after ${who}`);

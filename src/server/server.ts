@@ -4566,7 +4566,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const { hold, moves, remote } = await menuParts(snapshot, page);
         const drop: DropView = {
           lane: page.lane,
-          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          item: { state: page.item.state, ...(page.item.backlog ? { backlog: true as const } : {}), label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
           bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
           sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
           canEdit: (ours && items.write.editWork !== undefined) || onHost,

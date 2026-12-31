@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import type { BoardView, ItemPage } from "../core/views.ts";
+import type { BoardView, DropView, ItemPage } from "../core/views.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
@@ -14,6 +14,11 @@ import { createSync } from "../sync/index.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
 import { loadJobs, saveJobs, atStep, pickedFor } from "../orchestrator/jobs.ts";
+import { foreignChanges, readyItems } from "../orchestrator/candidates.ts";
+import type { Change, WorkItem } from "../model/types.ts";
+import { dropVerdict } from "../../web/src/drag.ts";
+import { currentState, stateOptions } from "../../web/src/stateMenu.ts";
+import { THEMES } from "../../web/src/theme.ts";
 
 let repo: TestRepo;
 let host: MetaBranchHost;
@@ -275,6 +280,41 @@ test("Backlog and To do (#221): a new Item is in Backlog, Create in To do is not
   assert.equal(pickedFor(loadJobs(store)[other], "implement"), "Ada");
   assert.equal((await pageOf(other)).lane, "todo");
   assert.match(String((store.eventsOfKinds(["person.moved"], 5)[0]?.data as { reason?: string }).reason), /moved from Backlog to To do: Ada's Implement anyway/);
+});
+
+test("an Item sent to Backlog from In review comes out of it: To do is offered to the menu and to a drag, and the agents take it up again", async () => {
+  const made = await post("/api/items", { title: "Mend the net", todo: true });
+  const ref = made.body.ref as string;
+  const id = ref.split(":")[2]!;
+  await host.write!.appendLog!({ host: "metaBranch", kind: "work", id }, { kind: "revision", by: { who: "scopesoup", agent: true }, fields: { sha: "a".repeat(40), branch: `scopesoup/${id}` } });
+  await refresh();
+  const dropOf = () => getJson<DropView>(`/api/item/drop?ref=${ref}`, agentsBase);
+  const theme = THEMES.default.words;
+  const todoOf = (drop: DropView) => stateOptions(drop, theme).find((option) => option.key === "todo")!;
+  const pick = async (key: "todo" | "backlog") => {
+    const drop = await dropOf();
+    const option = stateOptions(drop, theme).find((each) => each.key === key)!;
+    assert.equal(option.why, undefined);
+    const picked = await post("/api/item/pick", { ref, seen: drop.item.stamp, steps: option.steps }, undefined, agentsBase);
+    assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  };
+  const jobs = loadJobs(store);
+  saveJobs(store, { ...jobs, [ref]: { item: { host: "metaBranch", kind: "work", id }, workspace: "w9", branch: `scopesoup/${id}`, head: "a".repeat(40), failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("review") } });
+  await pick("backlog");
+  // The tick then drops the job; the change stays, and so does its card.
+  const { [ref]: _dropped, ...rest } = loadJobs(store);
+  saveJobs(store, rest);
+  const stranded = await dropOf();
+  assert.deepEqual([stranded.lane, stranded.item.backlog], ["in-review", true]);
+  assert.equal((await getJson<ItemPage>(`/api/item?ref=${ref}`, agentsBase)).reason, "in Backlog: waits for a person to move it to To do");
+  const verdict = dropVerdict(stateOptions(stranded, theme), currentState(stranded), "todo");
+  assert.ok(verdict.ok && verdict.option, "a drag to To do is taken");
+  const ready = () => readyItems(store.list<WorkItem>("work"), foreignChanges(store.list<Change>("change")), loadJobs(store), clock()).ready.some((each) => each.ref.id === id);
+  assert.equal(ready(), false);
+  await pick("todo");
+  assert.equal((await dropOf()).item.backlog, undefined);
+  assert.equal(ready(), true, "the next tick starts it");
+  assert.equal(todoOf(await dropOf()).why, "in To do already");
 });
 
 test("a drag from Backlog to To do, dropped where the order puts it, logs only the lane change (#312)", async () => {
