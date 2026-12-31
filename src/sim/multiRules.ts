@@ -12,6 +12,7 @@ import { refKey } from "../model/types.ts";
 import { foldRecord } from "../hosts/records.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { answeredInLog, askOf, keepsOf, parkedOf } from "../orchestrator/jobs.ts";
+import { workLines } from "../orchestrator/recover.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
@@ -700,6 +701,10 @@ export const MULTI_RULES: MultiRule[] = [
           if (!asked) continue;
           const since = entries.slice(last + 1);
           if (since.some((each) => each.kind === "edited" && (typeof each.data.state === "string" || each.data.restart !== undefined))) continue;
+          // A person's restart that reached the remote before the question of a machine that had not read it (#665): it still holds while no
+          // work line came since it was written (`restartedSince`).
+          const work = workLines(entries.map((each) => ({ kind: each.kind, by: each.by, fields: each.data })));
+          if (entries.slice(0, last).some((each) => each.kind === "edited" && !each.by.agent && (each.data.restart === "todo" || each.data.restart === "triage") && each.data.after === work)) continue;
           // The session that asked writes its own line after its question.
           const [own, ...more] = since.filter((each) => each.kind === "session" && each.data.wrapUp !== true);
           if (more.length > 0 || (own && (own.by.machine !== asked.by.machine || own.data.next !== undefined))) continue;

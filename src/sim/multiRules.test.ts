@@ -463,6 +463,14 @@ describe("M16: what a person answered is over on every machine (#437)", () => {
     assert.equal(triages([asked, ended, answer], { ...waiting, at: { kind: "triage", run: { is: "running", session: "s1" }, recheck: {} } } as unknown as Job), null);
   });
 
+  it("holds when a restart was there before the question, but not once work came after that restart (#665)", () => {
+    const before = line(0, "laptop-a", "session", { role: "implement", outcome: "failed" });
+    const restart = (after: number): string => person(1, "edited", { restart: "todo", after });
+    assert.equal(triages([before, restart(1), asked, answer]), null);
+    assert.match(triages([before, restart(1), asked, ended, answer]) ?? "", /laptop-b started a triage/);
+    assert.match(triages([before, restart(0), asked, answer]) ?? "", /laptop-b started a triage/);
+  });
+
   it("fires when a smaller size leaves the question open, unless the board said so", () => {
     const set = (message: string, log: string[]) => firesOf("M16", obs([machine("laptop-a"), machine("laptop-b", { ledger: ledger({ requests: [{ step: 2, path: "/api/item/scope", body: { size: "small" }, status: 200, response: { message }, item: "A-1" }] }) })], log, 2));
     assert.match(set("Ada set it.", [split, size("small")]) ?? "", /the question laptop-a asked, whether to split it, is still open/);
