@@ -141,7 +141,7 @@ export interface Ledger {
     /** A well-formed result that settles the step (not a failure, a refusal or "not done"). */ settled: boolean;
     /** An implementor's "done" that committed nothing in its session (#386). */ nothing?: true;
     /** A review's verdict, with no `must` finding when it approves. */ approved?: boolean;
-    /** The revision that review read: its branch's head. */ head?: string;
+    /** The revision that review started on. */ head?: string;
     /** Which review role it was (#463). */ reviewer?: string;
   }[];
   /** Answers the server accepted: item key and the text. */
@@ -178,6 +178,8 @@ export interface WorldOptions {
    * answers it or picks a move for it, and lowers the level again later (#591). A profile of its own, as `meanwhile`.
    */
   raises?: true;
+  /** Now and then someone commits on an Item's branch while its reviewer works, here or on another machine that pushes it (#612). A profile of its own. */
+  intrudes?: true;
 }
 
 /** The review roles of a world that has them (#463). */
@@ -355,6 +357,8 @@ export class SimWorld {
   readonly personReviews: boolean;
   /** Its implementor mostly leaves its change unmerged (`raises`, #591). */
   readonly raises: boolean;
+  /** Commits come during reviews (`intrudes`, #612). */
+  readonly intrudes: boolean;
   /** The world's review roles run so (#463); none: one reviewer. */
   readonly reviewers: RoleMode | undefined;
   /** An Item the person closed and opens again soon (`restructuring`). */
@@ -427,6 +431,7 @@ export class SimWorld {
     this.personReviews = options.personReviews === true;
     this.reviewers = options.reviewers;
     this.raises = options.raises === true;
+    this.intrudes = options.intrudes === true;
     this.configNow = makeConfig(options.level, options.slots, this.machine, undefined, this.personReviews, this.reviewers);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.github = options.on === "github" ? new SimGithub({
@@ -1321,15 +1326,26 @@ export class SimWorld {
       }
       if (ops) output = { ...(output as Record<string, unknown>), restructure: { reason: "It reads better so.", ops } };
     }
+    if (role === "review" && this.intrudes && !this.fair) this.intrude(id, live.request.branch, random(v * 29 + 13));
     this.runner.end(sessionId, status, output, extra);
     const out = output as { done?: boolean; nonsense?: boolean; summary?: string; verdict?: string; findings?: { severity?: string }[] } | undefined;
     const settled = status === "succeeded" && !!out && !out.nonsense && (role !== "implement" || out.done === true);
     const nothing = settled && role === "implement" && out?.summary === NOTHING_TO_CHANGE;
     const approved = settled && role === "review" ? out?.verdict === "approve" && !(out.findings ?? []).some((f) => f.severity === "must") : undefined;
-    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved, head: this.git.branches.get(live.request.branch), ...(live.request.reviewer ? { reviewer: live.request.reviewer.name } : {}) } : {}) });
+    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved, head: live.session.headAtStart, ...(live.request.reviewer ? { reviewer: live.request.reviewer.name } : {}) } : {}) });
     this.count(`ended-${role}`);
     // A review role's session (#463), as the world runs them.
     if (live.request.reviewer && status === "succeeded" && this.reviewers) this.count(`reviewer-${this.reviewers}`);
+  }
+
+  /** A commit on the Item's branch that its reviewer, at work now, has not read (#612). */
+  private intrude(id: string, branch: string, r: Rng): void {
+    const head = this.git.branches.get(branch);
+    if (head === undefined || !r.chance(0.6)) return;
+    const sha = this.git.commit([head], [r.pick(PATHS)!], `during the review of ${id}`, "person");
+    if (r.chance(0.85)) this.git.branches.set(branch, sha);
+    else this.git.remoteBranches.set(branch, sha);
+    this.count("commit-during-review");
   }
 
   /** A person's action on a draft Item (#339): see the `draft` action. What the server answered is counted. */

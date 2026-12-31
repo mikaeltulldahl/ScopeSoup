@@ -89,6 +89,13 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject), !request.chat);
       noteHeld();
       session.mainAtStart = git.main;
+      if (request.role === "review" && !request.chat) {
+        const before = request.resume ? store.list<Session>("session").find((each) => each.agentSessionId === request.resume && each.headAtStart !== undefined) : undefined;
+        const head = before?.headAtStart ?? git.branches.get(request.branch);
+        if (head !== undefined) session.headAtStart = head;
+        const pushed = before ? before.pushedAtStart : git.remoteBranches.get(request.branch);
+        if (pushed !== undefined) session.pushedAtStart = pushed;
+      }
       store.put(session, "orchestrator", now());
       if (ctx.during) await ctx.during();
       return session;
