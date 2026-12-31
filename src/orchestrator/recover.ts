@@ -122,10 +122,11 @@ export function headInLog(job: Pick<Job, "head">, log: readonly LogRecord[]): bo
  * says so. Without one the head is what the review read: a revision whose line an outage lost (#268), or, when the implementor committed
  * nothing (#386), main's own commit. Only a change goes on to its merge once it is approved; after a review of nothing the next step is
  * the implement step, or the review step again. Where the lines do not tell (an outage lost the review's session line too), it is not
- * one: the Item is looked at again rather than closed. Pure.
+ * one: the Item is looked at again rather than closed. Nor is a revision that a later restart, close or reopen set aside. Pure.
  */
 export function headIsChange(job: Job, log: readonly LogRecord[]): boolean {
-  return log.some((line) => line.kind === "revision" && line.fields.sha === job.head) || owesHandOver(job) || mergeApproved(job);
+  const work = log.slice(log.findLastIndex(resetsWork) + 1);
+  return work.some((line) => line.kind === "revision" && line.fields.sha === job.head) || owesHandOver(job) || mergeApproved(job);
 }
 
 /** A question that is over in a way that its Item goes on past triage (`answeredPastTriage`), and who answered it. */

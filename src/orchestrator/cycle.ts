@@ -55,7 +55,7 @@ import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from 
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, headIsChange, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -1949,7 +1949,9 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     // nothing is left, and its approval closes the Item as done without a person (#386). Work that is not on the branch, or a
     // branch that cannot be read, is never "nothing": that goes to a person, as does a level where no review runs (to close it, or to
     // answer, which runs the step again). In any other fix round the step failed.
-    const first = job.fixRounds === 0 || job.head === undefined;
+    // A job rebuilt after a review of nothing has main's own commit for its head: no revision either (#668).
+    const log = logOf(ctx.deps.store.get<WorkItem>(job.item));
+    const first = job.fixRounds === 0 || job.head === undefined || (headInLog(job, log) && !headIsChange(job, log));
     // An unreadable remote does not park it here: the close reads it again right before, and waits for it (`closeNothingLeft`).
     const held = empty && first ? await workHeld(ctx, job).catch((error: unknown) => {
       if (error instanceof RemoteUnread) return null;
