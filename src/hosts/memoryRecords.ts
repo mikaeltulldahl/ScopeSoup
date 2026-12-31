@@ -66,7 +66,7 @@ export function memoryRecords(now: () => string = () => new Date().toISOString()
             delete records.refuse;
             throw new Error(refuse);
           }
-          waiting.push(...writes.map(({ item, kind, by, fields }) => ({ key: keyOf(item), text: serializeLogLine({ at: clock(), by: { ...by, machine }, kind, fields: { ...fields } }) })));
+          waiting.push(...writes.map(({ item, kind, by, fields, fieldsFrom }) => ({ key: keyOf(item), text: serializeLogLine({ at: clock(), by: { ...by, machine }, kind, fields: { ...fields, ...fieldsFrom?.(recordLines(textOf(keyOf(item)))) } }) })));
           share();
           return records.online ? { shared: "shared" } : { shared: "pending", problem: "the remote cannot be reached" };
         },

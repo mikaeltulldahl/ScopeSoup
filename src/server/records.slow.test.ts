@@ -13,6 +13,7 @@ import { personScope } from "../core/scope.ts";
 import { claimItem } from "../items/service.ts";
 import type { Host } from "../ports/host.ts";
 import { createServer } from "./server.ts";
+import { restartedSince } from "../orchestrator/recover.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
@@ -139,6 +140,32 @@ for (const [name, make] of Object.entries(worlds)) {
         // A question is still a comment.
         await a.actions.askQuestions!(two, [{ question: "Metres?", options: ["yes", "no"], parked: "needs-decision", step: "triage" }]);
         assert.equal(world.comments(two), 1);
+      } finally {
+        await Promise.all([a.stop(), b.stop()]);
+        origin.cleanup();
+      }
+    });
+
+    test("a person's restart counts the work lines of both machines and is read on the other one (#277, #543)", async () => {
+      const world = await make();
+      const origin = originRepo();
+      const a = await machine(origin, "laptop-a", world);
+      const b = await machine(origin, "laptop-b", world);
+      try {
+        const one = world.items[0]!;
+        await a.actions.appendLog(one, "session", { role: "triage", outcome: "succeeded", next: "implement" });
+        await b.fetched();
+        // Shared by laptop-b, and not fetched on laptop-a when its person restarts the Item.
+        await b.actions.appendLog(one, "session", { role: "implement", outcome: "succeeded", next: "review" });
+        await a.actions.writeRestart!(one, { who: "Ada", agent: false }, "todo", "Put back in To do");
+        await b.fetched();
+        const line = b.get(one).hostRecord!.log.at(-1)!;
+        assert.deepEqual([line.kind, line.by.who, line.by.agent, line.fields.restart, line.fields.after], ["edited", "Ada", false, "todo", 2]);
+        assert.deepEqual([restartedSince(a.get(one))?.to, restartedSince(b.get(one))?.to], ["todo", "todo"]);
+        assert.equal(world.comments(one), 0);
+        await b.actions.appendLog(one, "session", { role: "triage", outcome: "succeeded", next: "implement" });
+        await b.fetched();
+        assert.equal(restartedSince(b.get(one)), undefined);
       } finally {
         await Promise.all([a.stop(), b.stop()]);
         origin.cleanup();

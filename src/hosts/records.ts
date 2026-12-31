@@ -9,7 +9,7 @@ import type { BegunRestructuring } from "../model/restructure.ts";
 import { begunIn } from "../model/restructure.ts";
 import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
-import type { Cursor, Host, WorkPort, WritePort } from "../ports/host.ts";
+import type { Cursor, Host, LogLineInput, WorkPort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, WorkGone, WriteLater } from "../ports/host.ts";
 
 /** One line to write. The records add the machine, and the time when it has none. */
@@ -18,6 +18,8 @@ export interface RecordWrite {
   kind: string;
   by: { who: string; agent: boolean };
   fields?: Record<string, unknown>;
+  /** Fields worked out from the record's lines inside the write, merged over `fields` (as in `LogLineInput`). */
+  fieldsFrom?: LogLineInput["fieldsFrom"];
 }
 
 /** The records as this machine has them at one moment. */
@@ -285,7 +287,9 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
   const release = (item: Ref): Promise<unknown> => records.append([{ item, kind: "released", by: SCOPESOUP }]);
   return {
     async logLine(item, line) {
-      return records.append([{ item, kind: line.kind, by: line.by ?? SCOPESOUP, fields: clipped(line.kind, line.fields) }]);
+      // What it counts includes the lines the other machines have shared.
+      if (line.fieldsFrom) await records.read("now");
+      return records.append([{ item, kind: line.kind, by: line.by ?? SCOPESOUP, fields: clipped(line.kind, line.fields), ...(line.fieldsFrom ? { fieldsFrom: line.fieldsFrom } : {}) }]);
     },
     async logLinks(item, change) {
       const view = await records.read("now");

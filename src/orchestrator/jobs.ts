@@ -448,6 +448,11 @@ export interface Job {
    */
   epoch?: number;
   /**
+   * On an issue host: how many restarts by a person the Item's record had when this job took the Item on, or started its last session.
+   * Only a later one makes the job out of date: a session's own line is read back at the next sync only, and may not be written at all.
+   */
+  restarts?: number;
+  /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (#221): the tick closes it, and the answers wait for the triage after a move to To do.
    */

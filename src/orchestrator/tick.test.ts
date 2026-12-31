@@ -6488,6 +6488,35 @@ async function questionWorld(clocked = false, numbers: number[] = [1], body = "S
 /** Issue 1's labels, without `scopesoup:todo`, which the worlds put on so the Item is in To do (#221). */
 const labelsOn = (fake: ReturnType<typeof fakeIssues>): string[] => fake.issues.get("1")!.labels.map((label) => (typeof label === "string" ? label : label.name)).filter((name) => name !== "scopesoup:todo");
 
+test("a person's restart in a GitHub Item's record drops the work from before it once, not the work that began with it (#543)", async () => {
+  const at = "2026-11-18T08:00:00Z";
+  const session: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "s0", next: "implement" } };
+  const restart = (after: number): LogRecord => ({ at, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after, via: "Put back in To do" } });
+  const recorded = (log: LogRecord[]) => ghItem("1", { hostRecord: { log, rewriteRounds: 0, rewriteQuestions: [] } });
+  const w = world(config(), [recorded([session, restart(1)])]);
+  w.store.setValue(KEYS.implement, "paused");
+  // As on GitHub: a line goes to the record, not to an Item's own log.
+  const deps = w.depsFor();
+  delete deps.actions.keepsLog;
+  await tick(deps);
+  assert.deepEqual(roles(w), ["triage"]);
+  // The session's line is read back at the next sync only: until then the store still shows the restart in force.
+  w.runner.end("1", "succeeded", TRIAGE_OK);
+  for (let n = 0; n < 3; n++) {
+    await tick(deps);
+    w.clock.ms += 1000;
+  }
+  assert.equal(stepAt(loadJobs(w.store)[ghKey("1")]!), "implement");
+  assert.equal(w.events("orchestrator.job_dropped").length, 0);
+  // A second restart, after the session's line.
+  w.store.put(recorded([session, restart(1), { ...session, fields: { ...session.fields, sessionId: "s1" } }, restart(2)]), "sync", new Date(w.clock.ms).toISOString());
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
+  w.clock.ms += 1000;
+  await tick(deps);
+  assert.deepEqual(roles(w), ["triage", "triage"]);
+});
+
 test("an Item parked on GitHub and moved to Backlog elsewhere answers its park's questions there, not another question open on the issue", async () => {
   const { w, fake, host, deps, sync } = await questionWorld();
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });

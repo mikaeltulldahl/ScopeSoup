@@ -320,6 +320,8 @@ export interface ServerOptions {
     host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
     /** A person's size and paths in Scope Soup's records of the issue (#369). */
     scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
+    /** A person's restart of the Item there (`logRestart`). Throws when it was not written. */
+    restart?(item: Ref, by: { who: string; agent: boolean }, restart: "todo" | "triage", via: string): Promise<boolean>;
   };
   /** The open Items an Item blocks, asked of its host (GitHub's `dependencies/blocking`) once when its page opens. */
   blocking?: { host: string; list(item: Ref): Promise<Ref[]> };
@@ -1451,13 +1453,24 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person's To do or Triage move, or Start over, in the Item's log (meta branch): the work so far is dropped and the Item starts
+   * A person's To do or Triage move, or Start over, in the Item's log (meta branch) or its record (GitHub, Jira): the work so far is dropped and the Item starts
    * again as new (`todo`) or at triage, so a machine that reads the log again (a lost store, or another machine went on with the Item,
    * #271) starts it there, not at the step its last session named (#277). It carries how many work lines the log has (`workLines`),
    * counted in the host's write, so a work line written after it ends it. Only on an Item Scope Soup has worked on. Returns why the write
    * failed, if it did.
    */
   async function logRestart(work: WorkItem, restart: "todo" | "triage", via: string): Promise<string | undefined> {
+    if (options.hostEdit?.restart && work.ref.host === options.hostEdit.host) {
+      // A machine whose first session runs has no line there yet: its claim, or the job here, says there is work.
+      if (!logOf(work).some((line) => line.by.agent) && !loadJobs(store)[refKey(work.ref)] && !work.holder?.actor.bot) return undefined;
+      try {
+        await options.hostEdit.restart(work.ref, by(), restart, via);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      await options.syncNow?.();
+      return undefined;
+    }
     const write = metaOf(work.ref)?.write;
     if (!write?.appendLog || (options.questions && work.ref.host === options.questions.host) || !(work.log ?? []).some((line) => line.by.agent)) return undefined;
     try {
