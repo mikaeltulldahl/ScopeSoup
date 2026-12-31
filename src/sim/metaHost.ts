@@ -10,7 +10,7 @@ import { mapItems } from "../hosts/metaBranch/map.ts";
 import { parseLog } from "../hosts/metaBranch/log.ts";
 import { canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
-import { WriteLater, loggedLines } from "../ports/host.ts";
+import { BodyChanged, WriteLater, loggedLines } from "../ports/host.ts";
 import type { Host, LogLineInput, NewWork, Page, WorkPatch, WriteOutcome, WritePort } from "../ports/host.ts";
 
 export interface MetaFiles {
@@ -158,11 +158,13 @@ export function metaHost(options: MetaHostOptions): Host {
         files.set(id, { itemMd: serializeItem(id, fields), log: lines.map((l) => `${l}\n`).join("") });
       });
     },
-    async editWork(target: Ref, patch: WorkPatch) {
+    async editWork(target: Ref, patch: WorkPatch, how) {
       const id = idOf(target);
       return write(id, (files) => {
-        const next = patched(fieldsOf(files, id), patch, idOf);
-        files.set(id, { itemMd: serializeItem(id, next), log: files.get(id)!.log });
+        const now = fieldsOf(files, id);
+        if (how?.madeFrom && !how.madeFrom(now.body ?? "")) throw new BodyChanged(`The description of ${id} changed meanwhile.`);
+        const { log } = files.get(id)!;
+        files.set(id, { itemMd: serializeItem(id, patched(now, patch, idOf)), log: log + (how?.lines ?? []).map((each) => `${line(each, log)}\n`).join("") });
       });
     },
     async appendLog(target: Ref, input: LogLineInput) {
