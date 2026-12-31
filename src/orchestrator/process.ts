@@ -6,6 +6,9 @@ import { uptime } from "node:os";
 import { endGroup, isWindows, ownProcessGroup } from "../hosts/platform.ts";
 import { endWindowsTree, trackSpawn, trackedWindow, windowAround } from "../hosts/processTree.ts";
 import { retryGitOnce } from "../hosts/gitRetry.ts";
+import { gitIn } from "../hosts/metaBranch/git.ts";
+import type { Reach } from "../hosts/reach.ts";
+import { longestMs, remoteAsked } from "../hosts/reach.ts";
 import { isSpawnRefused, retrySpawn, retrySpawnSync } from "../hosts/spawnRetry.ts";
 import { resolveExecutable } from "./executable.ts";
 import type { Session } from "../model/types.ts";
@@ -185,3 +188,19 @@ const realGitOnce = (args: string[], cwd: string, input?: string, env?: Record<s
     if (!isSpawnRefused(error)) throw error;
     return { code: 1, stdout: "", stderr: (error as Error).message, failure: "" };
   });
+
+/**
+ * `realGit`, whose fetch, push, ls-remote and clone do not wait for a remote that does not answer (`src/hosts/reach.ts`): they end, or
+ * are not run, with code 1 as when the remote refuses. As `realGit`, nothing ends them when Scope Soup stops: a push finishes.
+ */
+export function reachingGit(reach: Reach, limitMs: (command: string) => number = longestMs): Git {
+  return async (args, cwd, input, env) => {
+    if (remoteAsked(args) === null) return realGit(args, cwd, input, env);
+    try {
+      const { code, stdout, stderr } = await gitIn(cwd, { timeoutMs: limitMs, reach, env: process.env, terminal: true })(args, input, env);
+      return { code, stdout: stdout.toString("utf8"), stderr: stderr || (code === 0 ? "" : `git ${args.join(" ")} exited with code ${code}`) };
+    } catch (error) {
+      return { code: 1, stdout: "", stderr: (error as Error).message };
+    }
+  };
+}

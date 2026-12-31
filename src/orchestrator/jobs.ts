@@ -338,7 +338,7 @@ export type Keeps =
 export type Unpushed = { owed: true } | { since: string; lastError: string };
 
 /** The job's push that has been failing, if it has. */
-export function pushFailing(job: Job | null | undefined): { since: string; lastError: string } | undefined {
+export function pushFailing(job: Pick<Job, "unpushed"> | null | undefined): { since: string; lastError: string } | undefined {
   const unpushed = job?.unpushed;
   return unpushed && "since" in unpushed ? unpushed : undefined;
 }
@@ -419,6 +419,12 @@ export interface Job {
   reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
+  /** The pushed branch's head whose commits the last review's start could not merge in (#619): a person says what becomes of them. */
+  apart?: string;
+  /** The hand-over's question is about those commits: an answer has the implementor merge them in (`releaseIn`). */
+  apartAsked?: true;
+  /** The pushed head a person left out with their Merge queue pick on that question: not asked about again. */
+  leftOut?: string;
   /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
   movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
@@ -441,12 +447,24 @@ export interface Job {
    */
   elsewhere?: { head: string; since: string };
   /**
+   * The tick's last look for that work, or for commits pushed to an approved change's branch (#619), could not read the remote: since when,
+   * and why. Its next step or hand-over waits, and the board says so.
+   */
+  remoteUnread?: { since: string; why: string };
+  /**
    * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
    * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count
    * means another machine went on with the Item (`othersWentOn`, #337 step 2). Every job Scope Soup makes has one; a job written by hand
    * (a test) without one is never out of date by it.
    */
   epoch?: number;
+  /**
+   * The number of restart lines (`restartLines`: a person put the Item back in To do or Triage) that this job already accounts for: those
+   * in the Item's log when its newest session started, or when it was escalated for a merge its implementor made against its instructions
+   * (`escalateMergeBeforePick`). A higher number in the log means a restart this job has not acted on, and its session's result is not
+   * taken. Undefined if the session started under a version that did not keep it: the result is then taken.
+   */
+  restarts?: number;
   /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (#221): the tick closes it, and the answers wait for the triage after a move to To do.
@@ -966,6 +984,8 @@ export function release(job: Job, then: "step" | "hand-over" = "step"): void {
  */
 export function nextStep(job: Job, step: JobStep, notBefore?: string, told: { merge?: true; shouldRound?: true } = {}): void {
   const at = waitingStep(job.at, "nextStep");
+  delete job.apartAsked;
+  delete job.leftOut;
   job.at = stepCase(step, waitingRun(at.run.writing, notBefore), at, told);
 }
 
@@ -991,6 +1011,10 @@ export function toTriage(job: Job, recheck?: Recheck): void {
 export function toReview(job: Job, owe: boolean): void {
   const at = job.at;
   if (at.kind === "merged") impossible("toReview", at);
+  if (!owe) {
+    delete job.apartAsked;
+    delete job.leftOut;
+  }
   if (isStepCase(at) && at.run.is === "running") {
     const writing = at.run.writing;
     job.at = { kind: "review", run: { is: "running", session: at.run.session, ...(owe ? { owes: "hand-over" as const } : {}), ...(writing ? { writing } : {}) } };
@@ -1266,7 +1290,8 @@ export function resumesStep(job: Job): boolean {
 /**
  * Picks a parked job up again: a person answered the decision, or says "try again". An implement step that
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
- * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
+ * triage (`"start-over"` always does the latter; one that holds for a quick answer is forgotten by the next tick,
+ * once its work is pushed). Returns false when there is no parked job for the item.
  */
 export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on", answer?: string): boolean {
   return store.tx(() => {
@@ -1329,9 +1354,10 @@ export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on")
   return parkedOf(job)?.retry === "hand-over" || then === "start-over" || !resumesStep(job) ? "push" : undefined;
 }
 
-/** Whether an answer to the parked job goes on with an implement step on this machine: it resumes the step, or answers a person's review. */
+/** Whether an answer to the parked job goes on with an implement step on this machine: it resumes the step, or answers a person's review or the question about pushed commits (#619). */
 function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
   const parked = parkedOf(job);
+  if (then === "go-on" && parked?.retry === "hand-over" && job.apartAsked) return true;
   return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
 }
 
@@ -1352,11 +1378,16 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
   const resumes = then === "go-on" && resumesStep(job);
   if (was.as === "needs-review" && then === "go-on" && job.at.kind === "parked") personReviewed(job, answer);
   else if (was.retry === "hand-over" && !job.pick && reviewMove(answer) === "in-review") pickReview(job, actor);
-  else if (was.retry === "hand-over") {
+  else if (was.retry === "hand-over" && job.apartAsked && reviewMove(answer) !== "merge-queue") {
+    release(job);
+    job.failures = 0;
+    nextStep(job, "implement");
+    job.resumeWith = KEEP_PUSHED;
+  } else if (was.retry === "hand-over") {
     // The work is done: keep it, and let the next tick repeat only the hand-over (which looks at whether it was reviewed).
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
-    if (!job.pick) pick(job, actor, "hand-over");
+    if (!job.pick) pick(job, actor, job.apartAsked ? "merge-queue" : "hand-over");
   } else if (resumes) {
     // The step that asked runs again, as a new attempt of the same round. Answered within its hold, the agent's own session goes on
     // with the answer (#5).
@@ -1364,9 +1395,23 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     job.failures = 0;
     job.answerArrived = was.at;
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
+  } else if (keeps?.is === "holding") {
+    // Its worktree and work are still only here, and nothing says so yet: the tick drops it as a To do move, which pushes first (#271).
+    release(job);
+    pick(job, actor, "todo");
   } else delete jobs[key];
+  if (pickedFor(job, "merge-queue") !== undefined) leaveOut(job);
+  delete job.apartAsked;
   return was;
 }
+
+/** A Merge queue pick on the question about pushed commits leaves out the ones the person was told of (#619). */
+export function leaveOut(job: Job): void {
+  if (job.apartAsked && job.apart !== undefined) job.leftOut = job.apart;
+}
+
+/** What the implementor is told when a person answered that commits pushed to the branch are to be kept (#619). */
+export const KEEP_PUSHED = "The reviewer approved the change, but the pushed branch has commits that this branch lacks, and a person wants them kept. Merge the remote's branch into this one, resolve the conflicts so both sides keep what they meant, and commit; the merged change is reviewed again.";
 
 /** What the implementor is told when a person approved a revision whose branch conflicts with what another machine pushed on it (#490). */
 export const PERSON_APPROVED_CONFLICTS = "A person approved the change, but another machine pushed work on this branch that conflicts with it, so it cannot go to the merge queue as it is. Merge the remote's branch into it, resolve the conflicts so both sides keep what they meant, and commit; the merged change is reviewed again.";

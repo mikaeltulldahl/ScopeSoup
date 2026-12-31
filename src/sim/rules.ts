@@ -52,6 +52,8 @@ const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (#171), ahead of the job's own wait words. */
 const proposalTurn = (reason: string | undefined): boolean => /^Accept, edit or reject the rewrite of the description by /.test(reason ?? "");
+/** The card says that its step waits only for a free slot. */
+const saysSlot = (reason: string): boolean => /(waiting|waits) for (a free agent slot|an implementor session|a reviewer session)/.test(reason);
 const first = <T>(list: T[], f: (each: T) => string | null): string | null => {
   for (const each of list) {
     const found = f(each);
@@ -275,19 +277,26 @@ export const RULES: Rule[] = [
           const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
           if (says && !says.test(card.reason) && !/not pushed yet/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
         }
+        // The tick looks for an owed hand-over's work only while the merge queue is on: a read that failed before says nothing now.
+        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level >= 4 && o.switches.mergeQueue !== "started" && /remote can be read/.test(card.reason)) return `${i.id} owes a hand-over and the merge queue is ${o.switches.mergeQueue}, but the card says "${card.reason}"`;
+        // No tick goes on with an Item in Backlog that has nothing under way: a person moves it to To do first.
+        if (i.w.kind === "not-started" && i.item.backlog && /the next tick/.test(card.reason)) return `${i.id} is in Backlog with nothing under way, but the card says "${card.reason}"`;
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
-        if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        // The pace comes before the timer and the caps (#211), and the product's pace also holds back what the checker's does not know of:
+        // its words are taken only while the snapshot has such a hold.
+        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
+        if (i.w.kind === "start" && i.w.cause === "timer" && !paced && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
         // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
         const step = i.w.kind === "start" ? i.w : i.next;
-        // The pace comes before the caps (#211), and the product's pace also holds back what the checker's does not know of: its words
-        // are taken only while the snapshot has such a hold.
-        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
-        // A cap changed while the tick ran is on the cards after the next tick: the snapshot has the caps the tick wrote down.
-        if (step?.cause === "cap" && !paced && !o.capsBehind && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Caps a person changed during the tick: it had read its settings before, so the card's words are those of the caps from then.
+        const newCap = step?.cause === "cap" && o.action.kind === "inside-tick" && !!prev && o.waiting < prev.caps[step.role === "triage" ? "triage" : "work"];
+        if (step?.cause === "cap" && !newCap && !paced && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        // Only a step with nothing else before it waits for a slot, in any lane: what holds it is said in its place (#542).
+        if (step && step.cause !== "slot" && !newCap && saysSlot(card.reason)) return `${i.id}: its ${step.role} step waits (${step.cause}), but the card says "${card.reason}"`;
         if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
@@ -433,8 +442,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "A6",
-    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot.",
+    why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot, and it names the slots only when an Item waits for one (#542).",
     check(o, prev) {
+      if (o.tick?.idle && !meanwhile(o)) {
+        const waits = (...causes: string[]): boolean => o.items.some((i) => [i.w.kind === "start" ? i.w : undefined, i.next].some((step) => step && causes.includes(step.cause)));
+        // Another machine's claim, as this store read it, is asked for again when a slot is free.
+        if (/session slots? (is|are) in use/.test(o.tick.idle) && !waits("slot", "claim")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no Item waits for a slot`;
+        if (/the free slot is kept/.test(o.tick.idle) && !waits("timer")) return `the tick says "${o.tick.idle.slice(0, 160)}", yet no step of work under way starts in a moment`;
+      }
       if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;
@@ -1425,6 +1440,20 @@ export const RULES: Rule[] = [
           if (isTick(o) && Date.parse(o.at) >= Date.parse(owedFrom[each.branch]!.since) + 31 * 60_000) owedFrom[each.branch]!.ticks++;
         }
       }
+      // No job goes with work only here (#271, #288), in a tick or by a person's request on the board (Start over): where claims are
+      // shared, a job that went whose branch is kept with commits neither main nor its pushed branch has leaves that branch on the owed
+      // list. A person's abandon is excused.
+      // A lost store takes every job with it. The first tick after it has read the logs again: each such Item has its job back on that
+      // branch, or its work is accounted for as any other's.
+      const taken = (memo.taken ??= {}) as Record<string, string>;
+      const storeLost = o.action.kind === "lose-store" || (o.action.kind === "inside-tick" && o.action.inner.kind === "lose-store");
+      if (storeLost) for (const i of prev?.items ?? []) if (i.job) taken[i.key] = i.job.branch;
+      const lost = storeLost ? null : first(o.items, (i) => {
+        const gone = prevOf(prev, i.key)?.job ?? (isTick(o) && taken[i.key] ? { branch: taken[i.key]! } : undefined);
+        return o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch) ? `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed` : null;
+      });
+      if (isTick(o) && !storeLost) memo.taken = {};
+      if (lost) return lost;
       if (!isTick(o) || !prev) return null;
       const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);
       if (stuckOwed) return `${stuckOwed[0]} owes its push, and ${stuckOwed[1].ticks} ticks after the remote would take it (since ${stuckOwed[1].since}) it is still not pushed`;
@@ -1436,10 +1465,6 @@ export const RULES: Rule[] = [
         if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
-        // No job goes with work only here (#271, #288): where claims are shared, a job the tick dropped whose branch is kept with
-        // commits neither main nor its pushed branch has leaves that branch on the owed list. A person's abandon is excused.
-        const gone = prevOf(prev, i.key)?.job;
-        if (o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch)) return `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed`;
         const failing = pushFailing(i.job);
         if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
           // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only

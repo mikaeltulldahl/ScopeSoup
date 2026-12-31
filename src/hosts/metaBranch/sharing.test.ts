@@ -83,7 +83,7 @@ interface Laptop {
 /** A machine with a clone. `wrapped`: its network can be switched off; without it the adapter runs its own git (and `stop()` ends it). */
 function laptop(origin: TestRepo, machine: string, prefix: string, more: Partial<MetaBranchConfig> = {}, clone = cloneTestRepo(origin), wrapped = true): Laptop {
   cleanups.push(() => clone.cleanup());
-  const offline = { on: false, timeoutMs: more.networkTimeoutMs ?? 60_000 };
+  const offline = { on: false, timeoutMs: typeof more.networkTimeoutMs === "number" ? more.networkTimeoutMs : 60_000 };
   // The time limit can change during a test: a short one while a hook hangs, a long one after, so a slow machine does not end an honest push.
   const network: RunGit = async (args, input, env) => (offline.on ? { code: 128, stdout: Buffer.alloc(0), stderr: "fatal: the network is down (test)" } : gitIn(clone.dir, { timeoutMs: offline.timeoutMs })(args, input, env));
   const host = createMetaBranchHost({ repoDir: clone.dir, ref: REF, allowWrites: true, person: { name: `Person ${machine}`, email: `${machine}@example.invalid` }, machine, idPrefix: prefix, now: clock(), ...(wrapped ? { network } : {}), ...more });
@@ -196,6 +196,32 @@ test("three laptops edit one item.md: both other versions are kept, and a resolu
   const after = await writer(c).share().then(() => writer(c).versions("A-1"));
   assert.match(after.itemMd ?? "", /title: Merged by a/);
   assert.deepEqual(after.aside.map((version) => /title: (.*)/.exec(version.text)?.[1]), ["Title from c"]);
+});
+
+test("two people settle one conflict on two laptops: different choices ask again with both texts, whoever kept the one in item.md; the same choice does not (#676)", async () => {
+  const title = (text: string | null | undefined) => /title: (.*)/.exec(text ?? "")?.[1];
+  for (const [first, second] of [["aside", "current"], ["current", "aside"], ["current", "current"], ["aside", "aside"]] as const) {
+    const origin = remote();
+    const [a, b] = [laptop(origin, "laptop-a", "A"), laptop(origin, "laptop-b", "B")];
+    await port(a).createWork({ title: "Shared" });
+    await writer(b).share();
+    await port(a).editWork(work("A-1"), { title: "Title from a" });
+    await port(b).editWork(work("A-1"), { title: "Title from b" });
+    await writer(a).share();
+    // Both read the conflict; b has not fetched a's choice when it settles.
+    const settle = async (at: Laptop, which: "aside" | "current") => {
+      const seen = await writer(at).versions("A-1");
+      return port(at).resolveConflict(work("A-1"), which === "current" ? seen.itemMd! : seen.aside[0]!.text, seen.aside.map((version) => version.blob));
+    };
+    assert.equal((await settle(a, first)).conflict, false);
+    const outcome = await settle(b, second);
+    const after = await writer(b).versions("A-1");
+    const chosen = { current: "Title from a", aside: "Title from b" };
+    const name = `${first}, then ${second}`;
+    assert.equal(outcome.conflict, first !== second, name);
+    assert.equal(title(after.itemMd), chosen[first], name);
+    assert.deepEqual(after.aside.map((version) => title(version.text)), first === second ? [] : [chosen[second]], name);
+  }
 });
 
 test("a round that cannot push counts the commits that wait, and a later one that pushes counts none", async () => {

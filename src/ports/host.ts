@@ -66,6 +66,8 @@ export interface WorkPort {
   labels?(): Promise<RepoLabel[]>;
   /** Where reads come from a copy on this machine: brings in what the others shared, now. A remote that does not answer within `FETCH_WITHIN_MS` leaves the copy as it is. */
   fetch?(): Promise<void>;
+  /** The same with the time a read's own fetch has, and what waits here is pushed as then. Returns why it failed. */
+  share?(): Promise<string | undefined>;
 }
 
 /** How long a person's link or reopen waits for the remote before it is planned on the copy here (`WorkPort.fetch`). */
@@ -293,6 +295,11 @@ export interface HostHolds {
 /** `onlyShared`: a write that cannot be shared with the other machines is taken back (`WriteLater`), where the host can; else its outcome says `pending`. */
 export interface SharedWrite {
   onlyShared?: true;
+  /**
+   * With `onlyShared`, for a line in the log of an item on the meta branch: given up (`WriteLater`) when this is true of who holds the item
+   * in the log without the line. Asked when the line is written, and again before it is pushed on top of what the others shared first.
+   */
+  unlessHeld?: (holder: WorkItem["holder"]) => boolean;
 }
 
 /** One question Scope Soup asks on an item's host (GitHub: a question comment). Its text is already inert. */
@@ -348,7 +355,7 @@ export class AlreadyAnswered extends Error {
   }
 }
 
-/** The issue's body changed since the triage rewrite was written; accepting it would overwrite a person's edit. */
+/** The description changed since the text to write was made from it (a triage's rewrite, a person's page); writing it would overwrite an edit. */
 export class BodyChanged extends Error {
   constructor(message: string) {
     super(message);
@@ -434,8 +441,10 @@ export interface WritePort {
    * and is refused, unless `resolveConflict` names the versions put aside that this edit settles
    * (as the host shows them, e.g. blob ids). Only those are removed: a version the person did not
    * see stays, and the outcome says the item is still in conflict.
+   * `madeFrom` is asked with the description as the host reads it for this write; when it is false nothing is written, and `BodyChanged`
+   * is thrown. On a host with `appendLog`, `lines` go to the item's log in the same write, all or nothing.
    */
-  editWork?(work: Ref, patch: WorkPatch, options?: { resolveConflict?: { supersedes: string[] } } & SharedWrite): Promise<WriteOutcome>;
+  editWork?(work: Ref, patch: WorkPatch, options?: { resolveConflict?: { supersedes: string[] }; lines?: readonly LogLineInput[]; madeFrom?: (body: string) => boolean } & SharedWrite): Promise<WriteOutcome>;
   /**
    * Adds blockers to an item and never removes one (a triage's blockers, on a host whose items are issues). Only the
    * missing ones are written; a re-read must show them. Throws when the host refuses or did not apply it.

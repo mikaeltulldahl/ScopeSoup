@@ -3,9 +3,10 @@
 // creates and edits items, appends to logs and shares the ref with the remote (writer.ts).
 
 import type { Actor, Change, Ref, WorkItem } from "../../model/types.ts";
-import { FETCH_WITHIN_MS } from "../../ports/host.ts";
+import { BodyChanged, FETCH_WITHIN_MS } from "../../ports/host.ts";
+import type { Reach } from "../reach.ts";
 import type { Capability, ChangePort, Cursor, Host, HostInfo, Page, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../../ports/host.ts";
-import type { RunGit } from "./git.ts";
+import type { GitInOptions, RunGit } from "./git.ts";
 import { checkRepoRoot, gitIn, readMetaTree, resolveRef } from "./git.ts";
 import type { MetaFormat } from "./format.ts";
 import { META_FORMAT, writeProblem } from "./format.ts";
@@ -65,9 +66,11 @@ export interface MetaBranchConfig {
   /** With writes: the most a log may hold after one of this machine's appends. Default 768 KB. */
   maxAppendLogBytes?: number;
   /** The time limit of fetch, push and ls-remote (a pre-push hook may be slow). Default 5 minutes. */
-  networkTimeoutMs?: number;
+  networkTimeoutMs?: GitInOptions["timeoutMs"];
   /** The time limit of each git call of `work.fetch`, which a person waits for. Default `FETCH_WITHIN_MS`. */
   fetchWithinMs?: number;
+  /** What is known of whether the remote answers, shared with this process's other git (#589). */
+  reach?: Reach;
   /** Replaces git for fetch, push and ls-remote, for tests. Default: `git` when that is given. */
   network?: RunGit;
 }
@@ -183,8 +186,8 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
   if (!isBranchName(target)) throw new Error(`The target branch "${target}" is not a branch name Scope Soup accepts.`);
   const own = config.git ? null : gitIn(config.repoDir);
   const git: RunGit = config.git ?? (own as StoppableGit);
-  const ownNetwork = config.network ?? config.git ? null : gitIn(config.repoDir, { timeoutMs: config.networkTimeoutMs ?? 5 * 60_000 });
-  const ownQuick = ownNetwork && gitIn(config.repoDir, { timeoutMs: config.fetchWithinMs ?? FETCH_WITHIN_MS });
+  const ownNetwork = config.network ?? config.git ? null : gitIn(config.repoDir, { timeoutMs: config.networkTimeoutMs ?? 5 * 60_000, ...(config.reach ? { reach: config.reach } : {}) });
+  const ownQuick = ownNetwork && gitIn(config.repoDir, { timeoutMs: config.fetchWithinMs ?? FETCH_WITHIN_MS, ...(config.reach ? { reach: config.reach } : {}) });
   const now = config.now ?? (() => new Date().toISOString());
   const host = config.id ?? "metaBranch";
   const capabilities = new Set<Capability>(["work", "changes"]);
@@ -277,6 +280,10 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
       lastFetch = Date.parse(now());
       await writer?.fetch();
     },
+    async share() {
+      await ready();
+      return fetchWhenDue(true);
+    },
   };
 
   const changes: ChangePort = {
@@ -321,7 +328,10 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
           },
           async editWork(target, patch, options) {
             const supersedes = options?.resolveConflict?.supersedes;
-            return outcome(await (writer as Writer).editItem(idOf(target), (current) => patched(current, patch, idOf), { ...(supersedes ? { resolveConflict: { supersedes } } : {}), ...(options?.onlyShared ? { onlyShared: true } : {}) }));
+            return outcome(await (writer as Writer).editItem(idOf(target), (current) => {
+              if (options?.madeFrom && !options.madeFrom(current.body ?? "")) throw new BodyChanged(`The description of ${target.id} changed meanwhile.`);
+              return patched(current, patch, idOf);
+            }, { ...(supersedes ? { resolveConflict: { supersedes } } : {}), ...(options?.onlyShared ? { onlyShared: true } : {}), ...(options?.lines ? { lines: options.lines } : {}) }));
           },
           async conflictVersions(target) {
             const got = await (writer as Writer).versions(idOf(target));
