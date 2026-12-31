@@ -354,6 +354,18 @@ test("checking: the runner's turn with progress, waiting for a runner, a bisect 
   assert.deepEqual([turnOf(snap, 5).actor, turnOf(snap, 5).reason], ["agent", "it broke batch 4 and was taken out; waiting for an implementor session"]);
 });
 
+test("a batch whose check was cut off says so, and not that a check runs: until the merge queue is resumed, or next once it is", () => {
+  const cut = (status: "testing" | "bisecting", over: Partial<Snapshot> = {}) =>
+    turnOf(snapshot({ works: [work(1)], changes: [change(10, [1])], batches: [batch(1, [queued(1)], { status, startedAt: at(-19) })], cutCheck: "1", mergeQueue: "paused", ...over }), 1);
+  for (const status of ["testing", "bisecting"] as const) {
+    assert.deepEqual([cut(status).actor, cut(status).reason], ["queue", "in batch 1: its check was cut off and runs again when the merge queue is resumed (Resume on Merge queue)"]);
+  }
+  assert.equal(cut("testing", { mergeQueue: "started" }).reason, "in batch 1: its check was cut off and runs again next");
+  // Another batch's check, and a check a Pause lets finish, run as before.
+  assert.match(cut("testing", { cutCheck: "4" }).reason, /^in batch 1, checking: /);
+  assert.match(cut("testing", { cutCheck: undefined }).reason, /^in batch 1, checking: /);
+});
+
 test("the your-turn list: everyone's turns only, most unblocking first, then oldest", () => {
   const snap = snapshot({
     works: [

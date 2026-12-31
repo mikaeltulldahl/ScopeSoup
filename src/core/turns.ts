@@ -3,7 +3,7 @@
 import type { Actor, Change, Ref, Parked, ParkedAsk, Session, Turn, TurnActor, WorkItem } from "../model/types.ts";
 import { HANDBACK_LABEL, holdStands, ITEM_BRANCH_PREFIX } from "../model/people.ts";
 import { refKey } from "../model/types.ts";
-import { batchProgress } from "./estimates.ts";
+import { batchProgress, cutCheckWords } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
@@ -469,6 +469,8 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
   const batch = situation.batch!;
   const name = batchName(batch.ref);
   const { snapshot } = ctx.index;
+  const cut = cutCheckWords(batch, snapshot);
+  if (cut !== undefined) return { actor: "queue", tone: snapshot.mergeQueue === "started" ? "waiting" : "blocked", since: batch.startedAt, reason: `in ${name}: ${cut}` };
   if (batch.status === "bisecting") {
     const suspect = batch.suspect && [situation.item.ref, ...(situation.change ? [situation.change.ref] : [])].some((each) => refKey(batch.suspect!) === refKey(each));
     return {
