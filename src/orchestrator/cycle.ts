@@ -1414,9 +1414,17 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
  * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
  */
 export async function mergedBeforePick(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
+  return job.sessionStart?.mayMerge === false ? mergedItself(ctx, job, session) : null;
+}
+
+/**
+ * The head of the Item's branch, when the remote's main has it now and did not have it when this implement session's round began: its work
+ * is merged. Null otherwise, and when git cannot say.
+ */
+export async function mergedItself(ctx: Context, job: Job, session: Pick<Session, "role" | "mainAtStart">): Promise<string | null> {
   // A Triage pick rebuilt the job: the session's own record says where main was when it began.
   const base = job.roundBase ?? session.mainAtStart ?? job.base;
-  if (session.role !== "implement" || job.sessionStart?.mayMerge !== false || !base) return null;
+  if (session.role !== "implement" || !base) return null;
   const { runner } = ctx.deps;
   try {
     const tip = (await runner.fetchMain(job.branch)).main;
