@@ -116,7 +116,7 @@ export interface AgentRunner {
   pushBranch?(branch: string, workspace?: string): Promise<void>;
   /**
    * Where the revision `head` of the Item's work is (#344): `here` when the local branch holds it, `remote` when the remote's branch or
-   * main does, `missing` when neither. With `bring` (a hand-over reads the branch here) a local branch found lacking is made at `head` or
+   * main does, `missing` when neither. With `bring` (a hand-over and the start of a review read the branch here) a local branch found lacking is made at `head` or
    * moved up to it when it is behind and not checked out, and then it is `here`; without it nothing local is made or moved. Throws
    * `RemoteUnread` when the remote cannot be read. Absent where nothing is pushed.
    */
@@ -127,6 +127,8 @@ export interface AgentRunner {
    * be read. Absent where nothing is pushed.
    */
   unpushed?(branch: string, workspace?: string): Promise<boolean>;
+  /** The commit of the remote's branch of that name, fetched now; null when the remote has none. Throws `RemoteUnread` when it cannot be read, shared work or not. */
+  pushedHead?(branch: string): Promise<string | null>;
   /**
    * The local and pushed Item branches of closed Items with no job here go, unless that loses work (#271): one read of the remote's
    * Item branches for all of them, and only branches that exist are touched. A done Item's branch is kept while its local commits are not

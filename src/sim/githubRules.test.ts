@@ -52,6 +52,33 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
+  // The board answered 400 as the label still showed, and the store did not have the answer when the hold for it ended.
+  test("B1: seed 6014, shrunk: an answer that reached GitHub is known here though the label's removal does not show yet (#588)", async () => {
+    await holdsOn("B1", { items: 6, level: 2, slots: 1, steps: 150, profile: "calm", on: "github", personReviews: true }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 441069 },
+      { kind: "on-github", item: "1002", act: "assign", v: 72072 },
+      { kind: "tick" },
+      { kind: "answer", item: "1001", v: 750101 },
+      { kind: "end", item: "1003", v: 439521 },
+      { kind: "tick" },
+      { kind: "answer", item: "1003", v: 128767 },
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 318153 },
+      { kind: "tick" },
+      { kind: "answer", item: "1001", v: 457173 },
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 52932 },
+      { kind: "tick" },
+      { kind: "end", item: "1003", v: 778311 },
+      { kind: "tick" },
+      { kind: "network", how: "behind", after: 5 },
+      { kind: "answer", item: "1003", v: 784039 },
+      { kind: "clock", ms: 10800000 },
+      { kind: "tick" },
+    ]);
+  });
+
   test("A3: seed 1, shrunk: a move to Backlog on the board answers the question the dropped work asked on the issue", async () => {
     await holdsOn("A3", { items: 5, level: 4, slots: 2, steps: 80, profile: "rough", on: "github" }, [
       { kind: "on-github", item: "1001", act: "close", v: 795213 },
@@ -735,6 +762,37 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "pick", item: "1005", v: 964951 },
       { m: 0, kind: "act", a: { kind: "answer", item: "1004", v: 15681 } },
       { m: 1, kind: "act", a: { kind: "network", how: "busy", after: 0 } },
+    ]);
+  });
+
+  test("H6: seed 4020 at level 4, shrunk (#629): a question deleted while its implementor holds for a quick answer: the work only here is pushed before the job goes", async () => {
+    await holdsOnMachines("H6", 4020, { machines: 2, items: 3, level: 4, slots: 2, steps: 150, profile: "normal", on: "github" }, [
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "reopen", v: 910595 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 843474 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1002", v: 750989 } },
+      { m: 1, kind: "act", a: { kind: "on-github", item: "1001", act: "comment", v: 450353 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "fetch" },
+      { m: 1, kind: "act", a: { kind: "answer", item: "1002", v: 589721 } },
+      { m: 0, kind: "act", a: { kind: "person-refs", v: 496861 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1003", v: 278007 } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "answer", item: "1001", v: 388719 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "clock", ms: 1000 } },
+      { m: 0, kind: "act", a: { kind: "end", item: "1001", v: 55905 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "pick", item: "1003", v: 514727 },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 1000 } },
+      { m: 0, kind: "act", a: { kind: "on-github", item: "1001", act: "delete-comment", v: 511989 } },
+      { m: 0, kind: "act", a: { kind: "sync" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
     ]);
   });
 });

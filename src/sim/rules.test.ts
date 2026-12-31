@@ -22,7 +22,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import { metaHost } from "./metaHost.ts";
-import { SimWorld } from "./world.ts";
+import { SIM_REVIEWERS, SimWorld } from "./world.ts";
 import { refKey } from "../model/types.ts";
 import { atStep, saveJobs } from "../orchestrator/jobs.ts";
 import { TOO_LARGE } from "../orchestrator/scope.ts";
@@ -140,6 +140,42 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A1", owed(1, "started", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)")), null);
     assert.match(fires("A1", owed(2, "paused", claimed)) ?? "", /owes a hand-over at level 2 \(implementors paused\)/);
     assert.equal(fires("A1", owed(2, "paused", "its change is not merged, and implementors are paused (Resume on In progress)")), null);
+  });
+  it("A1", "a card that calls an Item ready while its triage is next, with a job or with none yet (#517)", () => {
+    const waits = (reason: string, over: Partial<ItemObs> = {}, w: W = { kind: "not-started" }) => obs({ action: { kind: "tick" }, items: [item("A-1", w, { card: card("A-1", { lane: "todo", reason }), ...over })] });
+    const triage = { next: { role: "triage" as const, cause: "slot" as const } };
+    assert.match(fires("A1", waits("ready; waiting for a free agent slot", triage)) ?? "", /its next step is its triage \(slot\), but the card says "ready; waiting for a free agent slot"/);
+    assert.match(fires("A1", waits("ready, but agents are paused (press Resume all)", { next: { role: "triage", cause: "switch" } })) ?? "", /its next step is its triage \(switch\)/);
+    assert.equal(fires("A1", waits("triage next; waiting for a free agent slot", triage)), null);
+    // With a job at its triage step the same holds; an implement step that is next is ready.
+    assert.match(fires("A1", waits("ready; waiting for a free agent slot", { job: job("A-1") }, { kind: "start", role: "triage", cause: "slot" })) ?? "", /its next step is its triage/);
+    assert.equal(fires("A1", waits("ready; waiting for a free agent slot", { next: { role: "implement", cause: "slot" } })), null);
+    // No first step is known for it (a draft, a question of its own): its words are not read.
+    assert.equal(fires("A1", waits("ready; waiting for a free agent slot")), null);
+    // Between ticks the card is the last tick's.
+    assert.equal(fires("A1", { ...waits("ready; waiting for a free agent slot", triage), action: { kind: "sync" } }), null);
+  });
+  it("A1", "a card that waits for a free slot while a cap on what waits for a person holds its step (#526)", () => {
+    const waits = (reason: string, over: Partial<ItemObs> = {}, w: W = { kind: "not-started" }) => obs({ action: { kind: "tick" }, waiting: 2, items: [item("A-1", w, { card: card("A-1", { lane: "todo", reason }), ...over })] });
+    const capped = { next: { role: "triage" as const, cause: "cap" as const } };
+    assert.match(fires("A1", waits("triage next; waiting for a free agent slot", capped)) ?? "", /its triage step waits until fewer things wait for a person, but the card says "triage next; waiting for a free agent slot"/);
+    assert.equal(fires("A1", waits("triage next; new triage waits: 2 things wait for you (it starts below 2)", capped)), null);
+    assert.equal(fires("A1", waits("triage next; new triage waits: 1 thing waits for you (it starts below 1)", capped)), null);
+    // Pacing comes before the cap, but only while the snapshot has its hold.
+    assert.equal(fires("A1", { ...waits("triage next; held back by usage pacing (5-hour window)", capped), paced: true }), null);
+    assert.match(fires("A1", waits("triage next; held back by usage pacing (5-hour window)", capped)) ?? "", /waits until fewer things wait for a person/);
+    // A cap a person changed inside the tick is on the cards after the next one.
+    assert.equal(fires("A1", { ...waits("triage next; waiting for a free agent slot", capped), capsBehind: true }), null);
+    // New work, the first implement step of a job, has its cap too.
+    const work: W = { kind: "start", role: "implement", cause: "cap" };
+    assert.match(fires("A1", waits("ready; waiting for a free agent slot", { job: job("A-1") }, work)) ?? "", /its implement step waits until fewer things wait for a person/);
+    assert.equal(fires("A1", waits("ready; new work waits: 5 things wait for you (it starts below 5)", { job: job("A-1") }, work)), null);
+  });
+  it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
+    const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
+    assert.match(fires("A1", fresh({ kind: "start", role: "triage", cause: "slot" })) ?? "", /the product's waitsFor says start\(triage, slot\), the checker's W is not-started, with triage \(cap\) as its first step/);
+    assert.match(fires("A1", fresh({ kind: "start", role: "implement", cause: "cap" })) ?? "", /with triage \(cap\) as its first step/);
+    assert.equal(fires("A1", fresh({ kind: "start", role: "triage", cause: "cap" })), null);
   });
   it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job, or one the next tick drops (#282, #390)", () => {
     const blocked = (by: string, over: Partial<Observation> = {}, mine?: Job) => {
@@ -1169,6 +1205,31 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("R2", waiting, onHost("Approve"), queued(true)), null);
     assert.match(fires("R2", waiting, onHost("Not yet."), queued(true)) ?? "", /which no person approved/);
   });
+  it("R6", "the merge queue takes a revision no reviewer approved (#591)", () => {
+    const head = "1".repeat(40);
+    const ended = (over: Partial<Ledger["ended"][number]> = {}): Ledger["ended"] => [{ step: 1, item: key("A-1"), role: "review", session: "s1", status: "succeeded", settled: true, approved: true, head, ...over }];
+    const with_ = (queued: string | undefined, own: Ledger["ended"], elsewhere?: Ledger["ended"]) => obs({ ledger: ledger({ ended: own }), ...(elsewhere ? { endedElsewhere: [elsewhere] } : {}), items: [item("A-1", { kind: "queue" }, { job: job("A-1", queued ? { queued } : {}) })] });
+    const before = with_(undefined, []);
+    assert.match(fires("R6", before, with_(head, [])) ?? "", /1111111, a revision no reviewer approved/);
+    assert.match(fires("R6", before, with_(head, ended({ approved: false }))) ?? "", /no reviewer approved/, "it asked for changes");
+    assert.match(fires("R6", before, with_("2".repeat(40), ended())) ?? "", /2222222, a revision/, "a commit since the approval");
+    assert.match(fires("R6", before, with_(head, ended({ item: key("A-2") }))) ?? "", /no reviewer approved/, "another Item's");
+    assert.equal(fires("R6", before, with_(head, ended())), null);
+    // The newest verdict on the revision counts, on any machine.
+    const later = ended({ step: 2, session: "s2", approved: false });
+    assert.match(fires("R6", before, with_(head, [...ended(), ...later])) ?? "", /no reviewer approved/, "asked for changes after an approval");
+    assert.match(fires("R6", before, with_(head, ended(), later)) ?? "", /no reviewer approved/, "asked for changes on another machine");
+    assert.equal(fires("R6", before, with_(head, [...ended({ approved: false }), ...ended({ step: 2, session: "s2" })])), null, "approved after it asked for changes");
+    // With review roles, every role's.
+    const roles = (own: Ledger["ended"]) => ({ ...with_(head, own), reviewers: "serial" as const });
+    const [security, style] = SIM_REVIEWERS.map((role) => role.name) as [string, string];
+    const both = (second: boolean) => roles([...ended({ reviewer: security, approved: !second }), ...ended({ step: 2, session: "s2", reviewer: style, approved: second })]);
+    assert.match(fires("R6", before, roles(ended({ reviewer: security }))) ?? "", /no reviewer approved/, "one role alone");
+    assert.match(fires("R6", before, both(true)) ?? "", /no reviewer approved/, "security asked for changes, style approved");
+    assert.match(fires("R6", before, both(false)) ?? "", /no reviewer approved/, "style asked for changes, security approved");
+    assert.equal(fires("R6", before, roles([...ended({ reviewer: security }), ...ended({ step: 2, session: "s2", reviewer: style })])), null);
+    assert.equal(fires("R6", before, with_(head, [], ended())), null, "approved on another machine");
+  });
   it("R3", "a round of review roles passes though a role failed, or without every role's verdict (#463)", () => {
     const sha = "1".repeat(40);
     const by = { who: "scopesoup", machine: "laptop-a", agent: true };
@@ -1304,6 +1365,28 @@ async function failsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 
 // (None fail on today's code: known.ts holds the others' seeds, and `failsOn` is kept for the next one.)
 void failsOn;
+
+describe("runs built by hand that failed A1 until the To do cards read waitsFor (#542)", { concurrency: 1 }, () => {
+  test("A1: a To do Item with no job, behind a running session, is not called ready: its triage is next (#517)", async () => {
+    await holdsOn("A1", { items: 3, level: 4, slots: 1, steps: 80, profile: "calm" }, [{ kind: "tick" }]);
+  });
+  test("A1: new triage held by the cap on what waits for a person, with every slot free, does not say it waits for a slot (#526)", async () => {
+    const result = await play(1, { items: 3, level: 4, slots: 2, steps: 80, profile: "calm" } as RunOptions, [
+      { kind: "caps", triage: 2, work: 5 },
+      { kind: "lane", item: "A-3", to: "backlog" },
+      { kind: "tick" },
+      // Two triages each park on a question for a person.
+      { kind: "end", item: "A-1", v: 1 },
+      { kind: "end", item: "A-2", v: 1 },
+      { kind: "tick" },
+      { kind: "lane", item: "A-3", to: "todo" },
+      { kind: "tick" },
+    ], RULES.filter((each) => each.id === "A1"));
+    assert.deepEqual(result.failures, []);
+    // The run reached what the test is about: the tick held new triage by the cap.
+    assert.ok(result.events.some((event) => event.includes("new triage waits: 2 things wait for you (it starts below 2)")), "the cap did not hold new triage");
+  });
+});
 
 describe("runs the simulator shrank, held since their fix (links, #368)", { concurrency: 1 }, () => {
   // Fixed (#368): triage's blockedBy link held the Item at once, with no person's word; now it is a proposal.

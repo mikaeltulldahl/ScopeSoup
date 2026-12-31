@@ -134,7 +134,7 @@ The overview starts with **Your turn**: everything that waits for a person (ques
 | Merge queue | Level 4 (hidden below it while empty): queued, or in the check of a batch |
 | Done | Merged or closed |
 
-A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
+A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now (fetches what the other machines wrote and reads the host at once) and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
 
 **Rewind** (with Items on the meta branch only; the clock button at the end of the Overview's status line) shows the Overview as it was at each change of an Item. A time bar steps, plays and pauses, and a list beside the board says what each change did and who did it. It is rebuilt from the Items alone, so the switches, the merge queue and the usage of that time are not shown. "Clean view" leaves only the board, without names of people or machines; Space plays and pauses, Esc brings the controls back.
 
@@ -353,7 +353,7 @@ An item may carry a priority (`priority: blocker | critical | major | minor` in 
 
 ### The review
 
-From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review.
+From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review. An approval counts for the revision the reviewer started on: commits that come while it works, here or pushed, are reviewed too, and a branch that keeps moving during its reviews goes to you.
 
 ### Focused reviewers
 
@@ -392,7 +392,7 @@ Scope Soup does not take the answer's word. When the session says it is done, it
 - **Contains it**: the Item is done. Scope Soup writes the `revision` and `merged` lines and an `orchestrator.merged` event, and closes the Item on its host as after a merge.
 - **Squash-merged**: main does not contain the head, but `mergedAs` names a commit on the remote's main that was not in main when the item's first implement session started and has every file the branch changed exactly as the branch head has it. Done as above; `merged` names the squash commit.
 - **`mergedAs` is a URL**: the session opened a pull request. The Item is handed over, with the link in Your turn and the In review lane; merging it is a person's call.
-- **Neither**: the Item is parked for you with the reason. Answer once it is merged, and Scope Soup looks again. If main still does not contain it, your answer goes to the implementor (its own session is resumed and merges; at level 3 before an approval it goes to review first).
+- **Neither**: the Item is parked for you with the reason. Answer once it is merged, and Scope Soup looks again. If main still does not contain it, your answer goes to the implementor (its own session is resumed and merges; from level 3 a change with no approval goes to review first).
 
 A level change applies to work that starts after it: a session started at level 2 keeps its prompt and may merge although the level is 3 or 4 by the time it ends (#169). A session told to commit and stop that merged anyway is escalated, since nobody reviewed it. A change handed back by a person at level 2 is parked for you the same way; at level 3 it is reviewed, then merged by a fresh implementor.
 

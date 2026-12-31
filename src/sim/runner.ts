@@ -89,6 +89,13 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject), !request.chat);
       noteHeld();
       session.mainAtStart = git.main;
+      if (request.role === "review" && !request.chat) {
+        const before = request.resume ? store.list<Session>("session").find((each) => each.agentSessionId === request.resume && each.headAtStart !== undefined) : undefined;
+        const head = before?.headAtStart ?? git.branches.get(request.branch);
+        if (head !== undefined) session.headAtStart = head;
+        const pushed = before ? before.pushedAtStart : git.remoteBranches.get(request.branch);
+        if (pushed !== undefined) session.pushedAtStart = pushed;
+      }
       store.put(session, "orchestrator", now());
       if (ctx.during) await ctx.during();
       return session;
@@ -159,6 +166,11 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
       const tree = workspace === undefined ? undefined : git.worktrees.get(workspace);
       return git.unpushed(branch) || (!!tree && tree.branch === branch && (tree.dirty.length > 0 || tree.untracked.length > 0));
+    },
+    async pushedHead(branch) {
+      if (ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
+      git.fetchBranch(branch);
+      return git.remoteBranches.get(branch) ?? null;
     },
     async clearBranches(closed) {
       const deleted: string[] = [];

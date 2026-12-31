@@ -187,13 +187,15 @@ function answersElsewhere(item: ItemObs["item"], machine: string | undefined, jo
 
 /**
  * Where the product's own W (`src/core/waits.ts`, read from the job's phase) differs from the checker's, given the same world. A live
- * session the job does not name (one a pick is ending) is the checker's alone; an owed hand-over the product calls its own role.
+ * session the job does not name (one a pick is ending) is the checker's alone; an owed hand-over the product calls its own role. For an
+ * Item with no job the product's W is the first step the checker names (`next`), with its role and cause.
  */
 function productDiffers(i: ItemObs): string | null {
   const p = i.product;
   const c = i.w;
   if (!p || c.kind === "session") return null;
   const said = (): string => `${i.id}: the product's waitsFor says ${p.kind === "start" ? `start(${p.role}, ${p.cause})` : p.kind === "person" ? `person(${p.why}${p.n !== undefined ? ` ${p.n}` : ""})` : p.kind}, the checker's W is ${wText(c)}`;
+  if (i.next) return p.kind === "start" && p.role === i.next.role && p.cause === i.next.cause ? null : `${said()}, with ${i.next.role} (${i.next.cause}) as its first step`;
   if (p.kind !== c.kind) return said();
   if (p.kind === "start" && c.kind === "start") return p.cause === c.cause || (p.role === "hand-over" && (p.cause === "next" || p.cause === "elsewhere")) ? null : said();
   if (p.kind === "person" && c.kind === "person") return p.why === c.why && (p.n ?? 1) === (c.n ?? 1) ? null : said();
@@ -278,6 +280,16 @@ export const RULES: Rule[] = [
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "timer" && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
+        // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
+        // for a free slot (#526).
+        const step = i.w.kind === "start" ? i.w : i.next;
+        // The pace comes before the caps (#211), and the product's pace also holds back what the checker's does not know of: its words
+        // are taken only while the snapshot has such a hold.
+        const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
+        // A cap changed while the tick ran is on the cards after the next tick: the snapshot has the caps the tick wrote down.
+        if (step?.cause === "cap" && !paced && !o.capsBehind && !/waits?: .* waits? for you/.test(card.reason)) return `${i.id}: its ${step.role} step waits until fewer things wait for a person, but the card says "${card.reason}"`;
+        if (step?.role === "triage" && /^ready\b/.test(card.reason)) return `${i.id}: its next step is its triage (${step.cause}), but the card says "${card.reason}"`;
         return null;
       });
     },
@@ -1414,6 +1426,14 @@ export const RULES: Rule[] = [
           if (isTick(o) && Date.parse(o.at) >= Date.parse(owedFrom[each.branch]!.since) + 31 * 60_000) owedFrom[each.branch]!.ticks++;
         }
       }
+      // No job goes with work only here (#271, #288), in a tick or by a person's request on the board (Start over): where claims are
+      // shared, a job that went whose branch is kept with commits neither main nor its pushed branch has leaves that branch on the owed
+      // list. A person's abandon is excused.
+      const lost = first(o.items, (i) => {
+        const gone = prevOf(prev, i.key)?.job;
+        return o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch) ? `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed` : null;
+      });
+      if (lost) return lost;
       if (!isTick(o) || !prev) return null;
       const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);
       if (stuckOwed) return `${stuckOwed[0]} owes its push, and ${stuckOwed[1].ticks} ticks after the remote would take it (since ${stuckOwed[1].since}) it is still not pushed`;
@@ -1425,10 +1445,6 @@ export const RULES: Rule[] = [
         if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
-        // No job goes with work only here (#271, #288): where claims are shared, a job the tick dropped whose branch is kept with
-        // commits neither main nor its pushed branch has leaves that branch on the owed list. A person's abandon is excused.
-        const gone = prevOf(prev, i.key)?.job;
-        if (o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch)) return `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed`;
         const failing = pushFailing(i.job);
         if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
           // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only
@@ -1999,6 +2015,22 @@ export const RULES: Rule[] = [
         // What the queue took, not what was reviewed: a commit while it waited (a chat turn, a push) is not what the person approved.
         if (!i.job?.queued || was?.queued !== undefined) return null;
         return approved[i.key]?.includes(i.job.queued) ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
+      });
+    },
+  },
+  {
+    id: "R6",
+    why: "The merge queue takes only a revision that a reviewer read and approved, on any machine, with its newest verdict there (with review roles, each role's), whatever asked for its hand-over: an answer, a pick, a restart, a level raised since (#591).",
+    check(o, prev) {
+      return first(o.items, (i) => {
+        const queued = i.job?.queued;
+        if (!queued || prevOf(prev, i.key)?.job?.queued === queued) return null;
+        // The newest verdict on that revision, each role's where there are roles.
+        const newest = new Map<string, boolean>();
+        const ended = [o.ledger.ended, ...(o.endedElsewhere ?? [])].flat().sort((a, b) => a.step - b.step);
+        for (const e of ended) if (e.item === i.key && e.approved !== undefined && e.head === queued) newest.set(e.reviewer ?? "", e.approved);
+        const wanted = o.reviewers ? SIM_REVIEWERS.map((role) => role.name) : [""];
+        return wanted.every((role) => newest.get(role) === true) ? null : `${i.id} went into the merge queue at ${queued.slice(0, 7)}, a revision no reviewer approved`;
       });
     },
   },

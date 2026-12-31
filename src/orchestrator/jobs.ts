@@ -16,7 +16,7 @@ import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { approves, personFindings } from "../core/personReview.ts";
+import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asDrafts } from "./drafts.ts";
 
 export type JobStep = "triage" | "implement" | "review";
@@ -419,6 +419,8 @@ export interface Job {
   reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
+  /** How many approvals in a row did not count because the branch moved while the reviewer worked (#612): past the limit a person is asked. */
+  movedInReview?: number;
   /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
   personApproved?: string;
   /** The criterion in words the newest review was asked to judge (#462), set when it starts: a later change of it asks a person. */
@@ -1264,7 +1266,8 @@ export function resumesStep(job: Job): boolean {
 /**
  * Picks a parked job up again: a person answered the decision, or says "try again". An implement step that
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
- * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
+ * triage (`"start-over"` always does the latter; one that holds for a quick answer is forgotten by the next tick,
+ * once its work is pushed). Returns false when there is no parked job for the item.
  */
 export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on", answer?: string): boolean {
   return store.tx(() => {
@@ -1333,6 +1336,14 @@ function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
   return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
 }
 
+/** The failed hand-over's question was answered with an In review pick on another machine's board: the review step starts, as there (#591). */
+export function pickReview(job: Job, by: string): void {
+  toReview(job, false);
+  delete job.resumeWith;
+  job.failures = 0;
+  pick(job, by, "in-review");
+}
+
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on", answer?: string): JobParked | null {
   const job = jobs[key];
@@ -1341,8 +1352,9 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
   const keeps = keepsOf(job);
   const resumes = then === "go-on" && resumesStep(job);
   if (was.as === "needs-review" && then === "go-on" && job.at.kind === "parked") personReviewed(job, answer);
+  else if (was.retry === "hand-over" && !job.pick && reviewMove(answer) === "in-review") pickReview(job, actor);
   else if (was.retry === "hand-over") {
-    // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
+    // The work is done: keep it, and let the next tick repeat only the hand-over (which looks at whether it was reviewed).
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
     if (!job.pick) pick(job, actor, "hand-over");
@@ -1353,6 +1365,10 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     job.failures = 0;
     job.answerArrived = was.at;
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
+  } else if (keeps?.is === "holding") {
+    // Its worktree and work are still only here, and nothing says so yet: the tick drops it as a To do move, which pushes first (#271).
+    release(job);
+    pick(job, actor, "todo");
   } else delete jobs[key];
   return was;
 }

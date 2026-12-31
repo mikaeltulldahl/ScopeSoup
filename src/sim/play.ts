@@ -105,6 +105,18 @@ function drawOnGithub(rnd: Rng, items: WorkItem[], asking: string[]): Action {
   return { kind: "on-github", item: rnd.pick(act === "reopen" ? closed : open) ?? items[0]?.ref.id ?? "", act, v };
 }
 
+/** The `raises` profile's own step, if it is one now: about a finished change whose hand-over failed and waits for the person. */
+function raising(world: SimWorld, rnd: Rng, open: readonly WorkItem[], jobs: ReturnType<SimWorld["jobs"]>): Action | null {
+  const waiting = open.filter((i) => parkedOf(jobs[refKey(i.ref)])?.retry === "hand-over").map((i) => i.ref.id);
+  const { level } = world.configNow;
+  if (waiting.length === 0) return level > 2 && rnd.chance(0.1) ? { kind: "level", to: 2 } : null;
+  if (!rnd.chance(0.7)) return null;
+  if (level < 4) return { kind: "level", to: 4 };
+  world.count("answer-after-raise");
+  const item = rnd.pick(waiting)!;
+  return rnd.chance(0.7) ? { kind: "answer", item, v: rnd.int(1_000_000) } : { kind: "move", item, v: rnd.int(1_000_000), keen: true };
+}
+
 /** Draws the next action from what the world shows now. Targets are named by id, so a list replays with parts taken out. */
 export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const items = world.items();
@@ -138,6 +150,10 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   // Drawn only while an Item has a version put aside, so runs without one stay as they were.
   const conflicts = items.filter(hasConflict).map((i) => i.ref.id);
   if (conflicts.length > 0 && rnd.chance(0.15)) return { kind: "settle", item: rnd.pick(conflicts)!, v: v() };
+  if (options.raises) {
+    const raised = raising(world, rnd, open, jobs);
+    if (raised) return raised;
+  }
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
   const asking = [...open.filter((i) => parkedOf(jobs[refKey(i.ref)]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);

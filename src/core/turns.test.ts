@@ -60,10 +60,44 @@ test("an Item that waits for a paused triage says so, not that it waits for a sl
     const index = buildIndex(s);
     return assess(situate(item, index), turnContext(index, now, new Set(notTriaged))).turn;
   };
-  assert.equal(turnWith(paused, 1, ["demo:work:1"]).reason, "ready, but triage is paused (Resume on To do)");
+  assert.equal(turnWith(paused, 1, ["demo:work:1"]).reason, "triage next, but triage is paused (Resume on To do)");
   // One that is already triaged waits for a slot, as does any Item while triage runs.
   assert.equal(turnWith(paused, 2, ["demo:work:1"]).reason, "ready; waiting for a free agent slot");
-  assert.equal(turnWith(snap, 1, ["demo:work:1"]).reason, "ready; waiting for a free agent slot");
+  assert.equal(turnWith(snap, 1, ["demo:work:1"]).reason, "triage next; waiting for a free agent slot");
+});
+
+const implementNext = (id: number, over: Partial<NonNullable<Snapshot["jobs"]>[number]> = {}): NonNullable<Snapshot["jobs"]>[number] => ({ subject: ref("work", id), stage: "start", step: "implement", phase: { at: "implement", run: { is: "waiting" }, why: "first" }, ...over });
+
+test("a To do card whose next step is the triage says so, and only one whose implement step is next is \"ready\" (#517)", () => {
+  // Where Scope Soup runs, an Item with no job starts with its triage, but for one that states its size from level 2.
+  const snap = snapshot({ level: 4, works: [work(1), work(2, { labels: ["size:small"] }), work(3), work(4)], jobs: [implementNext(3), { subject: ref("work", 4), stage: "start", step: "triage", phase: { at: "triage", run: { is: "waiting" }, why: "again" } }] });
+  assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["agent", "triage next; waiting for a free agent slot"]);
+  assert.equal(turnOf(snap, 2).reason, "ready; waiting for a free agent slot");
+  assert.equal(turnOf({ ...snap, level: 1 }, 2).reason, "triage next; waiting for a free agent slot");
+  assert.equal(turnOf(snap, 3).reason, "ready; waiting for a free agent slot");
+  assert.equal(turnOf(snap, 4).reason, "triage next; waiting for a free agent slot");
+  assert.equal(turnOf({ ...snap, paused: true }, 1).reason, "triage next, but agents are paused (press Resume all)");
+  assert.equal(turnOf({ ...snap, triage: "paused" }, 1).reason, "triage next, but triage is paused (Resume on To do)");
+  // At level 0 nothing runs: the card says only what would be next.
+  assert.deepEqual([turnOf({ ...snap, level: 0 }, 1).actor, turnOf({ ...snap, level: 0 }, 1).reason], ["nobody", "triage next"]);
+});
+
+test("a card held by a cap on what waits for a person says so, not that it waits for a free slot (#526)", () => {
+  const snap = snapshot({ level: 4, waiting: { count: 2, caps: { triage: 2, work: 5 } }, works: [work(1), work(2), work(3), work(4, { state: "doing" })], jobs: [implementNext(2), { subject: ref("work", 3), stage: "start", step: "triage", phase: { at: "triage", run: { is: "waiting" }, why: "again" } }] });
+  // New triage, of an Item with no job, as the status line has it; nobody's turn on this Item.
+  assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["nobody", "triage next; new triage waits: 2 things wait for you (it starts below 2)"]);
+  assert.equal(turnOf(snap, 4).reason, "marked In progress; new triage waits: 2 things wait for you (it starts below 2)");
+  // Below the cap, and with no count (before the first tick), it waits for a slot.
+  assert.equal(turnOf({ ...snap, waiting: { count: 1, caps: { triage: 2, work: 5 } } }, 1).reason, "triage next; waiting for a free agent slot");
+  assert.equal(turnOf({ ...snap, waiting: undefined }, 1).reason, "triage next; waiting for a free agent slot");
+  // New work has its own cap; the triage of an Item that has its job is not new triage; a person's pick is held by neither.
+  assert.equal(turnOf(snap, 2).reason, "ready; waiting for a free agent slot");
+  const full = { ...snap, waiting: { count: 5, caps: { triage: 9, work: 5 } } };
+  assert.deepEqual([turnOf(full, 2).actor, turnOf(full, 2).reason], ["nobody", "ready; new work waits: 5 things wait for you (it starts below 5)"]);
+  assert.equal(turnOf({ ...full, jobs: [implementNext(2, { picked: true })] }, 2).reason, "ready; waiting for a free agent slot");
+  assert.equal(turnOf(snap, 3).reason, "triage next; waiting for a free agent slot");
+  // Usage pacing comes before the cap (#211's order).
+  assert.equal(turnOf({ ...snap, paced: { resumeAt: at(30), window: "five_hour" } as Snapshot["paced"] }, 1).reason, "triage next; held back by usage pacing (5-hour window); goes on in 30 min");
 });
 
 test("a ready Item whose next step is implement says only \"ready\" when no implementor takes it (paused, or below level 2)", () => {
@@ -81,7 +115,7 @@ test("a ready Item whose next step is implement says only \"ready\" when no impl
   assert.equal(triaged.tone, "waiting");
   assert.equal(triaged.actor, "nobody");
   // One still to triage waits for triage, which runs; implementors do not matter yet.
-  assert.equal(turnWith(paused, 1, ["demo:work:1"]).reason, "ready; waiting for a free agent slot");
+  assert.equal(turnWith(paused, 1, ["demo:work:1"]).reason, "triage next; waiting for a free agent slot");
   assert.equal(turnWith(snap, 2, ["demo:work:1"]).reason, "ready; waiting for a free agent slot");
 });
 
@@ -450,7 +484,7 @@ test("a question is in every person's Your turn until someone answers it, even o
 });
 
 test("below level 2 a triaged Item is only \"ready\", never waiting for a slot", () => {
-  const snap = snapshot({ works: [work(1)] });
+  const snap = snapshot({ works: [work(1)], jobs: [implementNext(1)] });
   for (const level of [0, 1]) assert.equal(turnOf({ ...snap, level }, 1).reason, "ready");
   assert.equal(turnOf({ ...snap, level: 2 }, 1).reason, "ready; waiting for a free agent slot");
 });
