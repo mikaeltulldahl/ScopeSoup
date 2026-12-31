@@ -31,7 +31,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -1044,6 +1044,8 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     if (held === "wrapping") return "running";
     if (held === "changed" || !still()) return "not-running";
   }
+  // Asked while another machine had the Item already (this one was offline): that machine goes on with it, and the question is withdrawn (#627).
+  if (item && !over && asksLate(ctx, job) && (await goesOnElsewhere(ctx, job))) return "not-running";
   // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session. A wait
   // that holds no claim (rebuilt from the log) claims the Item first; when another machine's Scope Soup holds it, that machine goes on
   // with it, and the work here is merged into its branch and pushed, never forced, before the job goes (`goesOnElsewhere`).

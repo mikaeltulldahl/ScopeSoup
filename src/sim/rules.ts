@@ -1434,6 +1434,14 @@ export const RULES: Rule[] = [
           if (isTick(o) && Date.parse(o.at) >= Date.parse(owedFrom[each.branch]!.since) + 31 * 60_000) owedFrom[each.branch]!.ticks++;
         }
       }
+      // No job goes with work only here (#271, #288), in a tick or by a person's request on the board (Start over): where claims are
+      // shared, a job that went whose branch is kept with commits neither main nor its pushed branch has leaves that branch on the owed
+      // list. A person's abandon is excused.
+      const lost = first(o.items, (i) => {
+        const gone = prevOf(prev, i.key)?.job;
+        return o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch) ? `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed` : null;
+      });
+      if (lost) return lost;
       if (!isTick(o) || !prev) return null;
       const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);
       if (stuckOwed) return `${stuckOwed[0]} owes its push, and ${stuckOwed[1].ticks} ticks after the remote would take it (since ${stuckOwed[1].since}) it is still not pushed`;
@@ -1445,10 +1453,6 @@ export const RULES: Rule[] = [
         if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
-        // No job goes with work only here (#271, #288): where claims are shared, a job the tick dropped whose branch is kept with
-        // commits neither main nor its pushed branch has leaves that branch on the owed list. A person's abandon is excused.
-        const gone = prevOf(prev, i.key)?.job;
-        if (o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch)) return `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed`;
         const failing = pushFailing(i.job);
         if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
           // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only
