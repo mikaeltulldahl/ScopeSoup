@@ -869,7 +869,8 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // This machine's claim ran out while the session ran (its clock jumped, no tick renewed it): it claims the Item again before it
   // takes the result, and the claim reads the host (#290). Another machine that took the Item meanwhile goes on with it, and the job
   // here goes without acting (`goesOnElsewhere`); one that took it and asks a person about it now makes it out of date (`othersAsk`),
-  // and so does one that took it and let it go again, having found it blocked, say (`othersWentOn`, #640).
+  // and so does one that took it and let it go again, having found it blocked, say (`othersWentOn`, #640). Only where the result may ask a
+  // person: finished work, a merge and a review are logged first, and `outOfDate` then says whether the job goes.
   // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
   // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
   // hold the Item, to ask about it or to have gone on with it, keeps it from being taken here.
@@ -877,7 +878,9 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
   const read = lapsed ? store.get<WorkItem>(job.item) ?? item! : undefined;
-  const elsewhere = read && (othersAsk(ctx, read) ?? othersWentOn(ctx, job, read));
+  const answer = stepAt(job) === "implement" ? asImplement(readSessionResult(store, ownSession).output) : null;
+  const asks = stepAt(job) === "triage" || (!!answer && !answer.done && !answer.mergedAs);
+  const elsewhere = read && (othersAsk(ctx, read) ?? (asks ? othersWentOn(ctx, job, read) : undefined));
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
     return "gone";

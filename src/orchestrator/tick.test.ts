@@ -4668,6 +4668,30 @@ test("claims across machines: a session that ended after its claim ran out asks 
   }
 });
 
+test("claims across machines: work that finished after its claim ran out is logged, and its merge noticed, also when another machine went on with the Item meanwhile (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const level of [2, 3]) {
+    const w = world(config({ level }), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.deepEqual(roles(w), ["triage", "implement"], `level ${level}`);
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", level === 2 ? { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED } : IMPLEMENT_OK);
+    await w.run();
+    assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"role":"implement"') && line.includes('"outcome":"succeeded"')), `level ${level}`);
+    assert.equal(w.events("orchestrator.merged").length, level === 2 ? 1 : 0, `level ${level}`);
+  }
+});
+
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);
