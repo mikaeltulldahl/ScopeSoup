@@ -30,7 +30,7 @@ import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
-import { atStep, editParked, notePosted, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, rewritePosted, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
+import { atStep, editParked, notePosted, owesHandOver, parkJob, parkedOf, pick, pickReview, plainParked, proposing, rewritePosted, stepAt, APPROVED, WRAPPED_UP, mergeApproved } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit, logOf } from "./scope.ts";
@@ -115,6 +115,18 @@ function toImplement(job: Job, line: LogRecord | undefined, approved: boolean): 
 export function headInLog(job: Pick<Job, "head">, log: readonly LogRecord[]): boolean {
   const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && job.head !== undefined && line.fields.sha === job.head);
   return named >= 0 && !log.slice(named + 1).some(resetsWork);
+}
+
+/**
+ * Whether the head of a job rebuilt from `log` is a change of its Item's, so that main holding it means that it merged. A `revision` line
+ * says so. Without one the head is what the review read: a revision whose line an outage lost (#268), or, when the implementor committed
+ * nothing (#386), main's own commit. Only a change goes on to its merge once it is approved; after a review of nothing the next step is
+ * the implement step, or the review step again. Where the lines do not tell (an outage lost the review's session line too), it is not
+ * one: the Item is looked at again rather than closed. Nor is a revision that a later restart, close or reopen set aside. Pure.
+ */
+export function headIsChange(job: Job, log: readonly LogRecord[]): boolean {
+  const work = log.slice(log.findLastIndex(resetsWork) + 1);
+  return work.some((line) => line.kind === "revision" && line.fields.sha === job.head) || owesHandOver(job) || mergeApproved(job);
 }
 
 /** A question that is over in a way that its Item goes on past triage (`answeredPastTriage`), and who answered it. */
