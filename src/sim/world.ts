@@ -56,7 +56,7 @@ export type Action =
   | { kind: "end"; item: string; v: number }
   | { kind: "answer"; item: string; v: number }
   | { kind: "edit"; item: string; v: number }
-  /** A person settles an Item whose text was changed on two machines: one of its versions (#589). */
+  /** A person settles an Item's conflict with one of its versions (#589). */
   | { kind: "settle"; item: string; v: number }
   | { kind: "close"; item: string; state: "done" | "abandoned" }
   | { kind: "reopen"; item: string }

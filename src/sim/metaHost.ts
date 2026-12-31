@@ -171,7 +171,7 @@ export interface MetaHostOptions {
   idPrefix: string;
   now: () => string;
   id?: string;
-  /** The clone, where another host of this machine has it too. Default its own. */
+  /** The machine's clone, shared by its two hosts (its Items, and its drafts). Default: a clone of its own. */
   clone?: MetaClone;
 }
 
@@ -311,7 +311,7 @@ export function metaHost(options: MetaHostOptions): Host {
         // As the real adapter: new Items land in Backlog (#221).
         ...(input.lane !== "todo" && (input.state ?? "todo") === "todo" ? { lane: "backlog" as const } : {}),
       });
-      // Past an Item whose making was told as failed, though it was made (`cut`).
+      // Skips an id that is taken: an Item may be on the remote though its making was reported as failed (`cut`).
       let n = remote.next.get(idPrefix) ?? 1;
       while (clone.tip.has(`${idPrefix}-${n}`) || remote.files.has(`${idPrefix}-${n}`)) n++;
       const id = `${idPrefix}-${n}`;
