@@ -326,12 +326,14 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
   // A person started them again.
   const restarted = { hostRecord: { log: [{ at: at(-5), by: { who: "ada", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } }], rewriteRounds: 0, rewriteQuestions: [] } };
-  const again = { ...snap, works: [work(1, restarted), work(3, restarted)] };
+  const again = { ...snap, level: 3, works: [work(1, restarted), work(3, restarted)] };
   assert.equal(turnOf(again, 1).reason, "open pull request by ada; Scope Soup does not review it, and starts the Item again once it is closed");
+  // One that states its size needs no triage.
+  assert.match(turnOf({ ...again, works: [work(3, { ...restarted, labels: ["size:small"] })] }, 3).reason, /^a person started it again: its implement step is next/);
   // In Backlog closing it starts nothing.
   assert.equal(turnOf({ ...again, works: [work(1, { ...restarted, backlog: true })] }, 1).reason, "open pull request by ada; Scope Soup does not review it");
   assert.deepEqual([turnOf(again, 3).actor, turnOf(again, 3).reason], ["agent", "a person started it again: triage next; waiting for a free agent slot"]);
-  assert.equal(turnOf({ ...again, level: 3, triage: "paused" }, 3).reason, "a person started it again: triage next, but triage is paused (Resume on To do)");
+  assert.equal(turnOf({ ...again, triage: "paused" }, 3).reason, "a person started it again: triage next, but triage is paused (Resume on To do)");
   assert.match(turnOf({ ...again, level: 0 }, 3).reason, /^a person started it again: triage next.*level 0/);
   // A person's pull request beside Scope Soup's own holds the Item.
   const both = change(50, [3], { branch: "ada/other", author: person });

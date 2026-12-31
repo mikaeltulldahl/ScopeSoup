@@ -459,7 +459,7 @@ function noJobTurn(situation: Situation, change: Change, w: Extract<Wait, { kind
   // A person's pull request beside it holds the Item all the same.
   const persons = (ctx.index.changesByWork.get(refKey(item.ref)) ?? []).find((each) => each.state === "open" && notReviewed(each));
   if (persons) return personsTurn(situation, persons, ctx);
-  if (startedAgain(situation, ctx)) return startTurn(w, { lead: "a person started it again: triage next", since: change.updatedAt }, situation, ctx);
+  if (startedAgain(situation, ctx)) return startTurn(w, { lead: `a person started it again: ${w.role === "triage" ? "triage" : "its implement step is"} next`, since: change.updatedAt }, situation, ctx);
   return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `its pull request is open and no agent works on it; to start it again, move it to ${item.backlog ? "To do" : "Backlog and back to To do"}` };
 }
 
