@@ -566,7 +566,7 @@ function useHeld(itemKey: string, ids: readonly string[], start: () => Record<st
  * Send posts all of them at once (one write on the host); the item is picked up once, after them. Questions left unanswered
  * stay open. With a parked Item, the panel shows its title, why it is parked, and Start over.
  */
-function QuestionsPanel({ page, questions, now, reload, primary, note }: { page: ItemPage; questions: PanelQuestion[]; now: number; reload: () => void; primary: boolean; note?: ComponentChildren }) {
+function QuestionsPanel({ page, questions, now, reload, primary, note, startOver }: { page: ItemPage; questions: PanelQuestion[]; now: number; reload: () => void; primary: boolean; note?: ComponentChildren; startOver: ReturnType<typeof useSend> }) {
   const parked = panelParked(page);
   const canAnswer = takesAnswer(parked);
   const elsewhere = parked?.ask?.is === "answered-elsewhere";
@@ -616,10 +616,9 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
       {parked?.canStartOver && (
         <div class="answer">
           <p class="muted">Answering goes on with the step that asked. Start over drops the work so far and begins at triage.</p>
-          <button type="button" disabled={busy} onClick={() => send(() => postStartOver(page.item.key))}>
+          <button type="button" disabled={busy || startOver.busy} onClick={() => startOver.send(() => postStartOver(page.item.key))}>
             Start over
           </button>
-          {error && !(canAnswer && open.length > 0) && <p class="error">{error}</p>}
         </div>
       )}
     </section>
@@ -1726,6 +1725,8 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
   const primary = asking[0];
   const holdWords = holdWhy(page);
   const finished = item.state === "done" || item.state === "abandoned";
+  // Kept here: the panel with the button goes when the Item is not parked any more, and why a Start over was refused must stay.
+  const startOver = useSend();
   const [mediaError, setMediaError] = useState<string | null>(null);
   const media: MediaView | null = page.media
     ? {
@@ -1846,7 +1847,8 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
       {rewrite && <RewritePanel key={page.parked!.at} page={page} rewrite={rewrite} reload={reload} primary={primary === "rewrite"} />}
       {page.proposedRewrite && <ProposedRewritePanel key={page.proposedRewrite.at} page={page} proposed={page.proposedRewrite} reload={reload} primary={primary === "proposed-rewrite"} />}
 
-      {showQuestions && <QuestionsPanel note={<>{item.draft && <DraftSource draft={item.draft} />}{page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null}</>} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} />}
+      {showQuestions && <QuestionsPanel note={<>{item.draft && <DraftSource draft={item.draft} />}{page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null}</>} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} startOver={startOver} />}
+      {startOver.error && <p class="error">{startOver.error}</p>}
 
       {page.assumptions.length > 0 && (
         <section class={`panel${page.assumptions.some((decision) => !decision.settled) ? " panel-yours" : ""}`}>
