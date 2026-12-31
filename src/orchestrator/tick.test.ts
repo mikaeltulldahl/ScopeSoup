@@ -1028,6 +1028,26 @@ for (const [why, extra, times] of [["left by restarts", { orphaned: true }, 3], 
   }
 }
 
+for (const shared of [false, true]) {
+  test(`a remote that cannot be read ${shared ? "holds back" : "does not hold back"} an approved change where work is ${shared ? "" : "not "}shared (#619)`, async () => {
+    const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+    w.claims = shared;
+    if (shared) w.claimant = "scopesoup@laptop-a";
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    w.runner.pushedHead = async () => {
+      throw new RemoteUnread("origin could not be read");
+    };
+    await step(w, "1", "succeeded", REVIEW_OK);
+    await w.run();
+    assert.equal(parkedOf(w.job("1"))?.as, shared ? undefined : "queued");
+    assert.equal(w.job("1")?.handOverWaits, shared ? "origin could not be read" : undefined);
+  });
+}
+
 test("a level change is an event, and a change built after the level went below 3 goes to the session-merge check without review", async () => {
   let state: ReturnType<ConfigSource["load"]> = { config: config({ level: 3 }), changed: true };
   const w = world({ load: () => state }, [item("1")]);

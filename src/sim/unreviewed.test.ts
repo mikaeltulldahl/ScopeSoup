@@ -1,6 +1,7 @@
 // Only a revision the reviewer approved goes to the merge queue, whatever asked for its hand-over (#591): played by hand on whole
 // machines (`multi.ts`), with the real tick and server, a person's answers and picks going through the server.
 
+import { RemoteUnread } from "../orchestrator/worktree.ts";
 import { KEYS } from "../store/keys.ts";
 import { parkedOf } from "../orchestrator/jobs.ts";
 import { APPROVE, MOVE_ANSWERS } from "../core/personReview.ts";
@@ -295,4 +296,40 @@ for (const paused of [false, true]) {
       assert.match(parkedOf(job())?.reason ?? "", /has commits that this branch lacks/);
     });
   }
+}
+
+for (const from of ["a person's Approve", "the review"]) {
+  it(`a remote that cannot be read at the hand-over after ${from}: it waits, and commits pushed meanwhile are reviewed once it can (#619)`, async () => {
+    const personal = from !== "the review";
+    const p = await play(4, personal);
+    await p.end(p.a, READY);
+    await p.end(p.a, BUILT, true);
+    const { git, runner } = p.a.world;
+    const { pushedHead } = runner;
+    const push = (): void => void git.remoteBranches.set(BRANCH, git.commit([p.head(p.a)!], ["src/b.ts"], "elsewhere", "person"));
+    const unread = async (): Promise<never> => {
+      throw new RemoteUnread("the remote could not be read");
+    };
+    if (personal) {
+      await p.end(p.a, APPROVED);
+      push();
+      runner.pushedHead = unread;
+      await p.answer(p.a, APPROVE);
+    } else {
+      push();
+      runner.pushedHead = unread;
+      await p.end(p.a, APPROVED);
+    }
+    let said = 0;
+    p.a.world.store.onEvent((event) => void (event.kind === "orchestrator.remote_wait" && said++));
+    for (let n = 0; n < 4; n++) await p.look(p.a);
+    assert.equal(p.queued(p.a), undefined);
+    assert.equal(p.a.world.jobs()[p.a.world.key(ID)]!.at.kind, "hand-over");
+    assert.equal(p.a.world.jobs()[p.a.world.key(ID)]!.handOverWaits, "the remote could not be read", "the card says why");
+    assert.ok(said <= 1, "not said again at every tick");
+    runner.pushedHead = pushedHead!;
+    for (let n = 0; n < 3; n++) await p.look(p.a);
+    assert.equal(p.queued(p.a), undefined);
+    assert.deepEqual(p.roles(p.a), ["triage", "implement", "review", "review"]);
+  });
 }

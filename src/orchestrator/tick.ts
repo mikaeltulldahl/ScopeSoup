@@ -31,7 +31,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
+import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -903,6 +903,17 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
       ctx.say("orchestrator.workspace_wait", `The hand-over of ${item.ref.id} waits: ${wait}. It goes on when a clone is free.`, key);
       return;
     }
+  }
+  // Where work is shared, an approved change is not handed to the queue before the remote can be read, as commits may have been pushed to its branch (#619): it
+  // stays owed, said once.
+  if (config.level >= 4 && ctx.deps.actions.claims && job.review && passes(job.review)) {
+    try {
+      await runner.pushedHead?.(job.branch);
+    } catch (error) {
+      if (jobNow(store, ctx.jobs, key) !== job) return;
+      if (error instanceof RemoteUnread) return waitForRemote(ctx, job, errorText(error));
+    }
+    if (jobNow(store, ctx.jobs, key) !== job) return;
   }
   // An answer to a failed hand-over came from a wait that held no claim (#271): the Item is claimed before the hand-over again.
   if (await claimHere(job)) await retryHandOver(ctx, job, item);

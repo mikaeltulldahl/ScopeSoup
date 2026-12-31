@@ -459,6 +459,7 @@ function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnCo
     return { actor: "queue", tone: "blocked", since: updatedAt, reason: owed ? `waits to be handed to the merge queue, which is ${queueSwitch} (Resume on Merge queue)` : `${again}, but the merge queue is ${queueSwitch} (Resume on Merge queue)` };
   }
   if (level === undefined && ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  if (owed && job.handOverWaits) return { actor: "nobody", tone: "blocked", since: updatedAt, reason: `waits to be handed to the merge queue until the remote can be read; it tries again by itself (${job.handOverWaits})` };
   if (owed) return { actor: "queue", tone: "waiting", since: updatedAt, reason: "waits to be handed to the merge queue" };
   const position = ctx.queue.indexOf(refKey(changeRef));
   const place = position >= 0 ? ` (position ${position + 1} of ${ctx.queue.length})` : "";

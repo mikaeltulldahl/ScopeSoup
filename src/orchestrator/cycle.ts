@@ -1125,6 +1125,7 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   handOverTaken(job);
   if (pickedFor(job, "merge-queue") !== undefined) leaveOut(job);
   delete job.apartAsked;
+  delete job.handOverWaits;
   if (ctx.config.level < 4) return sessionMerged(ctx, job, item, askedBy);
   if (await reviewedOnMain(ctx, job)) return;
   // A person's Merge queue pick was checked against the job as it was then: only the revision the reviewer approved goes to the
@@ -1148,7 +1149,7 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     const held = await workNotMoved(ctx, job);
     if (held && "wait" in held) {
       oweHandOver(job);
-      return ctx.say("orchestrator.remote_wait", `The hand-over of ${job.item.id} waits: ${held.wait}.`, refKey(job.item));
+      return waitForRemote(ctx, job, held.wait);
     }
     if (held) return parkToRepeat(ctx, job, held.ask);
     // A review that was to check that nothing is left did not run (a failed setup, say): it runs now.
@@ -1192,7 +1193,14 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   // Commits pushed to the branch that it lacks here would be left out of the merge without a word (#619): newer ones are brought in by the
   // next review's start, and for those it could not merge in a person is asked. Only their Merge queue pick on that question leaves
   // them out; an Approve is for the revision they were shown.
-  const pushed = await pushedAhead(ctx, job);
+  let pushed: Awaited<ReturnType<typeof pushedAhead>>;
+  try {
+    pushed = await pushedAhead(ctx, job);
+  } catch (error) {
+    if (changedSince(ctx, job)) return;
+    oweHandOver(job);
+    return waitForRemote(ctx, job, errorText(error));
+  }
   if (changedSince(ctx, job)) return;
   if (pushed?.since) return next(ctx, job, "review", `${ctx.config.remote}/${job.branch} has commits, up to ${pushed.head.slice(0, 7)}, that no reviewer has seen. Next: review.`);
   if (pushed && pushed.head !== job.leftOut) {
@@ -1610,8 +1618,8 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
 
 /**
  * The head of the pushed branch when it has commits the branch here lacks, and whether they came `since` the review started (since the
- * last review, without a session). Those there before could not be merged in at its start (#282). A remote that cannot be read holds nothing
- * back: only what was reviewed is merged.
+ * last review, without a session). Those there before could not be merged in at its start (#282). After a review, a remote that
+ * cannot be read holds nothing back, as the hand-over looks again; there (no session) it throws `RemoteUnread`.
  */
 async function pushedAhead(ctx: Context, job: Job, session?: Session): Promise<{ head: string; since: boolean } | null> {
   try {
@@ -1619,7 +1627,9 @@ async function pushedAhead(ctx: Context, job: Job, session?: Session): Promise<{
     const there = (await runner.pushedHead?.(job.branch)) ?? null;
     if (there === null || (await runner.contains(job.branch, there, await runner.head(job.branch))) === true) return null;
     return { head: there, since: there !== (session ? session.pushedAtStart : job.apart) };
-  } catch {
+  } catch (error) {
+    // Where work is not shared, no other machine goes on with it, and nothing waits for the remote.
+    if (!session && ctx.deps.actions.claims && error instanceof RemoteUnread) throw error;
     return null;
   }
 }
@@ -2858,6 +2868,13 @@ export function parkClones(ctx: Context, job: Job, refused: ClonesRefused): Prom
   if (job.at.kind !== "hand-over") return parkToRepeat(ctx, job, reason);
   handOverTaken(job);
   return park(ctx, job, { as: "escalated", retry: "hand-over" }, reason);
+}
+
+/** The owed hand-over waits until the remote can be read, with the reason on the card; said once. */
+export function waitForRemote(ctx: Context, job: Job, why: string): void {
+  if (job.handOverWaits === why) return;
+  job.handOverWaits = why;
+  ctx.commit("orchestrator.remote_wait", `The hand-over of ${job.item.id} waits: ${why}. It is tried again when ${ctx.config.remote} answers.`, refKey(job.item));
 }
 
 /** A person said "try again" after a failed hand-over: repeat it without a session, if the branch is still there. */
