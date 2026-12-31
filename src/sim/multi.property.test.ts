@@ -220,3 +220,28 @@ it("Start over on an implementor's question it still holds for pushes its work b
   assert.equal(result.seen.get("start-over"), 1);
   assert.deepEqual(result.failures.map((f) => f.message), []);
 });
+
+// Shrunk from seed 7043: a triage ran on past its claim, a person put the Item back in To do on the other board, and the first machine
+// took the triage's result and went on to implement.
+it("put back in To do on one machine while the other's session runs: that session's result is not taken (#651)", async () => {
+  const on = (m: number, a: Extract<MultiAction, { kind: "act" }>["a"]): MultiAction => ({ m, kind: "act", a });
+  const actions = [
+    on(0, { kind: "tick" }), on(1, { kind: "tick" }), on(0, { kind: "clock", ms: 10800000 }), on(0, { kind: "close", item: "A-1", state: "abandoned" }), on(0, { kind: "tick" }),
+    on(0, { kind: "clock", ms: 10800000 }), on(1, { kind: "move", item: "A-2", v: 525741 }), on(0, { kind: "end", item: "A-2", v: 559363 }), on(0, { kind: "tick" }),
+    on(0, { kind: "clock", ms: 1000 }), on(0, { kind: "tick" }),
+  ];
+  const result = await playMulti(7043, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "normal", long: false, reviewers: "parallel" }, undefined, actions, "M11");
+  assert.deepEqual(result.failures.map((f) => f.message), []);
+});
+
+it("put back in To do on one machine while the other's implementor merges untold: a person is told of the merge (#651, shrunk from seed 444)", async () => {
+  const on = (m: number, a: Extract<MultiAction, { kind: "act" }>["a"]): MultiAction => ({ m, kind: "act", a });
+  const actions = [
+    on(0, { kind: "tick" }), on(1, { kind: "tick" }), on(1, { kind: "end", item: "A-3", v: 873977 }), on(1, { kind: "tick" }), on(0, { kind: "restart" }),
+    on(1, { kind: "end", item: "A-5", v: 717466 }), on(0, { kind: "switch", to: "resume" }), on(1, { kind: "tick" }), on(0, { kind: "sync" }),
+    on(0, { kind: "clock", ms: 10800000 }), on(0, { kind: "tick" }), on(1, { kind: "move", item: "A-5", v: 621442 }), on(0, { kind: "sync" }),
+    on(0, { kind: "end", item: "A-5", v: 924253 }), on(0, { kind: "tick" }), on(0, { kind: "tick" }), on(0, { kind: "tick" }),
+  ];
+  const result = await playMulti(444, { machines: 2, items: 5, level: 4, slots: 2, steps: 150, profile: "rough", long: false, reviewers: "serial" }, undefined, actions, "E4");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "E4").map((f) => f.message), []);
+});
