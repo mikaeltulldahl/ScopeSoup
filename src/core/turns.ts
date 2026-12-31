@@ -436,7 +436,7 @@ function reviewTurn(situation: Situation, change: Change, w: Wait, ctx: TurnCont
 
 /** The card of an Item that a person's own pull request covers: it holds the Item until it is closed. */
 function personsTurn({ item }: Situation, change: Change, ctx: TurnContext): Draft {
-  const again = !ctx.index.jobByWork.has(refKey(item.ref)) && restartedSince(item) !== undefined;
+  const again = !item.backlog && !ctx.index.jobByWork.has(refKey(item.ref)) && restartedSince(item) !== undefined;
   return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `open pull request by ${change.author?.name ?? "someone"}; Scope Soup does not review it${again ? ", and starts the Item again once it is closed" : ""}` };
 }
 

@@ -328,6 +328,8 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
   const restarted = { hostRecord: { log: [{ at: at(-5), by: { who: "ada", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } }], rewriteRounds: 0, rewriteQuestions: [] } };
   const again = { ...snap, works: [work(1, restarted), work(3, restarted)] };
   assert.equal(turnOf(again, 1).reason, "open pull request by ada; Scope Soup does not review it, and starts the Item again once it is closed");
+  // In Backlog closing it starts nothing.
+  assert.equal(turnOf({ ...again, works: [work(1, { ...restarted, backlog: true })] }, 1).reason, "open pull request by ada; Scope Soup does not review it");
   assert.deepEqual([turnOf(again, 3).actor, turnOf(again, 3).reason], ["agent", "a person started it again: triage next; waiting for a free agent slot"]);
   assert.equal(turnOf({ ...again, level: 3, triage: "paused" }, 3).reason, "a person started it again: triage next, but triage is paused (Resume on To do)");
   assert.match(turnOf({ ...again, level: 0 }, 3).reason, /^a person started it again: triage next.*level 0/);
