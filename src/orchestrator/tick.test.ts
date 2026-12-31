@@ -4634,6 +4634,35 @@ test("claims across machines: a job waiting at a step is out of date once anothe
   }
 });
 
+test("claims across machines: a merge the implementor made itself is written and the Item closed, also when another machine holds the Item or asks about it by then (#681)", async () => {
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  for (const other of ["holds", "asks"]) for (const merged of [true, false]) {
+    const label = `${other}, merged ${merged}`;
+    const w = world(config({ level: 2 }), [item("1")]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    w.closesItself = true;
+    w.runner.merges = merged;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    // Its claim runs out while the implementor works, and laptop-b takes the Item.
+    w.clock.ms += 3 * 60 * 60_000;
+    const at = new Date(w.clock.ms).toISOString();
+    const line: LogRecord = { at, by: b, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+    const holder = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(w.clock.ms + 60 * 60_000).toISOString() };
+    const stored = w.store.get<WorkItem>(ref("1"))!;
+    const theirs = other === "holds" ? { holder } : { needsDecision: true, openQuestions: [{ at, by: b, question: "How big?", options: [], set: `1@${at}` }] };
+    w.store.put({ ...stored, log: [...(stored.log ?? []), line], ...theirs }, "sync", at);
+    if (other === "holds") w.claim = { won: false, why: "held by scopesoup on laptop-b" };
+    w.runner.end("1", "succeeded", IMPLEMENT_OK);
+    await w.run();
+    assert.equal(w.events("orchestrator.merged").length, merged ? 1 : 0, label);
+    assert.equal(w.events("orchestrator.job_dropped").length, merged ? 0 : 1, label);
+    assert.deepEqual(w.closes, merged ? [`1 ${HEAD} -`] : [], label);
+    assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 merged")).length, merged ? 1 : 0, label);
+  }
+});
+
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);

@@ -1383,9 +1383,14 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
  * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
  */
 export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
+  return job.sessionStart?.mayMerge === false ? mergedItself(ctx, job, session) : null;
+}
+
+/** The head main holds that this implement session put there, new since the round began; null when there is none, or it cannot be read. */
+export async function mergedItself(ctx: Context, job: Job, session: Session): Promise<string | null> {
   // A Triage pick rebuilt the job: the session's own record says where main was when it began.
   const base = job.roundBase ?? session.mainAtStart ?? job.base;
-  if (session.role !== "implement" || job.sessionStart?.mayMerge !== false || !base) return null;
+  if (session.role !== "implement" || !base) return null;
   const { runner } = ctx.deps;
   try {
     const tip = (await runner.fetchMain(job.branch)).main;

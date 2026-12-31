@@ -31,7 +31,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
+import { asksLate, closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, mergedItself, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, parkClones, parkToRepeat, readsBeforeQueue, remoteRead, waitForRemote, workHere, workNotMoved, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer, passes } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -872,7 +872,10 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
   // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
   // hold the Item, or to ask about it, keeps it from being taken here.
-  const lapsed = !!item && !over && claimLapsed(ctx, job);
+  // Work the session merged itself, as its level let it, is on main whoever holds the Item now: the result is taken, so that the merge is
+  // written and the Item closed, not built again (#681).
+  const lapsed = !!item && !over && claimLapsed(ctx, job) && !(session && job.sessionStart?.mayMerge === true && (await mergedItself(ctx, job, session)));
+  if (jobNow(store, jobs, key) !== job) return "gone";
   if (lapsed) await holdFor(ctx, job);
   if (jobNow(store, jobs, key) !== job) return "gone";
   const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
