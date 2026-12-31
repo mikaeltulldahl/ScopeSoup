@@ -6709,6 +6709,41 @@ test("on GitHub a person's review is a question comment with the label; its answ
   assert.deepEqual(labelsOn(fake), []);
 });
 
+test("a deleted question whose implementor still holds for a quick answer: the work only here is pushed before the job goes, and a failing push keeps the job (#629)", async () => {
+  const cfg = config();
+  const w = world(cfg, [ghItem("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  const ghJob = () => loadJobs(w.store)[ghKey("1")];
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  w.runner.aheadOfRemote = true;
+  await step(w, "1", "succeeded", { done: false, summary: "Half done.", question: { question: "Metres or feet?", options: ["metres", "feet"], recommendation: "metres" } });
+  assert.equal(keepsOf(ghJob())?.is, "holding");
+  const id = parkedOf(ghJob())?.questions?.[0];
+  assert.ok(id);
+  fake.deleteComment(Number(id));
+  const read = await host.work.getWork(ghRef("1"));
+  w.store.put(read!, "sync", new Date(w.clock.ms).toISOString());
+  // The push fails: the job stays, says that it owes it, and holds no slot any more.
+  w.runner.saveFails = true;
+  await w.run();
+  assert.ok(ghJob()?.unpushed);
+  assert.equal(keepsOf(ghJob()), undefined);
+  assert.deepEqual(w.reasons("orchestrator.job_released"), []);
+  w.runner.saveFails = false;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.ok(w.runner.saved.includes("push scopesoup/1"));
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github: the Item is no longer parked/);
+  assert.equal(w.runner.requests.at(-1)?.role, "triage");
+});
+
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {
   const { w, fake, host, deps } = await questionWorld();
   w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] });

@@ -1266,7 +1266,8 @@ export function resumesStep(job: Job): boolean {
 /**
  * Picks a parked job up again: a person answered the decision, or says "try again". An implement step that
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
- * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
+ * triage (`"start-over"` always does the latter; one that holds for a quick answer is forgotten by the next tick,
+ * once its work is pushed). Returns false when there is no parked job for the item.
  */
 export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on", answer?: string): boolean {
   return store.tx(() => {
@@ -1364,6 +1365,10 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     job.failures = 0;
     job.answerArrived = was.at;
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
+  } else if (keeps?.is === "holding") {
+    // Its worktree and work are still only here, and nothing says so yet: the tick drops it as a To do move, which pushes first (#271).
+    release(job);
+    pick(job, actor, "todo");
   } else delete jobs[key];
   return was;
 }
