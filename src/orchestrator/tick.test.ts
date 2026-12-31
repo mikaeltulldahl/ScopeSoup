@@ -29,7 +29,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { awaitText, WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
+import { pushNotice, setKeeps, awaitText, WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
@@ -40,7 +40,7 @@ import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { letGoOwedClaim, readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
-import { pushAdvice } from "../core/turns.ts";
+import { MERGE_CONFLICTS, pushAdvice } from "../core/turns.ts";
 import { asksAboutDuplicate, duplicateQuestion, itemTextHash, reusableAnswer } from "../core/answerReuse.ts";
 import { askOfParked } from "../core/testing.ts";
 import { readOnlyActions } from "./ports.ts";
@@ -6763,7 +6763,8 @@ test("on GitHub a person's review is a question comment with the label; its answ
   assert.deepEqual(labelsOn(fake), []);
 });
 
-test("a deleted question whose implementor still holds for a quick answer: the work only here is pushed before the job goes, and a failing push keeps the job (#629)", async () => {
+/** An implementor's question on GitHub with its work only here, deleted by a person: `before` runs first. */
+async function deletedQuestion(before: (w: ReturnType<typeof world>) => Promise<void> = async () => undefined) {
   const cfg = config();
   const w = world(cfg, [ghItem("1")]);
   w.claimant = "scopesoup@laptop-a";
@@ -6781,9 +6782,15 @@ test("a deleted question whose implementor still holds for a quick answer: the w
   assert.equal(keepsOf(ghJob())?.is, "holding");
   const id = parkedOf(ghJob())?.questions?.[0];
   assert.ok(id);
+  await before(w);
   fake.deleteComment(Number(id));
   const read = await host.work.getWork(ghRef("1"));
   w.store.put(read!, "sync", new Date(w.clock.ms).toISOString());
+  return { w, fake, ghJob };
+}
+
+test("a deleted question whose implementor still holds for a quick answer: the work only here is pushed before the job goes, and a failing push keeps the job (#629)", async () => {
+  const { w, ghJob } = await deletedQuestion();
   // The push fails: the job stays, says that it owes it, and holds no slot any more.
   w.runner.saveFails = true;
   await w.run();
@@ -6796,6 +6803,41 @@ test("a deleted question whose implementor still holds for a quick answer: the w
   assert.ok(w.runner.saved.includes("push scopesoup/1"));
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github: the Item is no longer parked/);
   assert.equal(w.runner.requests.at(-1)?.role, "triage");
+});
+
+test("a deleted question whose work conflicts with what another machine pushed is a person's turn to merge, within the hold and after it (#634)", async () => {
+  for (const held of [true, false]) {
+    const conflict = (w: ReturnType<typeof world>): void => {
+      w.runner.pushBranch = async () => {
+        throw new MergeConflict("merging origin's scopesoup/1 conflicts");
+      };
+    };
+    const { w, ghJob } = await deletedQuestion(async (w) => {
+      conflict(w);
+      if (held) return;
+      const job = loadJobs(w.store)[ghKey("1")]!;
+      // The hold ended and its push failed: the question is the person's turn, as the implementor merges after the answer (#490).
+      setKeeps(job, undefined);
+      job.unpushed = { since: new Date(w.clock.ms).toISOString(), lastError: `${MERGE_CONFLICTS} merging origin's scopesoup/1 conflicts` };
+      saveJobs(w.store, { ...loadJobs(w.store), [ghKey("1")]: job });
+      assert.equal(pushNotice(job, new Date(w.clock.ms + 60 * 60_000).toISOString()), undefined);
+    });
+    await w.run();
+    const card = () => buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).lanes.flatMap((lane) => lane.cards)[0];
+    assert.ok(parkedOf(ghJob()), `held ${held}: the job stays with its work`);
+    assert.equal(card()?.actor, "anyone");
+    assert.match(card()?.reason ?? "", /^Its work could not be pushed .* Merge the remote's scopesoup\/1 into it by hand, then Scope Soup pushes, and goes on once it is through\.$/);
+    assert.equal(w.reasons("orchestrator.question_withdrawn").length, 1);
+    w.clock.ms += 20 * 60_000;
+    await w.run();
+    assert.equal(w.reasons("orchestrator.question_withdrawn").length, 1, "said once");
+    // A person merged and pushed by hand.
+    w.runner.aheadOfRemote = false;
+    w.clock.ms += 20 * 60_000;
+    await w.run();
+    assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github/);
+    assert.equal(w.runner.requests.at(-1)?.role, "triage");
+  }
 });
 
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {

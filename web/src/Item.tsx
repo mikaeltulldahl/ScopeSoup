@@ -587,7 +587,7 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
     }));
   return (
     <section class={parked?.as === "queued" || elsewhere || posting ? "panel" : "panel panel-yours"}>
-      <h3>{elsewhere ? "Answered" : posting ? "Not posted yet" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
+      <h3>{elsewhere ? (parked?.ask?.is === "answered-elsewhere" && parked.ask.deleted ? "Question deleted" : "Answered") : posting ? "Not posted yet" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
       {note}
       {parked && (posting ? (
         <p class="question">{parked.reason}</p>
