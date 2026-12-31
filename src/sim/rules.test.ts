@@ -771,6 +771,31 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const jobless = obs({ items: [on("A-2")] });
     assert.equal(fires("G1", jobless, obs({ ...down, items: jobless.items }), after("done", item("A-1", { kind: "not-started" }))), null);
   });
+  it("G1", "a job is dropped at the first tick after a restart: right only where another machine went on after the claim here ran out (#543)", () => {
+    const paused = { triage: "paused", implement: "paused", review: "paused", mergeQueue: "paused" };
+    const line = (kind: string, machine: string, at: string, fields: Record<string, unknown> = {}) => ({ at: `2026-11-19T${at}:00.000Z`, by: { who: "scopesoup", agent: true, machine }, kind, fields });
+    const claim = (machine: string, at: string, until: string) => line("claimed", machine, at, { until: `2026-11-19T${until}:00.000Z` });
+    const mine = claim("laptop-a", "08:00", "10:00");
+    const theirs = [claim("laptop-c", "10:30", "12:30"), line("released", "laptop-c", "10:31"), line("question", "laptop-c", "10:31", { question: "Which harbour?" })];
+    const had = (w: W) => item("A-1", w, { host: workItem("A-1", { log: [mine] }) });
+    const dropped = { kind: "orchestrator.job_dropped", subject: key("A-1"), data: { reason: "A-1 is out of date here" } };
+    const run = (log: ReturnType<typeof line>[], events: unknown[] = [dropped], w: W = { kind: "session", role: "triage" }) => fires("G1",
+      obs({ machine: "laptop-a", items: [had(w)] }),
+      obs({ machine: "laptop-a", action: { kind: "restart" }, switches: paused, items: [had(w)] }),
+      obs({ machine: "laptop-a", action: tick, switches: paused, items: [item("A-1", { kind: "not-started" }, { host: workItem("A-1", { log }) })], events: events as Observation["events"] }));
+    const again = claim("laptop-a", "11:00", "13:00");
+    assert.equal(run([mine, ...theirs, again]), null);
+    assert.equal(run([mine, theirs[0]!, line("session", "laptop-c", "10:40", { role: "triage" })]), null);
+    const lost: [string, ReturnType<typeof line>[], unknown[]?][] = [
+      ["nobody else took it", [mine, again]],
+      ["the other machine claimed it and did nothing", [mine, theirs[0]!, theirs[1]!, again]],
+      ["the other machine asked with no claim of its own", [mine, theirs[2]!, again]],
+      ["the other machine went on while the claim here ran", [mine, claim("laptop-c", "09:00", "11:00"), line("question", "laptop-c", "09:30")]],
+      ["no event says that the job went", [mine, ...theirs, again], []],
+    ];
+    for (const [why, log, events] of lost) assert.match(run(log, events) ?? "", /A-1 had a triage session before the restart and is not-started/, why);
+    assert.match(run([mine, ...theirs, again], [dropped], { kind: "queue" }) ?? "", /A-1 was queue before the restart/);
+  });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
   });

@@ -426,3 +426,13 @@ describe("on GitHub, the rules across machines read what a person did there, and
     assert.match(end("todo", false) ?? "", /act on different answers on A-1/, "an open issue is read again");
   });
 });
+
+it("G1: seed 930003, shrunk: another machine took an Item whose claim here had run out, asked a person and let go, before this one restarted (#543)", async () => {
+  const on = (m: number, a: Action): MultiAction => ({ m, kind: "act", a });
+  const result = await playMulti(930003, { machines: 3, items: 4, level: 3, slots: 2, steps: 150, profile: "normal" }, undefined, [
+    on(0, { kind: "tick" }), on(0, { kind: "clock", ms: 10_800_000 }),
+    on(2, { kind: "tick" }), on(2, { kind: "end", item: "A-1", v: 837869 }), on(2, { kind: "tick" }),
+    on(0, { kind: "restart" }), on(0, { kind: "tick" }),
+  ], "G1");
+  assert.deepEqual(result.failures.filter((f) => f.rule === "G1").map((f) => f.message), []);
+});

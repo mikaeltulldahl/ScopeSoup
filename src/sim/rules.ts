@@ -149,6 +149,19 @@ function lapsedTo(i: ItemObs, machine: string | undefined): boolean {
   return !!mine && !!theirs && Date.parse(theirs.at) >= Date.parse(mine.fields.until as string);
 }
 
+/** When this machine's newest claim on the Item runs out, by the Item's log (undefined: it has none). */
+const claimEnds = (i: ItemObs, machine: string | undefined): number | undefined => {
+  const mine = logLines(i).filter((line) => line.kind === "claimed" && line.by.agent && line.by.machine === (machine ?? "laptop-a") && typeof line.fields.until === "string").at(-1);
+  return mine && Date.parse(mine.fields.until as string);
+};
+const logLines = (i: ItemObs): LogRecord[] => i.host?.log ?? i.item.log ?? [];
+
+/** Whether another machine's Scope Soup claimed the Item at `ends` or later, and then asked a person or ended a session on it. */
+function wentOnAfter(i: ItemObs, machine: string | undefined, ends: number): boolean {
+  const theirs = logLines(i).filter((line) => line.by.agent && line.by.machine !== undefined && line.by.machine !== (machine ?? "laptop-a") && Date.parse(line.at) >= ends);
+  return theirs.some((line, n) => (line.kind === "question" || line.kind === "session") && theirs.slice(0, n).some((claim) => claim.kind === "claimed" && claim.by.machine === line.by.machine));
+}
+
 /** Whether the host's log has an answer to a question of the set the Item's job is parked on (`<parks>@<parked at>`). */
 function parkAnswered(i: ItemObs): boolean {
   const parked = parkedOf(i.job);
@@ -1242,6 +1255,8 @@ export const RULES: Rule[] = [
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
         if (on) return `after a restart the ${on} switch is started`;
         memo.before = Object.fromEntries(prev.items.map((i) => [i.key, i.w]));
+        // When this machine's claims ran out: the first tick may claim again before it reads who went on with an Item.
+        memo.claimEnds = Object.fromEntries(prev.items.map((i) => [i.key, claimEnds(i, o.machine)]));
         // The step each job was at: a wait on a blocker does not name it.
         memo.steps = Object.fromEntries(prev.items.filter((i) => i.job).map((i) => [i.key, stepAt(i.job!)]));
         // A wait that ends by itself at a tick (questions that could not be posted are posted again, #230) is not the restart's.
@@ -1293,6 +1308,10 @@ export const RULES: Rule[] = [
         const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))
           || (e.kind === "orchestrator.job_dropped" && (e.data as { holder?: unknown }).holder !== undefined && i.w.kind === "not-started" && lapsedTo(i, o.machine))) && e.subject === i.key);
         if (asked) return null;
+        // Or that machine went on with it, asked a person or ended its session, and let it go before this one was back: the job here is
+        // out of date and dropped (`othersAsk`, `othersWentOn`), whoever holds the Item now.
+        const ends = ((memo.claimEnds as Record<string, number | undefined> | undefined) ?? {})[i.key];
+        if (w.kind === "session" && i.w.kind === "not-started" && ends !== undefined && wentOnAfter(i, o.machine, ends) && o.events.some((e) => e.kind === "orchestrator.job_dropped" && e.subject === i.key)) return null;
         if (((memo.answered as string[] | undefined) ?? []).includes(i.key) && o.events.some((e) => e.kind === "orchestrator.job_released" && e.subject === i.key)) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;
