@@ -522,7 +522,7 @@ export type DropPick = "keep" | "release" | "drop" | "both";
  * may be dropped) and what planning a drop needs (`label`, `stamp`, the band it would be in).
  */
 export type DropView = Pick<ItemPage, "lane" | "canEdit" | "hold" | "moves" | "remote"> & {
-  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder">;
+  item: Pick<ItemPage["item"], "state" | "backlog" | "label" | "stamp" | "holder">;
   /**
    * The band (`CardView.band`) it would be in after a move to To do and to Backlog, by what the move's steps do to it: `keep` its
    * hold and job as they are, `release` a person's hold, `drop` its work under way (which lets an agent's claim go), or `both`.
@@ -539,6 +539,8 @@ export interface ItemPage {
   item: ItemLink & {
     body?: string;
     state: WorkState;
+    /** It waits in Backlog by its own record, also when a change keeps its card in another lane. */
+    backlog?: true;
     hostState: string;
     labels: string[];
     verification?: string;

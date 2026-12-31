@@ -265,13 +265,15 @@ function sessionTurn(session: Session, ctx: TurnContext): Draft {
   return { actor: "agent", tone: "moving", since: session.startedAt, reason: `${session.role} session running for ${since(session.startedAt, ctx.now)}${who}${doing}` };
 }
 
+const IN_BACKLOG = "in Backlog: waits for a person to move it to To do";
+
 /** In Backlog (#221): nothing starts it; a session there is a triage a person asked for. */
 function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
   const { item, session } = situation;
   if (session && isLive(session)) return sessionTurn(session, ctx);
   if (session) return nextStepTurn(situation, ctx, sessionTurn(session, ctx));
   if (item.holder && holdStands(item.holder, ctx.now.getTime()) && !item.holder.actor.bot) return heldTurn(item, ctx);
-  const backlog: Draft = { actor: "nobody", tone: "waiting", reason: "in Backlog: waits for a person to move it to To do" };
+  const backlog: Draft = { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
   const job = ctx.index.jobByWork.get(refKey(item.ref));
   // A person's one-off triage (or the triage again after their answer) runs there: its wait for written text, or its timer, is said.
   if (job?.step !== "triage") return backlog;
@@ -602,6 +604,8 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   const draftAsk = draftQuestion(item);
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
+  // Its open change keeps it in another lane, but nothing starts it in Backlog (#221).
+  if (item.backlog && !ctx.index.jobByWork.has(key)) return { actor: "nobody", tone: "waiting", reason: IN_BACKLOG };
   // Its open blockers and its open children hold it alike (#386); a person's Triage pick runs anyway (#156).
   const picked = pickedTriage(ctx.index.jobByWork.get(key));
   const blockers = picked ? [] : openBlockers(item, ctx.index);

@@ -83,6 +83,21 @@ test("done or abandoned: To do or Backlog reopens it with the state edit and the
   assert.equal(menu["in-progress"].why, "reopen it first");
 });
 
+test("an Item in Backlog whose open change keeps its card in another lane: To do is its way out, and nothing under way is dropped", () => {
+  // Nothing runs on it: its job went with the move to Backlog.
+  for (const lane of ["in-review", "in-progress", "queued"] as const) {
+    const menu = byKey(page({ lane }, { backlog: true }));
+    assert.deepEqual([menu.todo.why, menu.todo.steps], [undefined, [{ kind: "lane", lane: "todo" }]], lane);
+    assert.equal(menu.backlog.why, "in Backlog already", lane);
+  }
+  assert.equal(byKey(page({ lane: "in-review", canEdit: false }, { backlog: true })).todo.why, "can't be changed here");
+  // With a job there still (one that asks a person, say), To do changes the lane alone, and Backlog drops the work.
+  const working = page({ lane: "in-review", moves: { todo: {} }, sessions: { live: [{ role: "review" }] } }, { backlog: true });
+  assert.deepEqual(byKey(working).todo.steps, [{ kind: "lane", lane: "todo" }]);
+  assert.equal(effectNote("todo", working, theme), "", "the review that runs goes on");
+  assert.deepEqual(byKey(working).backlog.steps, [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }]);
+});
+
 test("the toast: the theme's words, and what the pick does to work under way", () => {
   assert.equal(toastText("A-2", "backlog", "", theme), "A-2 → Backlog");
   assert.equal(toastText("A-2", "abandoned", "", THEMES.graveyard.words), "Murdered A-2");
