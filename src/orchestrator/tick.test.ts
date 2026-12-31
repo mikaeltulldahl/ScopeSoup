@@ -4852,6 +4852,112 @@ test("claims across machines: a job waiting at a step is out of date once anothe
   }
 });
 
+// Found by the multiplayer simulator (M16, seed 41): the implementor's machine was offline past its claim, and another machine's triage found the Item blocked.
+test("claims across machines: a session that ended after its claim ran out asks nobody once another machine took the Item, found it blocked and let it go (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const by of ["laptop-b", "laptop-a"]) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(stepAt(w.job("1")!), "implement", by);
+    w.runner.aheadOfRemote = true;
+    // The claim, written again, reads what was written meanwhile.
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: by, agent: true }, kind: "blocked", fields: { on: ["2"], after: 0 } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], blockedBy: [ref("2")], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    await step(w, "1", "succeeded", BLOCKED);
+    if (by === "laptop-a") {
+      assert.equal(w.events("orchestrator.job_dropped").length, 0, "this machine's own line does not end its job");
+      continue;
+    }
+    // At most a job rebuilt from the log is here, which waits for the blocker.
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.deepEqual(roles(w), ["triage", "implement"]);
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it/);
+    assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question")), []);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), "its work is pushed");
+  }
+});
+
+test("claims across machines: an implementor that merged against its instructions and stopped with a question is told of, also when another machine went on with the Item and a person restarted it meanwhile (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const restarted of [false, true]) {
+    const w = world(config({ level: 3 }), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const again: LogRecord = { at, by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: workLines(stored.log ?? []), via: "Put back in To do" } };
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), ...(restarted ? [again] : []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", BLOCKED);
+    await w.run();
+    assert.equal(w.events("orchestrator.job_dropped").length, restarted ? 0 : 1, `restarted ${restarted}`);
+    assert.equal(w.reasons("orchestrator.escalated").filter((why) => why.includes("although its instructions said to commit and stop")).length, restarted ? 1 : 0, `restarted ${restarted}`);
+  }
+});
+
+test("claims across machines: work that finished after its claim ran out is logged, and its merge noticed, also when another machine went on with the Item meanwhile (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const level of [2, 3]) {
+    const w = world(config({ level }), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.deepEqual(roles(w), ["triage", "implement"], `level ${level}`);
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", level === 2 ? { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED } : IMPLEMENT_OK);
+    await w.run();
+    assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"role":"implement"') && line.includes('"outcome":"succeeded"')), `level ${level}`);
+    assert.equal(w.events("orchestrator.merged").length, level === 2 ? 1 : 0, `level ${level}`);
+  }
+});
+
+test("claims across machines: a triage that ended after its claim ran out is dropped when another machine went on meanwhile, not one a person picked (#640)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const picked of [false, true]) {
+    const w = world(config(), [item("1", picked ? { backlog: true } : {})]);
+    w.claimant = mine.id;
+    w.claims = true;
+    if (picked) saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: { by: "Ada", to: "triage" }, head: undefined, at: atStep("triage") }), epoch: 0 } });
+    await w.run();
+    assert.deepEqual(roles(w), ["triage"]);
+    w.clock.ms += 3 * 60 * 60_000;
+    w.onClaim = () => {
+      const at = new Date(w.clock.ms).toISOString();
+      const stored = w.store.get<WorkItem>(ref("1"))!;
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "implement", outcome: "failed", sessionId: "b1" } };
+      w.store.put({ ...stored, log: [...(stored.log ?? []), line], holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", at);
+      w.onClaim = undefined;
+    };
+    w.runner.end("1", "succeeded", ASKS);
+    await w.run();
+    assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, picked ? 1 : 0, `picked ${picked}`);
+  }
+});
+
 test("claims across machines: a merge the implementor made itself is written and the Item closed, also when another machine holds the Item or asks about it by then (#681)", async () => {
   const b = { who: "scopesoup", machine: "laptop-b", agent: true };
   for (const other of ["holds", "asks", "holds after a person put it back in To do"]) for (const ended of ["merged", "not merged", "asks"]) {
