@@ -46,7 +46,7 @@ export interface MachineObs {
   main: string;
   /** The step of this machine's last sync with the meta remote up. */
   syncedAt: number;
-  /** On GitHub: the Items whose claim it let go, in a line that waits here since its last sync with the records' remote up. */
+  /** GitHub: the Items this machine let go of while the others cannot know yet: that line goes out with its next sync that reaches the records' remote. */
   releasing?: string[];
   /** The blockers this machine's tick and board read (an owed line too), by Item key: blocker ids, sorted. */
   blockers: Record<string, string[]>;
@@ -310,7 +310,7 @@ export const MULTI_RULES: MultiRule[] = [
       const made = o.machines.reduce((n, m) => n + m.ledger.requests.filter((r) => r.path === "/api/items" && r.status === 200).length, 0) + o.filed.length
         // Made by a restructuring a person accepted, on one list for all machines; O1 checks that each was made once.
         + [...(o.machines[0]?.ledger.restructured?.values() ?? [])].reduce((n, each) => n + each.writes.filter((write) => !write.before).length, 0)
-        // The drafts there (#339), as many as sessions proposed on any machine: a tick files those of every session it settles.
+        // A draft is an Item an agent proposed (#339). As many may appear as agents proposed on all machines, counted by title, several in one tick too.
         + Math.min([...o.remote.keys()].filter((id) => /^D[A-Z]+-/.test(id)).length, new Set(o.machines.flatMap((m) => [...(m.ledger.drafts ?? [])])).size);
       const madeBefore = (memo.made as number | undefined) ?? made;
       memo.items = o.remote.size;

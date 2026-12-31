@@ -53,12 +53,12 @@ const shownRing = (why: string): Reading => ({
 
 /** A tick while GitHub cannot be reached or refuses every request after a rate limit does not count as one that could have done it. */
 const unreachedTicks = (why: string): Reading => ({ why, as: (o) => (isTick(o) && (o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o) });
-/** While the records' remote cannot be reached, the links it keeps as this machine wrote them: its own copy has the lines that wait. */
-const keptHere = (o: Observation): Observation => (o.github?.recordsOffline
+/** While the git remote with Scope Soup's records is out of reach, a link this machine wrote is only in its own copy: judge the links by that copy. */
+const withLinksWrittenHere = (o: Observation): Observation => (o.github?.recordsOffline
   ? { ...o, items: o.items.map((i) => ({ ...i, host: { ...(i.host ?? i.item), links: [...foldRecord(i.item.ref, o.github!.mine(i.item.ref)).links].flatMap(([type, ids]) => ids.map((id) => ({ type, item: { ...i.item.ref, id } }))) } })) } : o);
 
-/** A tick while no claim can be written at all, for the rules that ask what a tick does with one: it is no tick to them. */
-const claimless = (o: Observation): Observation => (isTick(o) && (o.github?.recordsDown || o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o);
+/** For rules that expect a tick to take an Item (claim it): while claims cannot be written, the tick counts as a sync, which takes none. */
+const syncIfNoClaims = (o: Observation): Observation => (isTick(o) && (o.github?.recordsDown || o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o);
 /** The Items whose claim this step could not write. */
 const unclaimed = (o: Observation): string[] => o.events.filter((e) => e.kind === "orchestrator.claim_lost" && JSON.stringify(e.data).includes("the claim could not be written")).map((e) => e.subject ?? "");
 
@@ -138,7 +138,7 @@ const READINGS: Record<string, Reading> = {
       const before = (memo.troubles as number | undefined) ?? 0;
       memo.troubles = o.github?.troubles ?? 0;
       const failed = new Set((o.github?.troubles ?? 0) > before ? unclaimed(o) : []);
-      return { ...claimless(o), items: o.items.filter((i) => !decidedLately(i, o.at) && !failed.has(i.key)) };
+      return { ...syncIfNoClaims(o), items: o.items.filter((i) => !decidedLately(i, o.at) && !failed.has(i.key)) };
     },
   },
   B7: {
@@ -258,7 +258,7 @@ const READINGS: Record<string, Reading> = {
   },
   B4: {
     why: "the close of the Item a question names is read at the next poll; and to withdraw a question takes a claim, which waits while GitHub or the records' remote cannot be reached or refuses after a rate limit (as A7)",
-    as: (o, memo) => closedAsksNothing("").as(claimless(o), memo),
+    as: (o, memo) => closedAsksNothing("").as(syncIfNoClaims(o), memo),
   },
   C3: closedAsksNothing("a close on GitHub is read at the next poll"),
   F2: {
@@ -294,9 +294,9 @@ const READINGS: Record<string, Reading> = {
   },
   K3: {
     why: "a link made on GitHub is there by itself; GitHub reports it at the next read of the relationships; and a link the records keep waits on this machine while their remote cannot be reached, also while GitHub cannot be either",
-    as: (o) => keptHere({ ...o, requests: o.requests.filter((r) => !r.onGithub) }),
+    as: (o) => withLinksWrittenHere({ ...o, requests: o.requests.filter((r) => !r.onGithub) }),
   },
-  K4: { why: "as K3: an accepted link the records keep waits on this machine while their remote cannot be reached", as: (o) => keptHere(o) },
+  K4: { why: "as K3: an accepted link the records keep waits on this machine while their remote cannot be reached", as: (o) => withLinksWrittenHere(o) },
   E4: {
     why: "the escalation of a merge is a comment there, not a question line of the log: the machine that goes on after a person's answer reads no more of it, and no more is asked of it",
     as: (o) => ({ ...o, git: { ...o.git, mainMoves: o.git.mainMoves.filter((move) => !(o.github?.posted ?? []).some((each) => `${o.host}:work:${each.issue}` === move.item && !!each.machine && each.machine !== o.machine && MERGED_UNTOLD.test(each.comment.body ?? ""))) } }),

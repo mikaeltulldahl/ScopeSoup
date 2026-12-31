@@ -149,7 +149,7 @@ export interface Machine {
   othersActedAt: number;
   /** Ticks run with the remote up and no race due (M9). */
   onlineTicks: number;
-  /** GitHub: the Items whose claim it let go in its own copy of the records and not on their remote, each with the step first seen (M9). */
+  /** GitHub: the Items this machine let go of while the others cannot know yet, as that line is not on the records' remote; each with the step first seen (M9). */
   releasing: Map<string, number>;
   /** The step of its last sync that could reach the records' remote, which takes the lines that wait here along. */
   sharedAt: number;

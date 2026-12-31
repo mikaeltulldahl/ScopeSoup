@@ -150,10 +150,10 @@ function lapsedTo(i: ItemObs, machine: string | undefined): boolean {
 }
 
 /**
- * What this tick wrote and changed but for ending the job of an Item the step before read closed: a tick may read that itself, as it
- * renews its claim (closed on another machine, or on GitHub), and the next one ends the job.
+ * What the tick did, leaving out the clean-up after an Item that was closed on another machine or on GitHub. A tick can find out about
+ * the close only near its end, so the tick after it stops the agents and ends the job, though nobody did anything in between.
  */
-function withoutEnds(o: Observation, memo: Record<string, unknown>): Observation {
+function withoutCloseCleanup(o: Observation, memo: Record<string, unknown>): Observation {
   // Open in the store before the last step and closed after it: what ends that Item's session and job now answers that read.
   const shut = (memo.shut ??= []) as Record<string, boolean>[];
   const read = new Set(o.items.filter((i) => shut.length === 2 && shut[0]![i.key] === false && shut[1]![i.key] === true).map((i) => i.key));
@@ -627,9 +627,10 @@ export const RULES: Rule[] = [
       // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read, or at a fetch since
       // this machine's last tick. The excuse lasts until the next tick; the observations after it judge the question as any other.
       const justRead = (id: string): boolean => !!o.machine && readAt[id] === ticks && (isTick(o) || !!atFetch[id]);
-      // Per Item a person holds, how many ticks had run when they were last seen to: Scope Soup writes nothing on it until they let go.
-      const heldAt = (memo.heldAt ??= {}) as Record<string, number>;
-      for (const i of o.items) if (i.item.holder && !i.item.holder.actor.bot) heldAt[i.id] = ticks;
+      // Scope Soup writes nothing on an Item a person holds, so what is out of date there may stay until the first tick after they let
+      // go. By Item: the number of the last tick at which a person still held it.
+      const lastHeldTick = (memo.lastHeldTick ??= {}) as Record<string, number>;
+      for (const i of o.items) if (i.item.holder && !i.item.holder.actor.bot) lastHeldTick[i.id] = ticks;
       const shut = o.items.filter(isClosed).map((i) => i.id);
       const closed = shut.filter((id) => !justRead(id));
       const shown = first(o.items, (i) => {
@@ -647,7 +648,7 @@ export const RULES: Rule[] = [
           // Nor does what Scope Soup adds at the end for the Item whose agent asked it.
           // The host has a link proposal until the first tick after the close was read, and after a person let the Item go; no board
           // shows it (above). What else the question says of the closed Item is judged.
-          const waits = (id: string): boolean => readAt[id] === ticks || heldAt[i.id] === ticks;
+          const waits = (id: string): boolean => readAt[id] === ticks || lastHeldTick[i.id] === ticks;
           const words = q.question.replace(/Triage proposes a link: \S+ [a-z ]+ (\S+) (?=")/g, (all, id: string) => (waits(id) ? "" : all)).replace(/ \(asked by [a-z]+ of \S+\)$/, "").replace(/"[^"]*"/g, '""');
           const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(words));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
@@ -724,10 +725,11 @@ export const RULES: Rule[] = [
         seen[key] = { session: s.session, step: o.step };
       }
       for (const [key, n] of o.ledger.asksInFair) if (n > 3) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
-      // The description as this machine read it at the step before, and the rounds asked in the tick that first read their text in it:
-      // another board accepted the same text, and this machine reads the Item again only as it writes its question (#664).
+      // A person can accept a new description on another machine while the triage here ends with the same text. This machine reads the
+      // accepted one only as it asks, so its card asks for a text that is there already, until its next tick (#664). `bodies`: the
+      // descriptions at the step before. `askedTooLate`: by Item, the round that was asked so.
       const bodies = (memo.bodies ?? {}) as Record<string, string>;
-      const crossed = (memo.crossed ??= {}) as Record<string, number>;
+      const askedTooLate = (memo.askedTooLate ??= {}) as Record<string, number>;
       memo.bodies = Object.fromEntries(o.items.map((i) => [i.key, squash(i.item.body ?? "")]));
       return first(o.items, (i) => {
         const asked = askOf(i.job);
@@ -735,13 +737,13 @@ export const RULES: Rule[] = [
         // Questions (or label changes) come with the description unchanged, as its own text: that is no rewrite to accept. A rewrite
         // that differs from the description only in whitespace is dropped in every case, and a rewrite alone that equals it is none.
         if (rewrite && squash(rewrite.text) === squash(i.item.body ?? "")) {
-          // The next tick here reads the rewrite from the description as it is now (`rewrite_caught_up`).
+          // Allowed until the next tick here, which corrects the card (`rewrite_caught_up`): still so after that tick, it is a fault.
           if (o.action?.kind === "tick") {
             const askedNow = o.events.some((e) => e.kind === "orchestrator.needs_decision" && e.subject === i.key);
-            if (o.machine && askedNow && bodies[i.key] === squash(rewrite.original)) crossed[i.key] = rewrite.round;
-            else delete crossed[i.key];
+            if (o.machine && askedNow && bodies[i.key] === squash(rewrite.original)) askedTooLate[i.key] = rewrite.round;
+            else delete askedTooLate[i.key];
           }
-          if (crossed[i.key] === rewrite.round) return null;
+          if (askedTooLate[i.key] === rewrite.round) return null;
           const alone = rewrite.questions.length === 0 && !rewrite.labels;
           if (alone || rewrite.text !== rewrite.original) return `${i.id} shows a rewrite that equals its description${alone ? "" : " apart from whitespace"}`;
         }
@@ -1241,7 +1243,7 @@ export const RULES: Rule[] = [
     id: "F3",
     why: "A quiet tick is quiet: a tick run again at once with no input writes no event and changes no job.",
     check(o, prev, memo) {
-      const rest = o.machine || o.github ? withoutEnds(o, memo) : o;
+      const rest = o.machine || o.github ? withoutCloseCleanup(o, memo) : o;
       // The remote's refused swaps at this machine's last two observations, kept also when `prev` is withheld (another machine acted in
       // between): how many swaps the tick before had refused (other machines' pushes got in first; the count is the remote's).
       const refused = (memo.refused ??= []) as number[];
