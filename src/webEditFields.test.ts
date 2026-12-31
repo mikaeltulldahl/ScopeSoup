@@ -11,6 +11,11 @@ test("a new title sends the title alone: a description changed elsewhere meanwhi
   assert.deepEqual(editedFields(opened, { ...opened }, opened.body), {});
 });
 
+test("after a refusal, the description the form was opened with is sent when the person decides for it", () => {
+  assert.deepEqual(editedFields(opened, { ...opened }, "Heights and times, in metres."), { body: opened.body, was: "Heights and times, in metres." });
+  assert.deepEqual(editedFields(opened, { ...opened, body: "Heights and times, in metres." }, "Heights and times, in metres."), {}, "the newest is there already");
+});
+
 test("a new description names the one the page showed: the one it was opened with, and after a refusal the newest", () => {
   const mine = { ...opened, body: "Heights, times and wind." };
   const newest = "Heights and times, in metres.";

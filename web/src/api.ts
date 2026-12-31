@@ -28,10 +28,10 @@ export function usePerson(): string {
   return person;
 }
 
-/** The answer's JSON (null when it has none); rejects with the server's reason when it refused. */
 /** The server refused a description because a newer one is there than the page showed: nothing was written. */
 export class DescriptionChanged extends Error {}
 
+/** The answer's JSON (null when it has none); rejects with the server's reason when it refused. */
 async function answerOf<T>(response: Response): Promise<T | null> {
   const body = (await response.json().catch(() => null)) as (T & { error?: { code?: string; message?: string } }) | null;
   if (body?.error?.code === "BODY_CHANGED") throw new DescriptionChanged(body.error.message);

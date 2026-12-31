@@ -3799,9 +3799,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     try {
       let logged: WriteOutcome;
       const closing = await inTurn(async () => {
-        const done = await write!.editWork!(current.ref, patch, patch.body !== undefined && madeFrom ? { madeFrom } : {});
         // A close names the state it set: the Item's log then ends its open questions (`foldLog`).
-        logged = write!.appendLog ? await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}) } }) : done;
+        const line: LogLineInput = { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}) } };
+        logged = await write!.editWork!(current.ref, patch, { ...(write!.appendLog ? { lines: [line] } : {}), ...(patch.body !== undefined && madeFrom ? { madeFrom } : {}) });
       });
       if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
       // Reopened: a question still open from before the close asks nothing now (a new triage asks again if it still applies; #230).

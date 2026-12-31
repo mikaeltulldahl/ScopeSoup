@@ -45,6 +45,8 @@ interface Site {
   /** An Item's file on the remote. */
   file: (name: string) => string;
   names: () => string[];
+  /** How many commits the remote's meta branch has. */
+  commits: () => number;
   page: () => Promise<ItemPage>;
 }
 
@@ -110,6 +112,7 @@ async function on(run: (site: Site) => Promise<void>): Promise<void> {
       },
       file: (name) => origin.git(["cat-file", "-p", `${DEFAULT_META_REF}:items/${item.id}/${name}`]),
       names: () => origin.git(["ls-tree", "--name-only", `${DEFAULT_META_REF}:items/${item.id}`]).split("\n"),
+      commits: () => Number(origin.git(["rev-list", "--count", DEFAULT_META_REF])),
       page: async () => (await (await fetch(`${url}/api/item?ref=${ref}`)).json()) as ItemPage,
     });
   } finally {
@@ -186,6 +189,18 @@ for (const [name, [path, body]] of Object.entries(FROM_PAGE)) {
     assert.match(site.file("item.md"), new RegExp(MINE));
   }));
 }
+
+test("an edit of the Item is refused for a description that this machine fetched and its board has not read; taken, it is one commit with its log line", () => on(async (site) => {
+  await site.theyEdit();
+  await site.share();
+  assert.deepEqual(await site.post("/api/item/edit", { body: MINE, was: OLD }), { status: 409, code: "BODY_CHANGED" });
+  assert.match(site.file("item.md"), new RegExp(THEIRS));
+  assert.deepEqual(site.names(), ["item.md"], "no line of an edit");
+  const before = site.commits();
+  assert.equal((await site.post("/api/item/edit", { body: MINE, was: THEIRS })).status, 200);
+  assert.match(site.file("log.jsonl"), /"kind":"edited"/);
+  assert.equal(site.commits(), before + 1, "no save is written in half");
+}));
 
 test("Accept of another triage's rewrite is refused for a description that this machine fetched and its board has not read", () => on(async (site) => {
   propose(site);
