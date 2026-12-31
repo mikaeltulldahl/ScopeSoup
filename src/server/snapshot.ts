@@ -12,6 +12,7 @@ import { descriptionChanged } from "../core/rewriteBody.ts";
 import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { jobFromLog } from "../orchestrator/recover.ts";
+import { holdStands } from "../model/people.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { waitsOn } from "../core/sameFiles.ts";
@@ -61,7 +62,12 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);
-      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => ({ id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}) }));
+      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => {
+        // Another machine or a person holds the Item: this machine keeps no claim on it.
+        const holder = byKey.get(item)?.holder;
+        const heldBy = holder && holder.actor.id !== self && holdStands(holder, Date.now()) ? holder.actor.name : undefined;
+        return { id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}), ...(heldBy ? { heldBy } : {}) };
+      });
       return owed.length > 0 ? { owedPushes: owed } : {};
     })(),
     ...(queue ? { queue } : {}),
