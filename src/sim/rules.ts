@@ -272,8 +272,9 @@ export const RULES: Rule[] = [
         // A push that keeps failing is said ahead of them, after a hold and a running session (#271): the step goes on meanwhile, and
         // only the push needs a person (#293).
         if (!isTick(o) || proposalTurn(card.reason) || card.waits === "a push that fails") return null;
-        // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine.
-        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level < 4) {
+        // An owed hand-over below level 4 waits for the level or the implementors' switch, or for its work on another machine. One of an
+        // Item another machine has is that machine's (#595, below).
+        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && i.w.cause !== "claim" && o.level < 4) {
           const says = o.level < 2 ? /raise the level/ : o.switches.implement !== "started" ? /implementors are paused/ : null;
           if (says && !says.test(card.reason) && !/not pushed yet|remote can be read/.test(card.reason)) return `${i.id} owes a hand-over at level ${o.level} (implementors ${o.switches.implement}), but the card says "${card.reason}"`;
         }
