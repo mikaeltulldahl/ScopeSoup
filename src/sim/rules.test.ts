@@ -827,6 +827,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("H6", held, gone({ owed: [{ branch: "scopesoup/A-1", error: "refused", since: AT }] })), null, "owed");
     assert.equal(fires("H6", held, gone({}, "abandoned")), null, "a person's abandon");
   });
+  it("H6", "a closed Item's job still owes a push after a tick that began with the close known (#670)", () => {
+    const owes = job("A-1", { unpushed: { since: AT, lastError: "refused" } });
+    const at = (state: "todo" | "abandoned") => obs({ machine: "laptop-a", action: tick, items: [item("A-1", { kind: "nothing" }, { item: workItem("A-1", { state }), job: owes })] });
+    assert.equal(fires("H6", at("todo"), at("abandoned")), null, "closed on another machine, read within this tick");
+    assert.match(fires("H6", at("todo"), at("abandoned"), at("abandoned")) ?? "", /is abandoned, but its job still owes a push/);
+  });
   it("H6", "a park whose push a person must mend is not their turn at once (#490)", () => {
     const ask: W = { kind: "person", why: "answer", n: 1 };
     const conflicts = "Merging what another machine pushed conflicts: merging the remote's scopesoup/A-1 into this one conflicts";

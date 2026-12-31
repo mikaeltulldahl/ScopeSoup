@@ -1451,8 +1451,9 @@ export const RULES: Rule[] = [
         if ((could[i.key]?.ticks ?? 0) > 2) return `${i.id}'s work could be pushed since ${could[i.key]!.since}, and ${could[i.key]!.ticks} ticks after its try was due it is still not`;
         if ((answered[i.key] ?? 0) > 3) return `${i.id}'s work was pushed, and every question it waits on is answered in the log, yet it has not gone on ${answered[i.key]} ticks later`;
         if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
-        // A closed Item keeps no job: what it owes is on the owed list.
-        if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
+        // A closed Item keeps no job: what it owes is on the owed list. A close that this machine read only within the tick is the next one's.
+        const known = prevOf(prev, i.key);
+        if (known && isClosed(known) && isClosed(i) && i.job?.unpushed) return `${i.id} is ${i.item.state}, but its job still owes a push`;
         const failing = pushFailing(i.job);
         if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
           // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only

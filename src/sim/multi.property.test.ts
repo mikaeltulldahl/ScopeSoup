@@ -94,6 +94,12 @@ it("seed 11 (long settings): a job rebuilt from the log waits on the park its op
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("A3"));
 });
 
+// Another machine set an Item abandoned, and a request on this machine's board brought that close in the middle of its tick: the job that
+// owes a push goes at the next tick, and H6 asked after this one (#670).
+it("seed 500: a close read within the tick ends the job at the next tick (#670)", async () => {
+  await holds150([500], ["H6"]);
+});
+
 // An escalation parked while log writes failed never had its question read back; a person answered it by its set while its push
 // failed, so the answer waited. Once pushed, the claim was kept for the answer (`answeredInLog`) but `followLog` knew only one-question
 // and not-ready parks, so the job never went on and the person was asked again and again (#337 step 1). H6, M9 and B7 failed on 664.
