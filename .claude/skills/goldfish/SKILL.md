@@ -11,12 +11,12 @@ You know too much to judge your own text. A goldfish, a small model that remembe
    > Explain this in your own words, without reusing its names or phrases.
    > 1. What went wrong before? Give one concrete example.
    > 2. What does someone notice now?
-   > 3. Which words would have to be explained before you could act on this? At most five, the worst first.
+   > 3. Which words could mean more than one thing here, or must be explained before you could act on this? At most five, the worst first.
    >
    > If the text does not say, answer "it does not say". Under 150 words.
 
    For a comment or a name, ask instead of 1 and 2: "When would you use this, and what goes wrong if someone gets it wrong?"
-3. **Compare with the truth yourself**; the goldfish does not notice that it is wrong. The text fails if the answer is wrong, only echoes the text, or says "it does not say" about something the reader needs. In answer 3, look for words with two meanings and for private shorthand (test numbers, rule names, "the stack"). A word that the project's README explains is no failure.
-4. **Rewrite, and ask a new goldfish**, never the same one. Do not make the text longer: cut, use the everyday word, say what happens to the user. Then check the new text against the change again, because a goldfish also understands a text that is untrue. After two failed rewrites the change itself may be the muddle: tell whoever reviews it.
+3. **Compare with the truth yourself**; the goldfish does not notice that it is wrong. The text fails if the answer is wrong, vaguer than the truth, only echoes the text, or says "it does not say" about something the reader needs. In answer 3, look for words with two meanings and for private shorthand (test numbers, rule names, "the stack"). A word that the project's README explains is no failure.
+4. **Rewrite, and ask a new goldfish**, never the same one. Make the text more precise, not simpler: name the exact thing, when it happens and what follows from it. Use a term of the project only for what it means there, and always the same term for the same thing. Replace a vague word instead of adding an explanation to it. Then check the new text against the change again, because a goldfish also understands a text that is untrue. After two failed rewrites the change itself may be the muddle: tell whoever reviews it.
 
 The goldfish judges the wording. It does not say whether the code is right.
