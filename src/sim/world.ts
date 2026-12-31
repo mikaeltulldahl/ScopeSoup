@@ -1106,7 +1106,7 @@ export class SimWorld {
     const done = (what: string): void => this.count(`github-${what}`);
     switch (act) {
       case "reply": {
-        const reviewAsked = parkedOf(this.jobs()[this.key(id)])?.as === "needs-review";
+        const reviewAsked = parkedOf(this.jobs()[this.key(id)])?.as === "needs-review" || !!this.items().find((each) => each.ref.id === id)?.openQuestions?.some((question) => question.review);
         const way = await github.replyTo(id, r, this.fair);
         if (!way) return this.skip();
         this.fairAsk(this.key(id), reviewAsked);

@@ -184,6 +184,8 @@ export interface HostRewrite {
   questions: OpenQuestion[];
   /** The label changes the rewrite's marker proposes. */
   labels?: LabelChange;
+  /** It proposes nothing and has no question on the host (not posted yet, or deleted): it waits for no person (#637). */
+  unasked?: true;
 }
 
 /** Who wrote a log line, as the log has it. */

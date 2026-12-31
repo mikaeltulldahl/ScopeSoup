@@ -236,7 +236,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   if (startedAt === undefined) return null;
   const { job, sessions, approved } = fromLines(item, log, startedAt);
 
-  if (rewrite && !wentPast(log, rewrite.at)) {
+  if (rewrite && !rewrite.unasked && !wentPast(log, rewrite.at)) {
     const questions = rewrite.questions.map((each): Decision => {
       const link = linkAsked(item.ref, each.question);
       return { ...plainChoices(decisionOf(each)), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };

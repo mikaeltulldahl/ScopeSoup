@@ -1024,4 +1024,20 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { m: 0, kind: "act", a: { kind: "on-github", item: "1004", act: "reply", v: 3 } },
     ]);
   });
+
+  test("B7: a rewrite that proposes nothing waits for nobody while the questions it came with are not posted", async () => {
+    await holdsOnMachines("B7", 61060, { machines: 2, items: 5, level: 4, slots: 1, steps: 150, profile: "rough", on: "github" }, [
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1001", v: 658165 } },
+      { m: 0, kind: "act", a: { kind: "close", item: "1004", state: "abandoned" } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "network", how: "lost-502", after: 6 } },
+      { m: 1, kind: "act", a: { kind: "end", item: "1003", v: 241276 } },
+      { m: 1, kind: "act", a: { kind: "tick" } },
+      { m: 1, kind: "act", a: { kind: "clock", ms: 10800000 } },
+      { m: 0, kind: "act", a: { kind: "move", item: "1002", v: 211364 } },
+      { m: 0, kind: "act", a: { kind: "tick" } },
+    ]);
+  });
 });
