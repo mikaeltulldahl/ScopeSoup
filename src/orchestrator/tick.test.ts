@@ -9738,6 +9738,19 @@ test("Jira itself not answering is said of Jira, not of the git remote (#646)", 
   assert.match(cardByKey(w, refKey(made.work)).reason, /waits until Jira can be read and written again, and goes on by itself$/);
 });
 
+test("the git remote gone while Jira answers is said of the git remote (#646)", async () => {
+  const w = world(config({ level: 2, ...MERGES }));
+  const jira = writable("cloud", { clock: w.clock });
+  const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
+  w.store.put((await jira.host.work.getWork(made.work))!, "sync", new Date(w.clock.ms).toISOString());
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const deps = w.depsFor();
+  deps.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config({ level: 2, ...MERGES }), store: w.store });
+  jira.records.online = false;
+  assert.equal((await tick(deps)).idle, "Nothing was started because the git remote could not be read or written; 1 item waits for it.");
+  assert.match(cardByKey(w, refKey(made.work)).reason, /waits until the git remote can be read and written again, and goes on by itself$/);
+});
+
 test("GitHub itself not answering is said of GitHub, not of the git remote (#646)", async () => {
   const w = world(config(), [ghItem("1")]);
   w.store.addUsageSample(usage(0.1, 0.1));
