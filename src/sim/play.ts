@@ -30,7 +30,7 @@ export interface RunOptions extends WorldOptions {
   long?: boolean;
   /** Print every step (SCOPESOUP_SIM_TRACE=1). */
   trace?: boolean;
-  /** Called after every step, before the rules are checked. Only read in it: a change to the world changes the rest of the run. For several machines: `inspect` of `multi.ts`. */
+  /** Called after every step, before the rules are checked. It must not change the world: the rest of the run would differ. `playMulti` has `inspect` for this. */
   look?: (world: SimWorld, action: Action) => void;
 }
 

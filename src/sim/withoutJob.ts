@@ -1,10 +1,10 @@
-// Measures what this machine would forget if it threw away its own notes on an Item (the job) while nothing of that Item is only here
-// (#542, answer 3). This is a measurement, not a rule: a difference it finds is no failure of the run, and it does not say which side is
-// right.
+// Compares each Item's job with the one `recoverFromLogs` builds from the Item's log alone, to find what only the job holds (#542, answer 3).
 //
-// After a step it takes a copy of the jobs without those of such Items, and lets the program build them again from the shared log
-// (`recoverFromLogs`), as a machine does that never saw the Item. Then it compares the board, and the jobs' fields, with today's.
-// `localOf` says what keeps a job out of this: an agent at work, say, or work not pushed yet.
+// It does so for the Items of which nothing is only on this machine (`localOf`): no session, no hold for a quick answer, no person's pick, no
+// uncommitted or unpushed work, and no write still owed to the host. Their jobs are left out of a copy of the store and built again; the board
+// is built from the store and from the copy, and the cards are compared, and the jobs' fields where both jobs are in the same phase.
+//
+// It writes nothing to the world. A difference breaks no rule and fails no run, and today's side may be the wrong one.
 
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
@@ -24,14 +24,14 @@ import type { SimWorld } from "./world.ts";
 
 export interface Difference {
   item: string;
-  /** What sort of difference, to count by: "<step today> -> <step without the job>", "<step>: <cause>" or "job.<field>". */
+  /** What sort of difference, to count by: "<phase today> -> <phase rebuilt>", "<phase>: <cause>" or "job.<field>". */
   kind: string;
-  /** The parts of the card that differ; for a "job.<field>", the step the job is at instead. */
+  /** The parts of the card that differ; for a "job.<field>", the phase of the job instead. */
   parts: string[];
-  /** What those parts, or that field, say today and what they would say without the job. */
+  /** What those parts, or that field, say with today's job, and with the rebuilt one. */
   today: string;
   without: string;
-  /** This machine has not read everything of the Item yet, or cannot reach the host, so the difference may end by itself at the next sync. */
+  /** The shared log has lines, or the host questions, that this machine has not read, or the host cannot be reached: the next sync may end the difference. */
   unread: boolean;
   /** The last lines of the Item's log or record, which the job would be built from. */
   lines: string;
@@ -39,9 +39,9 @@ export interface Difference {
 
 export interface Compared {
   differences: Difference[];
-  /** The Items whose job was taken away. */
+  /** The Items whose job was left out and rebuilt. */
   compared: string[];
-  /** How many Items kept their job, by what is only on this machine ("session", "pick", …). */
+  /** How many Items kept their job, by what `localOf` found only on this machine ("session", "hold", "pick", "work only here", "owed"). */
   local: Record<string, number>;
 }
 
@@ -100,7 +100,7 @@ function phaseWords(job: Job | undefined): string {
   }
 }
 
-/** Why the cards differ although both jobs are at the same step. */
+/** Why the cards differ although both jobs are in the same phase. */
 function causeOf(was: Job, now: Job, parts: string[]): string {
   if (was.elsewhere || was.remoteUnread) return was.elsewhere ? "its work is on another machine" : "the remote could not be read";
   if (waitingOf(was)?.notBefore && !waitingOf(now)?.notBefore) return waitingOf(was)!.resume ? "the wait for the usage limit" : was.failures > 0 ? "the wait after a failed attempt" : "the pause between steps";

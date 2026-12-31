@@ -1,10 +1,10 @@
-// Plays random runs and counts what a machine would forget without its own notes on an Item, the job (`withoutJob.ts`, #542):
+// Plays random runs and counts the differences between the Items' jobs and the ones rebuilt from their logs (`withoutJob.ts`, #542):
 //
 //   node src/sim/withoutJobRuns.ts one|several|github <first seed> <last seed> [steps]
 //
-// prints one JSON object with, for each kind of difference, the runs it was seen in, how often it began, and one example. Look at `stays`
-// first: how often it was still there after a tick with everything of the Item read, so forgotten for good. The program keeps the job today,
-// so this is no bug in it. The others may only be a machine not up to date.
+// prints one JSON object. For each kind of difference: the seeds it was seen in (`runs`), how many times it began (`times`), how many of
+// those were still there after a tick with all lines of the Item read (`stays`), and an example. One that stays is
+// a fact the log lacks or recovery does not read from it. One that does not stay may only come from lines this machine had not read.
 
 import { pathToFileURL } from "node:url";
 import { multiActionText, multiGithubOptionsFor, multiOptionsFor, playMulti } from "./multi.ts";
@@ -21,7 +21,6 @@ interface Example extends Difference {
 }
 
 export interface Kind {
-  /** The seeds of the runs it was seen in, and in `staysRuns` of those it stayed in. */
   runs: number[];
   times: number;
   stays: number;
@@ -31,9 +30,9 @@ export interface Kind {
 
 export interface Tally {
   runs: number;
-  /** How many Items had their job taken away, added up over all steps. */
+  /** How many jobs were left out and rebuilt, added up over all steps. */
   compared: number;
-  /** The same for Items that kept their job, by what is only on the machine. */
+  /** How many jobs were kept, added up over all steps, by what of the Item was only on the machine. */
   local: Record<string, number>;
   /** Each step at which the comparison itself failed, with the error. Its differences are not counted. */
   threw: string[];
