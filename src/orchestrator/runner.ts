@@ -21,7 +21,7 @@ import { resetAfterRejection } from "./usageCheck.ts";
 import { identityEnv, scopeSoupIdentity, sessionIdentity } from "./identity.ts";
 import { BRANCH_PREFIX, commandFolder, PathRefused, samePath, workBranch } from "./paths.ts";
 import type { AgentRunner, SessionRequest, SessionResultRecord } from "./ports.ts";
-import { realGit, realProcesses } from "./process.ts";
+import { realGit, realProcesses, sessionProcess } from "./process.ts";
 import type { Git, ProcessControl } from "./process.ts";
 import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
@@ -116,10 +116,6 @@ export function readSessionResult(store: Store, sessionId: string): SessionResul
     return {};
   }
 }
-
-/** How far a process's creation time may differ from the recorded session start and still be that session's. */
-const SPAWN_BEFORE_MS = 5 * 60_000;
-const SPAWN_AFTER_MS = 10_000;
 
 export function createRunner(deps: RunnerDeps): Runner {
   const { store } = deps;
@@ -450,6 +446,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     let hasSchema: boolean;
     let schema: string | undefined;
     let mainAtStart: string | undefined;
+    let headAtStart: string | undefined;
+    let pushedAtStart: string | undefined;
     try {
       if (request.chat && !(request.resume && request.message)) throw new Error("a chat turn needs the session to resume and a person's message");
       const role = loadRole(config.promptsDir, request.role);
@@ -479,6 +477,16 @@ export function createRunner(deps: RunnerDeps): Runner {
       // Where main is now, before the agent can push to it: read once the session runs, it may hold the session's own merge.
       const read = await git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`], cwd);
       if (read.code === 0) mainAtStart = read.stdout.trim();
+      // What a reviewer reads, before anyone can commit during its session. A resumed one read the first part of its answer earlier: what
+      // the branch was at then counts, and its catch-up may have brought commits since (#612).
+      if (request.role === "review" && !request.chat) {
+        const before = request.resume ? store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.headAtStart !== undefined) : undefined;
+        const at = before ? null : await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd);
+        headAtStart = before?.headAtStart ?? (at?.code === 0 ? at.stdout.trim() : undefined);
+        // As the preparation of the folder just fetched it.
+        const pushed = before ? null : await git(["rev-parse", "--verify", "--quiet", `refs/remotes/${config.remote}/${request.branch}^{commit}`], cwd);
+        pushedAtStart = before ? before.pushedAtStart : pushed?.code === 0 ? pushed.stdout.trim() : undefined;
+      }
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
       const unset = await setUp(config, request, cwd);
@@ -539,6 +547,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       streamPath,
       cwd: folder,
       ...(mainAtStart ? { mainAtStart } : {}),
+      ...(headAtStart ? { headAtStart } : {}),
+      ...(pushedAtStart ? { pushedAtStart } : {}),
       ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
     };
     if (request.resume) session.agentSessionId = request.resume;
@@ -616,31 +626,22 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (session.status !== "starting" && session.status !== "running" && session.status !== "stalled") continue;
       if (session.finishedAt || live.has(session.ref.id) || prepared.has(session.ref.id)) continue;
       let what = "its process is gone";
-      if (session.pid !== undefined && processes.isAlive(session.pid)) {
-        const startedMs = Date.parse(session.startedAt);
-        if (startedMs < processes.bootTimeMs()) {
-          what = `the machine restarted since, so process ${session.pid} is another program and was left alone`;
-        } else {
-          // Pids are reused (Windows does it quickly, and a shutdown that hibernates does not reset the boot time), so the process
-          // must also have been created when this session started: at most SPAWN_BEFORE_MS before it was recorded, not after.
-          const created = await processes.startTimeMs(session.pid);
-          if (created === null) {
-            // It may be this session's agent, still working: the session stays running (two agents must not share a worktree), until
-            // the process is gone or the session's time limit is up, when it is over as a failure, not as left by a restart.
-            if (at - startedMs <= hardMs) continue;
-            const over: Session = { ...session, status: "failed", finishedAt: iso(at), endReason: `Timed out: left by an earlier run of Scope Soup; process ${session.pid} is there but its start time could not be read, so it was left alone, and the session is older than ${config.settings.sessionTimeoutMinutes.value} minutes.` };
-            store.tx(() => {
-              if (store.getValue(sessionResultKey(session.ref.id)) === null) store.setValue(sessionResultKey(session.ref.id), "{}");
-              store.put(over, ACTOR, iso(at));
-            });
-            continue;
-          } else if (created > startedMs + SPAWN_AFTER_MS || created < startedMs - SPAWN_BEFORE_MS) {
-            what = `process ${session.pid} was created at ${iso(created)}, not when the session started, so it is another program and was left alone`;
-          } else {
-            processes.killTree(session.pid, created);
-            what = `its process ${session.pid} was still there and was killed`;
-          }
-        }
+      const found = await sessionProcess(processes, session);
+      if (found.state === "unknown") {
+        // It may be this session's agent, still working: the session stays running (two agents must not share a worktree), until
+        // the process is gone or the session's time limit is up, when it is over as a failure, not as left by a restart.
+        if (at - Date.parse(session.startedAt) <= hardMs) continue;
+        const over: Session = { ...session, status: "failed", finishedAt: iso(at), endReason: `Timed out: left by an earlier run of Scope Soup; process ${session.pid} is there but its start time could not be read, so it was left alone, and the session is older than ${config.settings.sessionTimeoutMinutes.value} minutes.` };
+        store.tx(() => {
+          if (store.getValue(sessionResultKey(session.ref.id)) === null) store.setValue(sessionResultKey(session.ref.id), "{}");
+          store.put(over, ACTOR, iso(at));
+        });
+        continue;
+      }
+      if (found.state === "another") what = `${found.why} and was left alone`;
+      if (found.state === "own" && session.pid !== undefined) {
+        processes.killTree(session.pid, found.createdMs);
+        what = `its process ${session.pid} was still there and was killed`;
       }
       const over: Session = { ...session, status: "failed", finishedAt: iso(at), endReason: `Orphaned: left by an earlier run of Scope Soup; ${what}.`, orphaned: true };
       store.tx(() => {
