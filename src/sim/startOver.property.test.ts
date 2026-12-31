@@ -20,8 +20,8 @@ interface Played {
   seen: ReadonlyMap<string, number>;
 }
 
-/** Plays the seeds: every failure is `known` (a rule on a seed), every known one still fails, and Start over was pressed during a hold. */
-async function check(seeds: readonly number[], playOne: (seed: number) => Promise<Played>, known: readonly string[] = []): Promise<void> {
+/** Plays the seeds: no rule fails, and Start over was pressed during a hold. */
+async function check(seeds: readonly number[], playOne: (seed: number) => Promise<Played>): Promise<void> {
   const failed = new Map<string, string>();
   const seen = { all: 0, inHold: 0 };
   for (const seed of seeds) {
@@ -30,9 +30,8 @@ async function check(seeds: readonly number[], playOne: (seed: number) => Promis
     seen.all += result.seen.get("start-over") ?? 0;
     seen.inHold += result.seen.get("start-over-in-hold") ?? 0;
   }
-  assert.deepEqual([...failed.keys()].filter((each) => !known.includes(each)), [], [...failed].filter(([each]) => !known.includes(each)).map(([, report]) => report).join("\n\n"));
+  assert.deepEqual([...failed.keys()], [], [...failed.values()].join("\n\n"));
   if (ONE !== undefined) return;
-  assert.deepEqual(known.filter((each) => !failed.has(each)), [], "these no longer fail: take them off the list");
   assert.ok(seen.inHold > 0, `Start over was pressed ${seen.all} times, ${seen.inHold} of them in a hold`);
 }
 
@@ -41,6 +40,5 @@ it("Start over on one machine keeps the rules", async () => {
 });
 
 it("Start over with several machines keeps the rules", async () => {
-  // A question asked after another machine blocked the Item (#640).
-  await check(ONE !== undefined ? [ONE] : LONG ? seedsFrom(1, 60) : [33], (seed) => playMulti(seed, { ...multiOptionsFor(seed, false, 150), startsOver: true, trace: TRACE }), LONG && ONE === undefined ? ["M16 on seed 41"] : []);
+  await check(ONE !== undefined ? [ONE] : LONG ? seedsFrom(1, 60) : [33], (seed) => playMulti(seed, { ...multiOptionsFor(seed, false, 150), startsOver: true, trace: TRACE }));
 });
