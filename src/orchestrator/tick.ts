@@ -893,7 +893,11 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
     try {
       wait = await runner.takeWorkspace(job.item, job.workspace, job.branch, job.head, true);
     } catch (error) {
-      if (error instanceof ClonesRefused) return parkClones(ctx, job, error);
+      if (error instanceof ClonesRefused) {
+        // A person is asked only by the machine that holds the Item, as below.
+        if (await holdFor(ctx, job)) await parkClones(ctx, job, error);
+        return;
+      }
       if (error instanceof WorkNotFound) {
         backToImplement(ctx, job, `The hand-over of ${item.ref.id} is not done: ${error.message}.`);
         return;
@@ -1703,7 +1707,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         noWorkspace = await runner.takeWorkspace(job.item, job.workspace, job.branch, head, step === "review");
       } catch (error) {
         if (error instanceof ClonesRefused) {
-          await parkClones(ctx, job, error);
+          // Only the machine that holds the Item asks a person: another may be at work on it, by its own clock.
+          if (await holdFor(ctx, job)) await parkClones(ctx, job, error);
           continue;
         }
         if (error instanceof WorkNotFound) {
@@ -1726,8 +1731,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           // On the remote, and the branch here could not be moved to it (#618): a person frees it, nothing is implemented again.
           const held = await workNotMoved(ctx, job);
           if (held) {
-            if ("ask" in held) await parkToRepeat(ctx, job, held.ask);
-            else ctx.say("orchestrator.remote_wait", `${label} waits: ${held.wait}.`, key);
+            if ("ask" in held) {
+              if (await holdFor(ctx, job)) await parkToRepeat(ctx, job, held.ask);
+            } else ctx.say("orchestrator.remote_wait", `${label} waits: ${held.wait}.`, key);
             continue;
           }
           backToImplement(ctx, job, `${label} does not start: ${empty}`);
