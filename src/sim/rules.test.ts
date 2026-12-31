@@ -366,6 +366,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const quoted = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: 'Triage proposes a link: A-1 is blocked by DA-1 "Follow-up of A-2".', options: [] }] });
     assert.equal(fires("B4", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host: quoted }), item("DA-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { state: "done" }) })] })), null);
   });
+  it("B4", "a question another Item's agent asked: the asker closed is no closed subject, another Item it is about is (#515)", () => {
+    const o = (question: string) => obs({ items: [
+      item("A-1", { kind: "person", why: "answer", n: 1 }, { host: workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question, options: [] }] }) }),
+      item("A-2", NOTHING, { item: workItem("A-2", { state: "done" }) }), item("A-3", NOTHING),
+    ] });
+    assert.equal(fires("B4", o("Metres or feet? (asked by triage of A-2)")), null);
+    assert.match(fires("B4", o("Metres or feet, as in A-2? (asked by triage of A-3)")) ?? "", /about A-2, which is closed/);
+  });
   it("B4", "a triage's link proposal about a closed Item: never on a board, and on the host until the next tick (#419)", () => {
     const link = 'Triage, round 1: a rewrite of the description and 1 question waits for an answer: 1. Triage proposes a link: A-1 is blocked by A-2 "Tide table".';
     const at = (action: Action, closed: boolean, question: string, asks: string[] = []) => obs({ action, items: [

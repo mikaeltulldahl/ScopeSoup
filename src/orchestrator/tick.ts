@@ -438,6 +438,22 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
 }
 
 /**
+ * Closes a job whose questions from other Items' agents a person answered, while its Item is in Backlog: its triage does not run again
+ * there (#221), as `afterRewrite` closes it after answers that keep the recommendations. Asked at the start of the tick, and again when
+ * the tick itself reads the answers, so it starts nothing from them. True when the job is no longer to be acted on in this tick.
+ */
+async function closeInBacklog(ctx: Context, key: string, job: Job, item: WorkItem): Promise<boolean> {
+  if (!item.backlog || !job.othersAsked || pickedFor(job, "triage") || waitingStep(phaseOf(job)) !== "triage" || settledOf(job) !== undefined) return false;
+  // What is only here goes first, before its worktree (#271): a job these questions made may have built work since.
+  await pushBeforeGoing(ctx, job, `${item.ref.id} is in Backlog`);
+  if (jobNow(ctx.deps.store, ctx.jobs, key) !== job) return true;
+  delete ctx.jobs[key];
+  ctx.commit("orchestrator.job_closed", `A person answered what other Items' agents asked about ${item.ref.id}, which is in Backlog: nothing runs on it until a person moves it to To do, and its triage then has the answers.`, key);
+  await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
+  return true;
+}
+
+/**
  * The open Items `item` waits for, as the dispatch reads them for work under way: its blockers (the host's and Scope Soup's own, with
  * the lines this machine owes its log folded in) that are known here and not closed. Read by the dispatch's filter and by the claim
  * read-back before a start (#337 step 2).
@@ -1030,17 +1046,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     await dropAsked(ctx, jobs, key, job, item);
     return "not-running";
   }
-  // Questions other Items' agents asked made this job, a person answered them otherwise than recommended, and the Item is in Backlog:
-  // its triage does not run again there (#221), as `afterRewrite` closes it after answers that keep the recommendations.
-  if (item && !over && item.backlog && job.othersAsked && !pickedFor(job, "triage") && waitingStep(phaseOf(job)) === "triage" && settledOf(job) === undefined) {
-    // What is only here goes first, before its worktree (#271): a job these questions made may have built work since.
-    await pushBeforeGoing(ctx, job, `${item.ref.id} is in Backlog`);
-    if (!still()) return "not-running";
-    delete jobs[key];
-    ctx.commit("orchestrator.job_closed", `A person answered what other Items' agents asked about ${item.ref.id}, which is in Backlog: nothing runs on it until a person moves it to To do, and its triage then has the answers.`, key);
-    await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
-    return "not-running";
-  }
+  if (item && !over && (await closeInBacklog(ctx, key, job, item))) return "not-running";
   // An implementor holding the Item for a quick answer (#5): it keeps its slot while it holds; once the hold is over it wraps up, and
   // the wrap-up's end pushes the work and ends the hold. Within the hold an answer releases it (its own session goes on).
   if (keepsOf(job) && item && !over) {
@@ -1095,7 +1101,10 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // Another machine's Scope Soup won the claim the withdrawal needed and goes on: the job here is gone.
   if (!still()) return "not-running";
   // The question comments it is parked on were answered or deleted on GitHub.
-  if (parkedOf(job)?.questions && item && (await followQuestions(ctx, job, item))) return "not-running";
+  if (parkedOf(job)?.questions && item && (await followQuestions(ctx, job, item))) {
+    if (still() && !over) await closeInBacklog(ctx, key, job, item);
+    return "not-running";
+  }
   if (!still()) return "not-running";
   // The rewrite's question comments were answered by replies, or deleted.
   if (rewritePosted(job) && item && (await followRewrite(ctx, job, item))) return "not-running";
@@ -1105,7 +1114,10 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && (await endHeldForSplit(ctx, job, item))) return "not-running";
   if (!still()) return "not-running";
   // The questions it is parked on in the item's log were answered on another machine's board (#248).
-  if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && followLog(ctx, job, item)) return "not-running";
+  if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && followLog(ctx, job, item)) {
+    if (still()) await closeInBacklog(ctx, key, job, item);
+    return "not-running";
+  }
   // A person merged the branch handed over to them, and nothing but Scope Soup closes an Item here: done once main holds the head.
   // So too a hand-over a person's answer asked for again while it cannot run (the implement switch is off, or the level below 2), and
   // finished work whose hand-over failed and waits for a person (escalated): their merge is the answer (#268).

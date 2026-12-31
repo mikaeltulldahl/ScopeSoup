@@ -86,7 +86,7 @@ export interface WorkItem {
   openQuestions?: OpenQuestion[];
   /** The restructurings of the item a person began to decide on (#418), from its log or its record. */
   restructurings?: BegunRestructuring[];
-  /** Answers kept on the host, oldest first (GitHub: answer comments and `A1:` replies). */
+  /** Answers kept on the host, oldest first (GitHub and Jira: answer comments and `A1:` replies). */
   answers?: RecordedAnswer[];
   /** What Scope Soup's record of the item and its comments there say (GitHub, Jira), from which `recover.ts` rebuilds a job after the store is lost. */
   hostRecord?: HostRecord;

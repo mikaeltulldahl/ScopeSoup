@@ -448,8 +448,9 @@ export interface Job {
    */
   epoch?: number;
   /**
-   * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
-   * triage does not run again with the answers (#221): the tick closes it, and the answers wait for the triage after a move to To do.
+   * Questions other Items' agents asked about this Item (`writeAboutOthers`), not a person's pick, made the job or sent it back to its
+   * triage. Their answers let it go on there with the work it has (`releaseIn`). In Backlog the triage does not run again with the
+   * answers (#221): the tick closes the job, and the answers wait for the triage after a move to To do.
    */
   othersAsked?: true;
   /** How many times review sent the change back with `changes` (not merging failures): the step-up of the implementor's model reads it. */
@@ -1318,11 +1319,12 @@ export function pushNotice(job: Job, at: string): { since: string; error: string
  * lose what it owes. So does an answer while the push cannot go through by trying again (the branch is checked out elsewhere, or it
  * conflicts with the remote's and the answer does not go on with the implementor here): a person mends it first. A conflict does not
  * hold back an answer that goes on with an implement step here (one that resumes the step, or a person's review, `personReviewed`): the
- * implementor's session is told to merge the remote's branch and resolve it (`catchUpHeld`), and nobody else would (#490).
+ * implementor's session is told to merge the remote's branch and resolve it (`catchUpHeld`), and nobody else would (#490). An answer to
+ * other Items' questions keeps the job with what it owes (`releaseIn`), and waits for no push.
  */
 export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on"): "wrap-up" | "push" | "mended-push" | undefined {
   if (keepsOf(job)?.is === "wrapping") return "wrap-up";
-  if (!job.unpushed) return undefined;
+  if (!job.unpushed || (then === "go-on" && othersQuestions(job))) return undefined;
   const failing = pushFailing(job);
   if (failing && pushConflicts(failing.lastError) && implementsHere(job, then)) return undefined;
   if (failing && pushStuck(failing.lastError)) return "mended-push";
@@ -1333,6 +1335,12 @@ export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on")
 function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
   const parked = parkedOf(job);
   return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
+}
+
+/** The job is parked at its triage on questions other Items' agents asked, with no rewrite (`writeAboutOthers`, #515). */
+function othersQuestions(job: Job): boolean {
+  const ask = askOf(job);
+  return job.othersAsked === true && stepAt(job) === "triage" && (ask?.is === "question" || ask?.is === "questions");
 }
 
 /** The failed hand-over's question was answered with an In review pick on another machine's board: the review step starts, as there (#591). */
@@ -1364,6 +1372,10 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     job.failures = 0;
     job.answerArrived = was.at;
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
+  } else if (then === "go-on" && othersQuestions(job)) {
+    // The triage runs again with the answers; work paused on the Item keeps its branch, its implementor's session and its findings.
+    release(job);
+    job.failures = 0;
   } else delete jobs[key];
   return was;
 }

@@ -1,5 +1,5 @@
 // What a person answered on items. Scope Soup keeps these itself where a host has no place for them
-// that a sync would not overwrite. On GitHub the answers are comments, read into each Item,
+// that a sync would not overwrite. On GitHub and Jira the answers are comments, read into each Item,
 // and nothing is kept here for an answer to a question.
 
 import type { RecordedAnswer, WorkItem } from "../model/types.ts";
@@ -19,8 +19,8 @@ export function loadAnswers(store: Store): RecordedAnswer[] {
   }
 }
 
-/** The host id of GitHub Items (the GitHub adapter's default, which the hosts set up never change). */
-const GITHUB_HOST = "github";
+/** The host ids of Items whose answers are comments there (the adapters' defaults, which the hosts set up never change). */
+const COMMENT_HOSTS: readonly string[] = ["github", "jira"];
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -56,7 +56,7 @@ export const sameAnswer = (answer: RecordedAnswer): string => `${refKey(answer.s
 /**
  * Every answer Scope Soup acts on (answer reuse, prompts, the Item page), oldest first: the ones kept here; the ones in each
  * meta-branch Item's log, which every machine reads on every sync, so an answer given on another machine's board counts here too
- * (an answer kept here and in the log is one answer, each kept one standing for one of the log's); and on GitHub the answer comments read into each Item.
+ * (an answer kept here and in the log is one answer, each kept one standing for one of the log's); and on GitHub and Jira the answer comments read into each Item.
  */
 export function knownAnswers(store: Store): RecordedAnswer[] {
   const kept = loadAnswers(store);
@@ -69,7 +69,7 @@ export function knownAnswers(store: Store): RecordedAnswer[] {
     if (left > 0) had.set(sameAnswer(answer), left - 1);
     return left === 0;
   });
-  const onHost = works.filter((item) => item.ref.host === GITHUB_HOST).flatMap((item) => item.answers ?? []);
+  const onHost = works.filter((item) => COMMENT_HOSTS.includes(item.ref.host)).flatMap((item) => item.answers ?? []);
   if (fromLogs.length === 0 && onHost.length === 0) return kept;
   return [...kept, ...fromLogs, ...onHost].map((answer, index) => ({ answer, index })).sort((a, b) => Date.parse(a.answer.at) - Date.parse(b.answer.at) || a.index - b.index).map((each) => each.answer);
 }
