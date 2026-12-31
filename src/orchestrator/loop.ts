@@ -14,7 +14,7 @@ export interface LoopDeps extends TickDeps {
 }
 
 export interface Loop {
-  /** Starts ticking, paused: agents and the merge queue stay paused until a person presses Start. */
+  /** Starts ticking, paused: agents and the merge queue stay paused until a person presses Resume all or a lane's Resume, or, after an upgrade or Go back, until `restore` starts again what ran before it. */
   start(): void;
   /** Stops scheduling and waits for a tick in progress. Running sessions are left alone. */
   stop(): Promise<void>;

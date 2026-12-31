@@ -194,7 +194,7 @@ export function VersionPanel() {
             Upgrade to {latest.version}
           </button>
         )}
-        <button type="button" disabled={busy || view.checking || view.checkOff !== null} onClick={() => act("check")}>
+        <button type="button" disabled={busy || active || view.checking || view.checkOff !== null} onClick={() => act("check")}>
           {view.checking ? "Checking…" : "Check now"}
         </button>
         {view.back && (
