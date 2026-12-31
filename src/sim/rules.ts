@@ -11,6 +11,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
+import { hasConflict } from "../hosts/metaBranch/map.ts";
 import type { Request, Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
@@ -284,10 +285,12 @@ export const RULES: Rule[] = [
         // Between two steps this machine's own claim is no wait: the card says the next step, not who holds it (#527).
         if (i.job && i.w.kind === "start" && /^held by .*no session is running here/.test(card.reason) && i.item.holder?.actor.id === (o.machine ? `scopesoup@${o.machine}` : OWN)) return `${i.id} waits for its next step here, but the card says "${card.reason}"`;
         if (i.w.kind === "start" && i.w.cause === "text" && !/read back/.test(card.reason)) return `${i.id} waits for its written text to be read back, but the card says "${card.reason}"`;
+        // An Item in conflict: its card asks a person to settle that before it names the timer (#589).
+        const settles = hasConflict(i.item) && i.item.needsDecision === true && card.actor === "anyone";
         // The pace comes before the timer and the caps (#211), and the product's pace also holds back what the checker's does not know of:
         // its words are taken only while the snapshot has such a hold.
         const paced = o.paced === true && /held back by usage pacing/.test(card.reason);
-        if (i.w.kind === "start" && i.w.cause === "timer" && !paced && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
+        if (i.w.kind === "start" && i.w.cause === "timer" && !settles && !paced && !/(tries again|resumes|starts) in /.test(card.reason)) return `${i.id} waits for a timer, but the card says "${card.reason}"`;
         // The step that has not started, of a job or of an Item with no job yet (`next`), has its words too. A card whose next step is
         // the triage does not call the Item ready (#517), and one held by a cap on what waits for a person says so, not that it waits
         // for a free slot (#526).
@@ -416,6 +419,10 @@ export const RULES: Rule[] = [
         // Work on another machine was waited for by a job that the tick found out of date (that machine went on) and dropped: the Item
         // starts afresh at triage, which only reads (#344).
         if (w.kind === "start" && w.cause === "elsewhere" && s.role === "triage" && o.events.some((e) => e.subject === s.item && e.kind === "orchestrator.job_dropped")) return null;
+        // Another machine pushed that work since this one's last step (#344): the wait is over.
+        const work = w.kind === "start" && w.cause === "elsewhere" ? before.job?.head : undefined;
+        const there = work ? o.git.pushed.get(before.job!.branch) : undefined;
+        if (work && there && s.role === (w as { role: string }).role && o.git.contains(work, there) === true) return null;
         // A re-triage may run at any moment on an Item that waits at implement (#211).
         if (s.role === "triage" && w.kind === "start" && w.role === "implement" && switchedOn(o, prev, "triage")) return null;
         if (w.kind === "answered" || (w.kind === "person" && w.why !== "holds")) return null; // a pick or an answer may carry it on
@@ -1641,6 +1648,8 @@ export const RULES: Rule[] = [
         const now = o.items.find((each) => each.key === s.item)?.item;
         const readInBacklog = now?.backlog === true && !o.requests.some((r) => r.item === id && r.body.lane === "backlog");
         if (prevOf(prev, s.item)?.card?.lane !== "backlog" && !readInBacklog) return null;
+        // A person moved it into To do since this machine's last sync, on this board or on another whose move reached the remote (as J2).
+        if (now && now.backlog !== true && o.requests.some((r) => r.status === 200 && r.item === id && personIntoTodo(r))) return null;
         // A person's Triage: on this board, or a pick on another machine's board that this machine carries out (#264).
         const asked = s.role === "triage" && [...o.ledger.requests, ...(o.requestsElsewhere ?? [])].some((r) => r.item === id && personTriage(r));
         return asked ? null : `a ${s.role} session started on ${id}, which was in Backlog`;
@@ -1655,6 +1664,8 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== "todo" || before !== "backlog") return null;
+        // In conflict: the version that says Backlog may be the one put aside. Nothing starts until a person settles it (J6, #589).
+        if (hasConflict(i.item)) return null;
         // Or a person moved its parent, and the answer says it came along (#362).
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
         const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
@@ -1677,6 +1688,19 @@ export const RULES: Rule[] = [
           // A new Item of a restructuring a person accepted, on any machine's board, lands where the Item they restructured is.
           || [...(o.ledger.restructured?.values() ?? [])].some((each) => each.writes.some((write) => write.id === i.id && !write.before));
         return filed ? null : `${i.id} is new and landed in To do`;
+      });
+    },
+  },
+  {
+    id: "J6",
+    why: "Two versions of an Item's text wait for a person to choose (#589): no session starts on it while it has no job here. Work under way goes on.",
+    check(o, prev) {
+      if (!prev) return null;
+      return first(o.started, (s) => {
+        const before = prevOf(prev, s.item);
+        const now = o.items.find((each) => each.key === s.item);
+        // Read after the start: the fetch of the start's own claim may have brought the other version.
+        return before && now && !before.job && hasConflict(now.item) ? `a ${s.role} session started on ${before.id}, whose text two machines changed and no person settled` : null;
       });
     },
   },
@@ -2343,6 +2367,8 @@ function movedTo(r: { path: string; body: Record<string, unknown> }): "triage" |
 function personIntoTodo(r: { path: string; body: Record<string, unknown> }): boolean {
   if (r.path === "/api/item/edit") return r.body.lane === "todo";
   if (r.path === "/api/item/claim" || r.path === "/api/item/handback") return true;
+  // The version a person chose of a text changed on two machines, when it does not say Backlog.
+  if (r.path === "/api/item/resolve") return !/^lane: backlog$/m.test(String(r.body.text));
   if (r.path === "/api/item/move") return r.body.to === "implement";
   if (r.path === "/api/item/pick") {
     const steps = Array.isArray(r.body.steps) ? (r.body.steps as Record<string, unknown>[]) : [];

@@ -188,7 +188,7 @@ export interface Observation {
   /** The Items this machine owes log lines (its outbox, #337 step 3), by key. */
   owing?: string[];
   /** The host's Items as read at a version of the remote, so an unchanged remote is not read again; the last read while it is down. */
-  hostRead?: { version: number; items: Map<string, WorkItem> };
+  hostRead?: { version: string; items: Map<string, WorkItem> };
   /** Items in the queue's hands. */
   queued: string[];
   /** Items the board lists as waiting in the merge queue. */
@@ -225,7 +225,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const open = new Map(items.filter((item) => !closedState(item)).map((item) => [refKey(item.ref), item]));
   // The host is read again only when the remote moved.
   let hostItems: Map<string, WorkItem> | null = null;
-  if (world.remote.down === 0) {
+  if (world.remote.down === 0 || !world.github) {
     if (previous?.hostRead && previous.hostRead.version === world.hostVersion()) hostItems = previous.hostRead.items;
     else hostItems = await world.readHost();
   }
@@ -391,7 +391,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     },
     ledger: world.ledger,
     requests: world.ledger.requests.slice(requestsBefore).filter((r) => r.step === world.step),
-    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.github?.fake.issues.size ?? world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
+    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.github?.fake.issues.size ?? world.hostFiles().size, retries: world.remote.retries, refusing: world.refusingNow() },
     owed: readOwedPushes(store).map(({ branch, since, error }) => ({ branch, since, error })),
     owing: Object.keys(loadOutbox(store)),
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).

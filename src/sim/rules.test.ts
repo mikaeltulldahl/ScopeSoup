@@ -237,6 +237,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", at("timer", "ready; waiting for a free agent slot")) ?? "", /waits for a timer/);
     assert.equal(fires("A1", at("timer", "the implement step failed once; it tries again in 30 s")), null);
     assert.match(fires("A1", at("text", "ready; waiting for a free agent slot")) ?? "", /read back/);
+    // Two versions of its text ask a person first (#589); a card that only says so does not.
+    const settle = (conflict: boolean, actor: "anyone" | "agent") => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause: "timer" }, {
+      item: workItem("A-1", { needsDecision: true, ...(conflict ? { hostState: "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-ab12.md" } : {}) }),
+      card: card("A-1", { lane: "todo", actor, reason: "Answer the question: the item needs a decision" }),
+    })] });
+    assert.equal(fires("A1", settle(true, "anyone")), null);
+    assert.match(fires("A1", settle(false, "anyone")) ?? "", /waits for a timer/);
+    assert.match(fires("A1", settle(true, "agent")) ?? "", /waits for a timer/);
     assert.equal(fires("A1", at("text", "waits until the description written at a person's Accept is read back from metaBranch (at most 29 min more)")), null);
   });
   it("A1", "this machine's own claim shown as who holds the Item, between two of its steps (#527)", () => {
@@ -303,6 +311,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("A4", "a step started while W waited for a switch", () => {
     const before = obs({ items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
+    // Work that was only on another machine: a start once that machine pushed it, and no sooner (#589).
+    const g = new FakeGit();
+    const head = g.commit([g.main], ["src/a.ts"], "work", "agent");
+    const waits = obs({ items: [item("A-1", { kind: "start", role: "review", cause: "elsewhere" }, { job: job("A-1", { at: atStep("review"), head }) })] });
+    const starts = () => obs({ action: tick, git: gitObs(g), started: [started("A-1", "review")] });
+    assert.match(fires("A4", waits, starts()) ?? "", /while W was start\(review, elsewhere\)/);
+    g.remoteBranches.set("scopesoup/A-1", g.main);
+    assert.match(fires("A4", waits, starts()) ?? "", /while W was start\(review, elsewhere\)/, "the branch is there, without that work");
+    g.remoteBranches.set("scopesoup/A-1", head);
+    assert.equal(fires("A4", waits, starts()), null);
+    assert.match(fires("A4", waits, { ...starts(), started: [started("A-1", "implement")] }) ?? "", /while W was start\(review, elsewhere\)/, "another step than the one that waited");
   });
   it("A5", "parked as queued with nothing in the queue", () => {
     const left = [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })];
@@ -965,6 +984,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const asked = ledger({ requests: [{ step: 1, path: "/api/item/move", body: { to: "triage" }, status: 200, response: {}, item: "A-1" }] });
     assert.equal(fires("J1", before, obs({ ledger: asked, started: [started("A-1", "triage")] })), null);
     assert.match(fires("J1", before, obs({ ledger: asked, started: [started("A-1", "implement")] })) ?? "", /implement session started on A-1/);
+    // Moved into To do by a person since: not while this machine reads it in Backlog, nor by a move of another Item.
+    const todo = (id: string) => [{ step: 1, path: "/api/item/edit", body: { lane: "todo" }, status: 200, response: {}, item: id }];
+    const now = (backlog?: true) => { const each = item("A-1", { kind: "not-started" }); if (backlog) each.item.backlog = backlog; return [each]; };
+    assert.equal(fires("J1", before, obs({ items: now(), requests: todo("A-1"), started: [started("A-1", "triage")] })), null);
+    assert.match(fires("J1", before, obs({ items: now(true), requests: todo("A-1"), started: [started("A-1", "triage")] })) ?? "", /in Backlog/);
+    assert.match(fires("J1", before, obs({ items: now(), requests: todo("A-2"), started: [started("A-1", "triage")] })) ?? "", /in Backlog/);
     // Asked on another machine's board as a pick, which this machine carries out (#264).
     const elsewhere = [{ step: 1, path: "/api/item/pick", body: { steps: [{ kind: "move", to: "triage" }] }, status: 202, response: {}, item: "A-1" }];
     assert.equal(fires("J1", before, obs({ requestsElsewhere: elsewhere, started: [started("A-1", "triage")] })), null);
@@ -978,6 +1003,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
       assert.equal(fires("J2", at("backlog"), by(path, body)), null, path);
     }
     assert.match(fires("J2", at("backlog"), by("/api/item/move", { to: "todo" })) ?? "", /no person's move/);
+    // A text changed on two machines (#589): the version a person chose says the lane.
+    const torn = at("todo");
+    torn.items[0]!.item.hostState = "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-0.md";
+    assert.equal(fires("J2", at("backlog"), torn), null, "nothing starts on it until a person chooses");
+    assert.equal(fires("J2", at("backlog"), by("/api/item/resolve", { text: "---\nid: A-1\n---\n" })), null);
+    assert.match(fires("J2", at("backlog"), by("/api/item/resolve", { text: "---\nid: A-1\nlane: backlog\n---\n" })) ?? "", /no person's move/);
   });
   it("J3", "a new Item lands in To do (#221)", () => {
     const inTodo = obs({ items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: "todo" as never }) })] });
@@ -1143,7 +1174,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   const EDITED: ItemWrite = { id: "A-2", before: fields(), after: fields({ body: "New." }) };
   const restructured = (writes: ItemWrite[], over: Partial<Restructured> = {}, host = [workItem("A-1"), workItem("A-2"), workItem("A-3", { parent: workItem("A-1").ref })]) => obs({
     ledger: ledger({ restructured: new Map([["abc12345", { item: key("A-1"), lists: [OPS], writes, on: new Set([`A-2 ${itemTextHash(fields())}`]), now: writes, step: 1, ...over }]]) }),
-    hostRead: { version: 1, items: new Map(host.map((each) => [key(each.ref.id), each])) },
+    hostRead: { version: "1", items: new Map(host.map((each) => [key(each.ref.id), each])) },
   });
   it("O1", "an operation of an accepted restructuring is done twice, not at all, over a newer text, or was never in the list (#395)", () => {
     assert.equal(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" })), null);
@@ -1335,6 +1366,13 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // In To do it may; a person's Triage in Backlog writes no such event.
     const inTodo = obs({ items: [item("A-1", NOTHING, { card: card("A-1", { lane: "todo" as never }), job: job("A-1", { at: atStep("implement") }) })] });
     assert.equal(fires("J1", inTodo, obs({ events: [chose] })), null);
+  });
+  it("J6", "a session starts on an Item while two versions of its text wait for a person (#589)", () => {
+    const at = (conflict: boolean, over: Partial<ItemObs> = {}, starts = false) => obs({ items: [item("A-1", SLOT, { item: workItem("A-1", conflict ? { hostState: "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-ab12.md" } : {}), ...over })], ...(starts ? { action: tick, started: [started("A-1", "triage")] } : {}) });
+    assert.match(fires("J6", at(true), at(true, {}, true)) ?? "", /a triage session started on A-1, whose text two machines changed/);
+    assert.match(fires("J6", at(false), at(true, {}, true)) ?? "", /a triage session started on A-1/, "its claim brought the other version");
+    assert.equal(fires("J6", at(true), at(false, {}, true)), null, "a person settled it");
+    assert.equal(fires("J6", at(true, { job: job("A-1") }), at(true, { job: job("A-1") }, true)), null, "work under way goes on");
   });
   it("J5", "a parent's move leaves an open child behind (#362)", () => {
     const parent = (lane: string) => item("P-1", NOTHING, { card: card("P-1", { lane: lane as never }) });

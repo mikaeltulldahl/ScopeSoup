@@ -96,6 +96,8 @@ export class FakeGit {
     this.remoteBranches = this.origin.remoteBranches;
     this.mainMoves = this.origin.mainMoves;
     if (this.origin.main === "") this.main = this.commit([], ["README.md"], "start", "person");
+    // A clone has main as it was when it was made.
+    this.fetchSha(this.main);
     // Things Scope Soup did not make, which it must never touch (I6).
     this.branches.set("feature/by-hand", this.main);
     this.owners.set("refs/heads/feature/by-hand", { scopesoup: false });

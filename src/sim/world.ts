@@ -29,14 +29,14 @@ import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { syncHost } from "../sync/syncHost.ts";
-import type { Host, NewWork, WriteOutcome, WritePort } from "../ports/host.ts";
+import type { Host, WriteOutcome, WritePort } from "../ports/host.ts";
 import { FakeGit, PATHS } from "./git.ts";
 import type { StashEntry } from "./git.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import { serializeItem } from "../hosts/metaBranch/serialize.ts";
 import type { RestructureOp } from "../model/restructure.ts";
-import type { ItemWrite } from "./metaHost.ts";
-import { MetaRemote, metaHost } from "./metaHost.ts";
+import type { ItemWrite, MetaFiles } from "./metaHost.ts";
+import { MetaClone, MetaRemote, metaHost } from "./metaHost.ts";
 import type { NetworkFault } from "./github.ts";
 import { GithubSite, labelsOf, MEMBER, NEEDS_DECISION, SimGithub, STRANGER, TODO } from "./github.ts";
 import type { Sync } from "../sync/sync.ts";
@@ -56,6 +56,8 @@ export type Action =
   | { kind: "end"; item: string; v: number }
   | { kind: "answer"; item: string; v: number }
   | { kind: "edit"; item: string; v: number }
+  /** A person settles an Item's conflict with one of its versions (#589). */
+  | { kind: "settle"; item: string; v: number }
   | { kind: "close"; item: string; state: "done" | "abandoned" }
   | { kind: "reopen"; item: string }
   | { kind: "claim"; item: string }
@@ -329,6 +331,8 @@ export class SimWorld {
   host: Host;
   /** Where agents' drafts are made: the same remote, another id prefix. */
   draftsHost: Host;
+  /** This machine's clone of the meta branch, with what it could not push yet. */
+  readonly clone = new MetaClone();
   git: FakeGit;
   /** This machine's name, as its claims name it (`scopesoup@<machine>`). */
   machine: string;
@@ -371,8 +375,6 @@ export class SimWorld {
   private asleep: (() => Promise<void>) | null = null;
   /** The writes of the person's requests that are under way (`request`), and how many those are. */
   private asked = { open: 0, writes: [] as ItemWrite[] };
-  /** A restructuring's new Items made without the remote: they reach it at the first sync that does, as the real host's unshared commits. */
-  private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
   ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
@@ -437,10 +439,11 @@ export class SimWorld {
     this.github = options.on === "github" ? new SimGithub({
       ms: () => this.ms, skew: machine?.skew ?? 0, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
     }, machine?.site ?? new GithubSite(options.items, T0)) : null;
-    this.host = this.github?.host() ?? metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    const { clone } = this;
+    this.host = this.github?.host() ?? metaHost({ remote: this.remote, clone, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
     if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
     // Agents' drafts (#339) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
-    this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
+    this.draftsHost = metaHost({ remote: this.remote, clone, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
     this.actions = this.makeActions();
     this.runner = this.makeRunner(1);
     this.queue = this.makeQueue();
@@ -639,18 +642,13 @@ export class SimWorld {
       this.polledAt = this.step;
       return;
     }
-    if (this.remote.down > 0) return;
-    if (this.unshared.length > 0) {
-      const { cut, watched } = this.remote;
-      Object.assign(this.remote, { cut: null, watched: null });
-      for (const input of this.unshared.splice(0)) await this.host.write!.createWork!(input);
-      Object.assign(this.remote, { cut, watched });
-    }
+    // Offline, a machine reads its own clone, with what it wrote there (#589).
+    if (this.github && this.remote.down > 0) return;
     await syncHost(this.store, this.host, { pipelines: [], recentLimit: 0, batchLimit: 0, full: true }, () => this.now());
     this.readBackOwed = false;
   }
 
-  /** The host's writes, after which this machine may sleep (`asleep`), and which keep a restructuring's new Item when the remote is gone, unless only a shared one is wanted. */
+  /** The host's writes, after which this machine may sleep (`asleep`). */
   private restructureWrites(write: WritePort): WritePort {
     const thenSleep = async (done: WriteOutcome): Promise<WriteOutcome> => {
       const sleep = this.asleep;
@@ -660,11 +658,7 @@ export class SimWorld {
     };
     return {
       ...write,
-      createWork: async (input, options) => {
-        if (this.remote.down === 0 || options?.onlyShared || !/^Item \S+ of restructuring /m.test(input.body ?? "")) return thenSleep(await write.createWork!(input, options));
-        this.unshared.push(input);
-        return { work: this.ref(`unshared-${this.unshared.length}`), shared: "pending", conflict: false };
-      },
+      createWork: async (input, options) => thenSleep(await write.createWork!(input, options)),
       editWork: async (ref, patch, options) => thenSleep(await write.editWork!(ref, patch, options)),
     };
   }
@@ -736,12 +730,20 @@ export class SimWorld {
 
   /** The Items as their host has them, whatever the network does. */
   async readHost(): Promise<Map<string, WorkItem>> {
-    return this.github ? this.github.read() : new Map((await this.host.work!.listWork()).items.map((item) => [refKey(item.ref), item]));
+    // As this machine leaves it: its writes that wait for a push are on it (#589). Nothing is pushed by looking.
+    const view = new MetaRemote();
+    view.files = this.hostFiles();
+    return this.github ? this.github.read() : new Map((await metaHost({ remote: view, machine: this.machine, idPrefix: "none", now: () => this.now() }).work!.listWork()).items.map((item) => [refKey(item.ref), item]));
   }
 
   /** Changes with every change on the host; GitHub is read after every step. */
-  hostVersion(): number {
-    return this.github ? this.step : this.remote.version;
+  hostVersion(): string {
+    return this.github ? String(this.step) : `${this.remote.version}+${this.clone.version}+${this.remote.down > 0}`;
+  }
+
+  /** The meta branch's files with this machine's own writes: on the remote's, or on what it read last while it is offline. */
+  hostFiles(): Map<string, MetaFiles> {
+    return this.remote.down > 0 ? new Map(this.clone.ours ?? this.clone.seen) : this.clone.on(this.remote.files);
   }
 
   async apply(action: Action): Promise<void> {
@@ -832,6 +834,19 @@ export class SimWorld {
         if (got.status === 200 && !(got.json as { unchanged?: boolean } | null)?.unchanged) {
           this.ledger.texts.set(this.key(action.item), { title: item.title, body: body.trim() });
           this.count("edit");
+        }
+        return;
+      }
+      case "settle": {
+        const versions = await this.host.write!.conflictVersions?.(this.ref(action.item));
+        if (!versions) return;
+        const texts = [versions.current, ...versions.aside.map((each) => each.text)];
+        const text = texts[action.v % texts.length]!;
+        const got = await this.request("POST", "/api/item/resolve", { ref: this.key(action.item), text, supersedes: versions.aside.map((each) => each.id) }, action.item);
+        const parsed = parseItem(text, action.item);
+        if (got.status === 200 && parsed.ok) {
+          this.ledger.texts.set(this.key(action.item), { title: parsed.fields.title, body: (parsed.fields.body ?? "").trim() });
+          this.count("conflict-settled");
         }
         return;
       }

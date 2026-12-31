@@ -5,10 +5,11 @@ import { describe, it } from "node:test";
 import type { WorkItem } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
+import { reachedSince } from "./multi.ts";
 import type { MachineObs, MultiObs } from "./multiRules.ts";
-import { MULTI_RULES } from "./multiRules.ts";
+import { MULTI_RULES, noteTexts } from "./multiRules.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
-import type { Ledger } from "./world.ts";
+import type { Ledger, Request } from "./world.ts";
 
 const T0 = Date.parse("2026-11-18T10:00:00.000Z");
 const iso = (minutes: number): string => new Date(T0 + minutes * 60_000).toISOString();
@@ -57,6 +58,14 @@ function firesOf(id: string, ...steps: MultiObs[]): string | null {
 }
 
 describe("M9: a wait for answers belongs to no machine, and one machine goes on after the answer (#271)", () => {
+  it("holds while the line that lets it go waits in the machine's clone, and fires when none does (#589)", () => {
+    const log = [claimed(0, "laptop-b"), line(1, "laptop-b", "question", { question: "Which one?", set: "1" })];
+    const b = (ticks: number, letGo: string[]) => machine("laptop-b", { jobs: { [KEY]: parked }, onlineTicks: ticks, letGo });
+    assert.equal(fires(obs([b(3, [KEY])], log), obs([b(4, [KEY])], log), obs([b(9, [KEY])], log)), null);
+    assert.match(fires(obs([b(3, [KEY])], log), obs([b(4, [])], log), obs([b(5, [])], log)) ?? "", /A-1 only waits for a person's answers on laptop-b/);
+    assert.match(fires(obs([b(3, ["metaBranch:work:A-2"])], log), obs([b(4, ["metaBranch:work:A-2"])], log)) ?? "", /A-1 only waits/, "another Item's line excuses nothing");
+  });
+
   it("fires when a machine keeps its claim on a job that only waits for answers once it ticked online since", () => {
     const log = [claimed(0, "laptop-b"), line(1, "laptop-b", "question", { question: "Which one?", set: "1" })];
     const b = (ticks: number) => machine("laptop-b", { jobs: { [KEY]: parked }, onlineTicks: ticks });
@@ -75,6 +84,27 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     // A person's review of the approved change keeps the claim, as the hand-over it comes before does (#462, #482).
     const review: Job = { ...parked, at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "Review it.", at: iso(1) } } };
     assert.equal(fires(obs([b(3, { jobs: { [KEY]: review } })], held), obs([b(4, { jobs: { [KEY]: review } })], held)), null);
+  });
+
+  it("counts no line a machine wrote before the person's answer that the same push brought, and one after it (#589)", () => {
+    const asked = line(1, "laptop-b", "question", { question: "Which one?", set: "1" });
+    const answer = JSON.stringify({ at: iso(2), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "answer", answer: "This one.", toSet: "1" });
+    const next = line(3, "laptop-b", "question", { question: "And then?", set: "2" });
+    const b = machine("laptop-b", { jobs: { [KEY]: waiting }, ledger: ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] }) });
+    const c = (step?: number) => machine("laptop-c", step ? { started: [{ step, request: { role: "triage", subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } }] } : {});
+    const run = (log: string[]) => fires(obs([b, c()], [], 1), obs([b, c()], log, 2), obs([b, c(3)], log, 3));
+    assert.equal(run([asked, answer]), null, "laptop-c is the first to go on");
+    const edited = JSON.stringify({ at: iso(2), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", changed: ["title"] });
+    assert.match(run([asked, edited]) ?? "", /laptop-b went on/, "an edit of the title is no input");
+    assert.match(run([asked, answer, next]) ?? "", /A-1: laptop-b went on after the last person's input on it \(step 2\), and laptop-c started a triage session on it too, at step 3/);
+  });
+
+  it("counts no question about a closed Item's branch as going on, and any other question it does (#589)", () => {
+    const both = [machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b")];
+    const first = [claimed(0, "laptop-a"), line(1, "laptop-a", "session", { role: "triage", outcome: "succeeded" })];
+    const asks = (fields: Record<string, unknown>) => fires(obs(both, first, 1), obs(both, [...first, line(2, "laptop-b", "question", { question: "Delete the work, or keep it?", ...fields })], 2));
+    assert.equal(asks({ branch: "scopesoup/A-1", commits: 1 }), null);
+    assert.match(asks({ set: "1" }) ?? "", /A-1: laptop-a went on .* laptop-b wrote a question line/);
   });
 
   it("on GitHub reads the claim from the record, and a person's edit or answer there, whose line names Scope Soup, is no machine going on (#543)", () => {
@@ -214,9 +244,33 @@ describe("M6: answers travel", () => {
   const answered = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });
   const implement = (over: object = {}) => ({ step: 3, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {}, ...over } });
 
+  it("holds while the answer is only in the clone of the machine it was given on, and fires for one there that was pushed (#589)", () => {
+    const both = ledger({ answers: [{ step: 1, item: KEY, text: "Pushed." }, { step: 2, item: KEY, text: "This one." }] });
+    const offline = machine("laptop-a", { ledger: both, down: true, waits: (a) => a.text === "This one." });
+    const told = (vars: Record<string, string>) => rule.check(obs([offline, machine("laptop-b", { started: [implement({ vars })] })], []), {});
+    assert.equal(told({ history: "Pushed." }), null);
+    assert.match(told({}) ?? "", /not told the answer "Pushed."/);
+    // Pushed since: the next session is told it.
+    assert.match(rule.check(obs([{ ...offline, waits: () => false }, machine("laptop-b", { started: [implement({ vars: { history: "Pushed." } })] })], []), {}) ?? "", /not told the answer "This one."/);
+  });
+
   it("fires when a session on another machine is not told the answer, and holds for a held implementor's wrap-up (#282)", () => {
     assert.match(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement()] })], []), {}) ?? "", /not told the answer "This one."/);
     assert.equal(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement({ resume: "agent-1", message: WRAP_UP })] })], []), {}), null);
+  });
+});
+
+describe("J2 across machines: a move made offline (#589)", () => {
+  const moved = (step: number, shared: string): Request => ({ step, path: "/api/item/edit", body: { ref: KEY, lane: "todo" }, status: 200, response: { shared }, item: "A-1" });
+
+  it("counts from the step it reached the remote, once: not before, and not for a later change of lane", () => {
+    const offline = moved(5, "pending");
+    const at = (since: number, now: number, reached = new Map([[offline, 20]])) => reachedSince([offline], reached, since, now);
+    assert.deepEqual(at(12, 25), [offline], "another machine synced at 12, before the push");
+    assert.deepEqual(at(3, 10, new Map([[offline, Infinity]])), [], "it still waits in the clone: nobody else can have read it");
+    assert.deepEqual(at(20, 30), [], "read by an earlier sync: a move to To do since then has no person's move");
+    const online = moved(5, "shared");
+    assert.deepEqual([reachedSince([online], new Map(), 4, 9), reachedSince([online], new Map(), 5, 9)], [[online], []]);
   });
 });
 
@@ -245,6 +299,33 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
     assert.match(firesOf("M11", before, after) ?? "", /A-1 was put back in To do or Triage \(or started over\) by a person at step 2, and laptop-b started a implement session on it at step 4 with no triage since/);
   });
 
+  it("counts a move made offline from when it reached the remote, and fires for a start after that (#589)", () => {
+    const board = (at: number) => machine("laptop-a", { ledger: moved(2), reachedAt: () => at });
+    const other = (step?: number) => machine("laptop-b", step ? { started: [start(step, "implement")] } : {});
+    assert.equal(firesOf("M11", obs([board(Infinity), other()], [], 2), obs([board(Infinity), other(4)], [], 4)), null, "laptop-b cannot have read it");
+    assert.match(firesOf("M11", obs([board(Infinity), other()], [], 2), obs([board(5), other()], [], 5), obs([board(5), other(7)], [], 7)) ?? "", /laptop-b started a implement session on it at step 7/);
+  });
+
+  it("counts a move made offline at once on the machine it was made on, and a triage there since (#589)", () => {
+    const a = (at: number, ...starts: ReturnType<typeof start>[]) => machine("laptop-a", { ledger: moved(2), reachedAt: () => at, started: starts });
+    const first = obs([a(Infinity)], [], 2);
+    assert.match(firesOf("M11", first, obs([a(Infinity, start(4, "implement"))], [], 4)) ?? "", /laptop-a started a implement session on it at step 4/);
+    assert.equal(firesOf("M11", first, obs([a(Infinity, start(4, "triage"))], [], 4), obs([a(9, start(4, "triage"))], [], 9), obs([a(9, start(4, "triage"), start(10, "implement"))], [], 10)), null);
+    // A triage laptop-b started since ends the restart, though it had not read it; one from before does not.
+    const b = (...starts: ReturnType<typeof start>[]) => machine("laptop-b", { started: starts });
+    const later = (triage: number) => firesOf("M11", obs([a(Infinity), b(...(triage < 2 ? [start(triage, "triage")] : []))], [], 2), obs([a(Infinity), b(start(triage, "triage"))], [], 4), obs([a(9), b(start(triage, "triage"))], [], 9), obs([a(9), b(start(triage, "triage"), start(10, "implement"))], [], 10));
+    assert.equal(later(4), null);
+    assert.match(later(1) ?? "", /laptop-b started a implement session on it at step 10/);
+  });
+
+  it("is behind an answer given offline only once that reached the remote (#589)", () => {
+    const given = { step: 3, path: "/api/answer", body: { ref: KEY, answer: "Go on." }, status: 200, response: {}, item: "A-1" };
+    const c = (at: number, ledgers: Partial<Ledger>) => machine("laptop-c", { ledger: ledger({ answers: [{ step: 3, item: KEY, text: "Go on." }], ...ledgers }), reachedAt: () => at });
+    const run = (at: number, over: Partial<Ledger> = { requests: [given] }) => firesOf("M11", obs([machine("laptop-a", { ledger: moved(2) }), machine("laptop-b")], [], 2), obs([machine("laptop-a", { ledger: moved(2) }), machine("laptop-b", { started: [start(5, "implement")] }), c(at, over)], [], 5));
+    assert.match(run(Infinity) ?? "", /laptop-b started a implement session on it at step 5/);
+    assert.equal(run(4), null);
+  });
+
   it("fires for a Triage move too", () => {
     const toTriage = obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b", { started: [start(4, "implement")] })], [], 4);
     assert.match(firesOf("M11", obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b")], [], 2), toTriage) ?? "", /laptop-b started a implement session on it at step 4 with no triage since/);
@@ -263,6 +344,33 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
     const held = [claimed(0, "laptop-b")];
     const stale = obs([a(), machine("laptop-b")], held, 2);
     assert.equal(firesOf("M11", stale, obs([a(), machine("laptop-b", { started: [start(4, "review")] })], held, 4)), null, "laptop-a's board acted on a stale job while laptop-b held the Item");
+  });
+});
+
+describe("M5 and a text changed on two machines (#589)", () => {
+  const md = (body: string): string => `---\nid: A-1\ntitle: Item 1\nstate: todo\n---\n\n${body}\n`;
+  const wrote = (body: string) => ({ texts: new Map([[KEY, { title: "Item 1", body }]]) });
+  const end = (body: string, aside: string[], machines: MachineObs[]): MultiObs =>
+    ({ ...obs(machines, [], 9), final: true, remote: new Map([["A-1", { itemMd: md(body), log: "", ...(aside.length > 0 ? { aside: new Map(aside.map((text, i) => [`item.conflict-${i}.md`, md(text)])) } : {}) }]]) });
+  const check = (o: MultiObs, before: MachineObs[] = []) => {
+    const memo = {};
+    if (before.length > 0) noteTexts(obs(before, [], 1), memo);
+    noteTexts(o, memo);
+    return MULTI_RULES.find((rule) => rule.id === "M5")!.check(o, memo);
+  };
+
+  it("fires at the end also while the last text is put aside: the fair rounds settle every conflict", () => {
+    const b = machine("laptop-b", { ledger: ledger(wrote("Mine.")) });
+    assert.equal(check(end("Mine.", [], [b])), null);
+    assert.match(check(end("Theirs.", ["Mine."], [b])) ?? "", /"Theirs.", not the last a person wrote or accepted/);
+    assert.match(check(end("Theirs.", [], [b])) ?? "", /"Theirs.", not the last a person wrote or accepted \("Mine."/);
+  });
+
+  it("takes the same text chosen again as the last one written", () => {
+    const [a, b] = [machine("laptop-a", { ledger: ledger(wrote("Theirs.")) }), machine("laptop-b", { ledger: ledger(wrote("Mine.")) })];
+    const chosen = machine("laptop-a", { ledger: ledger(wrote("Theirs.")) });
+    assert.equal(check(end("Theirs.", [], [chosen, b]), [a, b]), null);
+    assert.match(check(end("Mine.", [], [chosen, b]), [a, b]) ?? "", /"Mine.", not the last/);
   });
 });
 
